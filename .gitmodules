@@ -3,7 +3,7 @@
 # sunnypilot/msgq#36 merge; go back to sunnyhaibin/panda and sunnypilot/msgq then.
 [submodule "panda"]
   path = panda
-  url = https://github.com/spanconstant5/panda.git
+  url = https://github.com/zoompilot/panda.git
 [submodule "opendbc"]
   path = opendbc_repo
   url = https://github.com/spanconstant5/opendbc.git
