@@ -1,4 +1,4 @@
-# MPU Region Overflow — Build Failure on body_h7
+# MPU Region Overflow - Build Failure on body_h7
 
 ## Error
 ```
@@ -14,78 +14,56 @@ scons: *** [panda/board/obj/body_h7/main.elf] Error 1
 The `SafetyState` struct in `opendbc/safety/declarations.h` grew too large
 for the panda firmware's MPU-protected memory region.
 
-The commit `52bad7d6` (opendbc) added TSS3 signer state fields totaling ~400
-bytes per copy:
+Commit `52bad7d6` (opendbc) added TSS3 signer state totaling ~413 bytes per
+copy. The panda keeps **two** redundant copies (`safety_a` + `safety_b`) for
+fault detection, so every field costs double. The linker reserves an aligned
+region for both copies plus `current_copy` and `safety_redundancy_fault`,
+and the MPU (`panda/board/stm32h7/llmpu.h`) protects it at runtime so only
+safety code can write it. The region was 2KB; two enlarged copies no longer
+fit.
 
-```c
-// Biggest offenders in SafetyState:
-uint8_t toyota_tss3_approved[8][28];       // 224 bytes (8 ring-buffer slots)
-uint8_t toyota_tss3_stock_08a[2][28];      // 56 bytes
-uint8_t toyota_tss3_stock_0fe[32];         // 32 bytes
-uint8_t toyota_tss3_request[28];           // 28 bytes
-// + 11 more fields (timestamps, booleans, indices): ~60 bytes
-// Total new state: ~400 bytes
-```
+## Fixes Applied
 
-The panda linker script (`panda/board/stm32h7/stm32h7x5_flash.ld`) reserves
-an aligned region for two redundant copies of `SafetyState` (`safety_a` +
-`safety_b`), plus `current_copy` and `safety_redundancy_fault`. The MPU
-(`panda/board/stm32h7/llmpu.h`) protects this region at runtime so only
-safety code can write it.
+### 1. Trimmed the TSS3 state (opendbc)
+`TOYOTA_TSS3_APPROVED_LEN` reduced from 8 to 4 slots. 0x08A runs at 40 Hz
+(one frame / 25 ms), so 4 slots cover the full 100 ms approval timeout
+window; 8 was 2x margin. This changes three array dimensions in
+`declarations.h` (`toyota_tss3_approved`, `_approved_ts`, `_approved_valid`)
+and the macro in `toyota.h`. Saves **132 bytes per copy / 264 bytes total**.
+Fail-closed semantics: a signer round-trip exceeding 100 ms blocks the
+signed frame rather than allowing an unverified one.
 
-The region was 2KB (2048 bytes). With two copies of the enlarged struct,
-the total exceeded 2048 bytes.
+### 2. Bumped the MPU region 2KB -> 4KB (panda)
+`board/stm32h7/stm32h7x5_flash.ld` (alignment + ASSERTs) and
+`board/stm32h7/llmpu.h` (`ARM_MPU_REGION_SIZE_2KB` -> `_4KB`). ARM MPUv7
+requires a naturally-aligned power-of-2 region, so 2KB -> 4KB is the only
+step up (no 3KB option). DTCMRAM is 128KB, so 4KB is well within budget.
 
-## Quick Fix Applied (this commit)
+The 4KB bump is kept as a guaranteed-safe margin because the exact overflow
+could not be measured without an on-device compile. The trim alone (264
+bytes) is unlikely to fit two copies back under 2KB.
 
-Bumped the MPU region from 2KB to 4KB in two files in `panda/`:
+## Remaining Optimization (for Codex, once compiling locally)
 
-1. **`board/stm32h7/stm32h7x5_flash.ld`**: Changed all `2048` references
-   in the safety region to `4096` (alignment, ASSERT size check, boundary
-   checks for each symbol).
+To revert the region to 2KB, shrink `SafetyState` further and verify
+`sizeof` with a local build:
 
-2. **`board/stm32h7/llmpu.h`**: Changed `ARM_MPU_REGION_SIZE_2KB` to
-   `ARM_MPU_REGION_SIZE_4KB` in `mpu_safety_rasr()`.
+1. **`toyota_tss3_stock_08a[2][28]` -> `[1][28]`** if stock-longitudinal
+   passthrough only needs the most recent frame (check
+   `toyota_tss3_stock_08a_match`, which currently iterates `_cnt` frames).
+   Saves 28 bytes/copy.
+2. **`toyota_tss3_stock_0fe[32]`** - only 7 bytes are actually read
+   (indices 3,4,6,7). If the ICBM button-mirror check can key off just
+   those bytes, store a packed subset. Saves up to ~25 bytes/copy.
+3. **Pack the TSS3 booleans** (`_08a_active`, `_stock_pcs`,
+   `_stock_0fe_valid`, `_approved_valid[4]`) into a bitfield. ~10 bytes/copy.
 
-DTCMRAM is 128KB, so 4KB is well within budget. This is a correct fix
-but it papers over the size growth.
-
-## Proper Long-Term Fix (for Codex)
-
-The TSS3 state should be shrunk to fit back in 2KB (or close to it).
-Options, in order of impact:
-
-1. **Reduce `toyota_tss3_approved` ring buffer from 8 to 2 slots.**
-   The oracle signer produces one approved payload per control cycle.
-   8 slots was chosen for buffering but 2 (double-buffer) is sufficient
-   for the panda's check-and-forward flow. Saves **168 bytes**.
-
-2. **Reduce `toyota_tss3_stock_08a` from 2×28 to 1×28.**
-   The stock 0x08A capture only needs the most recent frame for
-   passthrough validation. Saves **28 bytes**.
-
-3. **Drop `toyota_tss3_stock_0fe[32]`** if 0xFE monitoring can be
-   done in the Python layer instead of in the safety model. Saves
-   **32 bytes**.
-
-4. **Pack booleans into a bitfield.** The 5+ boolean fields
-   (`toyota_tss3_08a_active`, `toyota_tss3_stock_pcs`,
-   `toyota_tss3_approved_valid[8]`, `toyota_tss3_stock_0fe_valid`)
-   could be packed into a single `uint16_t`. Saves **~12 bytes**.
-
-Combined, options 1-3 save ~228 bytes, bringing the struct back
-under the 2KB limit and allowing the MPU region to be reverted to 2KB.
+Target: cut ~another 60-90 bytes/copy, confirm `2*sizeof(SafetyState) +
+overhead <= 2048` via the linker ASSERT, then revert the panda region to
+2KB and drop the spanconstant5/panda fork dependency from `.gitmodules`.
 
 ## Files Involved
-
-- `opendbc/safety/declarations.h` — SafetyState struct definition
-- `panda/board/stm32h7/stm32h7x5_flash.ld` — linker script with MPU region
-- `panda/board/stm32h7/llmpu.h` — MPU configuration (region size constant)
-- `opendbc/safety/modes/toyota.h` — Toyota safety model (uses the TSS3 fields)
-
-## Why This Matters
-
-Every field added to `SafetyState` costs **double** in the MPU region
-because the panda maintains two redundant copies (`safety_a`, `safety_b`)
-for fault detection. The body_h7 build includes all safety models even
-though it only uses the body safety model — the struct is shared.
+- `opendbc/safety/declarations.h` - SafetyState struct (trimmed)
+- `opendbc/safety/modes/toyota.h` - TSS3 safety model + APPROVED_LEN macro
+- `panda/board/stm32h7/stm32h7x5_flash.ld` - linker script / MPU region
+- `panda/board/stm32h7/llmpu.h` - MPU region size constant
