@@ -650,6 +650,33 @@ comes down outside the cadence, the same path as the white wheel. Tests:
 the engaged steer ramp). Open: whether the cluster chime is louder with cruise off than on;
 logs cannot record it, and the four mapped alerts were all under cruise.
 
+**Only on a car with the head-up display (2026-11-28).** The text is drawn on the Active Driving
+Display. A cluster without one chimes on the frame and shows nothing, so the frame goes out only
+when `CarState.hud_fitted` is set. That reads `HUD_TYPE` in the cluster's display frame 0x4F3
+(`CLUSTER_DISPLAY`, opendbc's old `MSG_10`, car bus, 10 Hz, byte 7 bits 4-3). The infotainment firmware reads the same field as
+`MULTIDISPLD_HUD_TYPE`, next to `HUD_ACTIVE_B` (byte 6 bit 3): the VIP packs both out of 0x4F3
+into its message 0x134 and `VBS_BUS_CAN_HEC_DispControl_Group` names them. Seven cars:
+
+| Car | `HUD_TYPE` | `HUD_ACTIVE` driving | tilt status (byte 3 >> 3) |
+| --- | --- | --- | --- |
+| CX-5 2023 Premium Plus (ours, has the display) | 2 | 1 | 13, later 16 |
+| CX-5 2024 Turbo Signature | 2 | 1 | 14 |
+| CX-5 2025 Turbo Premium | 2 | 1 | 18 |
+| CX-9 (`JM7` VIN) | 2 | 1 | 18 |
+| CX-5 (`JM0` VIN) | 2 | 1 | 12 |
+| CX-5 2025 Select | 0 | 0 | 0 |
+| CX-5 2016 | 0 | 0 | 0 |
+
+The type is an equipment report, not a setting: it is the same in every one of 130 logs of our
+car from the first frame, while the tilt and brightness the driver picks (also echoed by the
+infotainment unit in 0x4F2) move, and `HUD_ACTIVE` drops in park at the end of a drive.
+Only our car is owner-confirmed; the rest are labelled from trim. A missing frame reads as no
+display, so such a car loses the dash text and keeps the device alert. The radar's hands-off
+pair under openpilot longitudinal follows the frame, so it is gated too. Dead ends: the as-built
+pages on 0x40A carry no display bit (BF03 byte 5 is the headlights), and a VIN trim table only
+decodes North American VINs. Tests: `TestHudFitted` in `test_mazda_carstate.py`, the `no_hud`
+cases in `test_mazda_dash_warning.py`.
+
 ## Constants
 
 | Constant | Value | Measurement | Routes |
