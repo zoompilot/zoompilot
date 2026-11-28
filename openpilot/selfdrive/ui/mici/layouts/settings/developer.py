@@ -102,6 +102,13 @@ class DeveloperLayoutMici(NavScroller):
     )
     self._tss3_oracle_button.set_click_callback(self._on_tss3_oracle_bringup)
 
+    self._diagnostic_archive_toggle = BigParamControl(
+      "persistent diagnostic archive", "DiagnosticArchiveEnabled",
+      description="Preserve all loggerd data, camera files, and system logs in /data/diagnostics. Archiving pauses before storage " +
+                  "becomes unsafe. While enabled, use http://<comma-ip>:8089 from a phone on the same private network. Logs and " +
+                  "video may contain sensitive data."
+    )
+
     self._debug_mode_toggle = BigParamControl("ui debug mode", "ShowDebugInfo",
                                               toggle_callback=lambda checked: (gui_app.set_show_touches(checked), gui_app.set_show_fps(checked)),
                                               description="Show touch locations and the UI frame rate.")
@@ -116,6 +123,7 @@ class DeveloperLayoutMici(NavScroller):
       self._alpha_long_toggle,
       self._tss3_oracle_auto_toggle,
       self._tss3_oracle_button,
+      self._diagnostic_archive_toggle,
       self._debug_mode_toggle,
       self._navigation_toggle,
     ])
@@ -129,6 +137,7 @@ class DeveloperLayoutMici(NavScroller):
       ("LateralManeuverMode", self._lat_maneuver_toggle),
       ("AlphaLongitudinalEnabled", self._alpha_long_toggle),
       ("Tss3OracleAutoArm", self._tss3_oracle_auto_toggle),
+      ("DiagnosticArchiveEnabled", self._diagnostic_archive_toggle),
       ("ShowDebugInfo", self._debug_mode_toggle),
       ("NavigationEnabled", self._navigation_toggle),
     )
