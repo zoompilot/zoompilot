@@ -141,6 +141,28 @@ def _adapter_class():
       # steers again on its own
       return bool(sm['carControl'].enabled or sm['carControlSP'].mads.enabled)
 
+    def camera_clients(self):
+      # jetlink's own VisionIPC clients for the cameras the model reads, (main, extra)
+      # as modeld pairs them: with them it warps a frame as soon as the rows its crop
+      # reads are in the buffer, before camerad publishes it (jetlink.openpilot.ahead)
+      import time
+      from msgq.visionipc import VisionIpcClient
+      from openpilot.cereal.visionipc import VisionStreamType
+      available = VisionIpcClient.available_streams('camerad', False)
+      if not available:
+        return None
+      kinds = [VisionStreamType.VISION_STREAM_WIDE_ROAD]
+      if VisionStreamType.VISION_STREAM_NARROW_ROAD in available:
+        kinds.insert(0, VisionStreamType.VISION_STREAM_NARROW_ROAD)
+      clients = [VisionIpcClient('camerad', kind, True) for kind in kinds]
+      end = time.monotonic() + 5.0
+      for client in clients:
+        while not client.connect(False):
+          if time.monotonic() > end:
+            return None
+          time.sleep(0.05)
+      return clients[0], clients[-1]
+
   return Adapter
 
 
