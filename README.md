@@ -88,3 +88,21 @@ These features would work on other vehicles and could be upstreamed into sunnypi
 Mazda, comma.ai, and the sunnypilot project neither endorse this nor have anything to do with it.
 
 zoom-zoom-zoom
+
+---
+
+## Toyota TSS3 Corolla signer (research)
+
+This branch also carries experimental Toyota TSS3 Corolla oracle/signer research,
+layered on top of the Mazda work above and unrelated to the CX-5/CX-9 features.
+
+- `toyota_tss3_oracle*` — the Corolla TSS3 SecOC signer kit, bring-up, and status.
+- Publishes the signed CONTROL_REQUEST on bus 2 for the repinned Corolla harness.
+- Signer-availability hardening — no spurious "Signer Unavailable" alert or
+  ~1 s re-engage lockout at disengage.
+- Fits the stock 2 KB MPU safety region (no panda fork needed).
+- Companion branches: `op` / `op-dev` (stock openpilot), and the `frog` / `iq` /
+  `star` / `sun` fork ports. The passive capture/enrollment research lives on
+  `start` / `test` / `top`.
+
+Experimental security research on the owner's own vehicle. Not for general use.
