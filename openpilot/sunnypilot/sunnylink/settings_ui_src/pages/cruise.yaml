@@ -33,6 +33,15 @@ sections:
     - $ref: '#/macros/longitudinal'
     enablement:
     - $ref: '#/macros/longitudinal'
+  - key: PlannedStopBraking
+    widget: toggle
+    needs_onroad_cycle: true
+    title: Planned Stop Braking (Experimental)
+    description: Use a sustained near-zero speed in the model's predicted trajectory as an approximate stop-line position. Request enough deceleration to stop 1 m before that point, never less braking than the model requests, and cap at the vehicle acceleration limit. The model trajectory is not a measured stop line; driver supervision remains required.
+    visibility:
+    - $ref: '#/macros/longitudinal'
+    enablement:
+    - $ref: '#/macros/longitudinal'
 - id: core_cruise_features
   title: ''
   description: ''

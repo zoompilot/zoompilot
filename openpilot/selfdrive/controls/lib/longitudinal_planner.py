@@ -27,6 +27,8 @@ ACCEL_BOOST = {  # m/s^2
   log.LongitudinalPersonality.aggressive: 0.15,
 }
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
+# zoompilot patch toggles/profiles are re-read this often (frames), not every frame
+PATCH_PARAM_REFRESH_FRAMES = 20
 
 
 def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt):
@@ -55,6 +57,41 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
     self.j_desired_trajectory = np.zeros(CONTROL_N)
+
+    # zoompilot: planned stop braking settings (cached, see _refresh_patch_params)
+    self._patch_param_frame = 0
+    self._stop_braking_on = False
+    self._stop_profile = 1
+
+  def _read_int_param(self, key, default):
+    value = self.params.get(key)
+    if value is None:
+      return default
+    try:
+      return int(value)
+    except (TypeError, ValueError):
+      return default
+
+  def _refresh_patch_params(self):
+    if self._patch_param_frame % PATCH_PARAM_REFRESH_FRAMES == 0:
+      try:
+        self._stop_braking_on = self.params.get_bool("PlannedStopBraking")
+        self._stop_profile = self._read_int_param("PlannedStopBrakingProfile", 1)
+      except Exception:
+        cloudlog.exception("longitudinal_planner: could not read planned stop params")
+    self._patch_param_frame += 1
+
+  def _apply_planned_patches(self, sm, v_ego, planner_accel, model_accel, long_control_off):
+    self._refresh_patch_params()
+    enabled = bool(sm['selfdriveState'].enabled)
+    long_enabled = bool(self.CP.openpilotLongitudinalControl) and not long_control_off
+    has_lead = bool(sm['radarState'].leadOne.present)
+
+    accel = float(planner_accel)
+    if self._stop_braking_on:
+      accel, _ = self.planned_stop_braking.update(sm['modelV2'], v_ego, float(model_accel), accel, enabled, long_enabled,
+                                                  has_lead, self._stop_profile)
+    return accel
 
   def update(self, sm):
     LongitudinalPlannerSP.update(self, sm)
@@ -134,6 +171,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
+    # zoompilot: planned stop braking act on the final accel (and so on next frame's MPC seed)
+    output_a_target = self._apply_planned_patches(sm, v_ego, output_a_target, output_a_target_e2e, long_control_off)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
@@ -163,3 +202,4 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     pm.send('longitudinalPlan', plan_send)
 
     self.publish_longitudinal_plan_sp(sm, pm)
+
