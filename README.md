@@ -102,7 +102,7 @@ layered on top of the Mazda work above and unrelated to the CX-5/CX-9 features.
   ~1 s re-engage lockout at disengage.
 - Fits the stock 2 KB MPU safety region (no panda fork needed).
 - Companion branches: `op` / `op-dev` (stock openpilot), and the `frog` / `iq` /
-  `star` / `sun` fork ports. The passive capture/enrollment research lives on
+  `sun` fork ports. The passive capture/enrollment research lives on
   `start` / `test` / `top`.
 
 Experimental security research on the owner's own vehicle. Not for general use.
