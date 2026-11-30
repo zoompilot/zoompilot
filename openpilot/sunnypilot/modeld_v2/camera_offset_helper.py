@@ -9,10 +9,19 @@ import numpy as np
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
 
 
+# The offset in use is filtered towards its setting on every calibration message, so a setting changed on the
+# road moves the model's view over a few seconds. A filter never arrives: left to itself it changed the transform
+# four times a second for 33 s after every start (a setting of 0.08 m, until float32 stopped moving), and jetlink's
+# early warp takes a frame the old way on every change of transform. So it starts at the setting, and within
+# SETTLED of it, it is the setting: 1 mm is a third of a pixel at the horizon.
+SETTLED = 1e-3
+
+
 class CameraOffsetHelper:
   def __init__(self):
     self.camera_offset = 0.0
     self.actual_camera_offset = 0.0
+    self._started = False
 
   @staticmethod
   def get_v_horizon(intrinsics, rpy_calib):
@@ -33,9 +42,15 @@ class CameraOffsetHelper:
 
   def set_offset(self, offset):
     self.camera_offset = offset
+    if not self._started:
+      # the first setting of a start: nothing has been seen through another to move away from
+      self._started = True
+      self.actual_camera_offset = offset
 
   def update(self, model_transform_main, model_transform_extra, sm, main_wide_camera, extra_wide_camera=True):
     self.actual_camera_offset = (0.9 * self.actual_camera_offset) + (0.1 * self.camera_offset)
+    if abs(self.actual_camera_offset - self.camera_offset) < SETTLED:
+      self.actual_camera_offset = self.camera_offset
     dc = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]
     height = sm["extrinsicsCalibration"].height[0] if sm['extrinsicsCalibration'].height else 1.22
     rpy_calib = sm['extrinsicsCalibration'].rpyCalib
