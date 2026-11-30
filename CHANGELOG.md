@@ -1,5 +1,23 @@
 zoompilot vUNRELEASED
 ========================
+* 2026-11-29
+  * Synced with openpilot of 2026-11-27 and sunnypilot of 2026-11-27.
+  * openpilot changes
+    * Standard accelerates quicker on a clear road, like Aggressive; Set Speed Assist off only.
+  * sunnypilot changes
+    * MADS: pause on brake also works if the brake is already held when engaging.
+  * Speed limit prompt waits until you stop pressing + or -, so a tap can't push the set speed past what you set.
+  * Speed dial no longer flashes at the start of a drive.
+  * Fixed sunnylink SSH.
+  * Camera offset applies from the start of a drive.
+  * jetlink
+    * Frames reach the big model sooner.
+    * Wi-Fi link to an iPhone hotspot, set over SSH.
+  * Mazda
+    * Radar takeover: speed dial instead of car and distance bars until longitudinal is ready; distance button does nothing until then.
+    * Car and distance bars no longer stay up while parked.
+    * Radar takeover alerts renamed: Longitudinal Enabling, Ready, Not Ready, Disabling, Failed.
+    * Alpha long without a head-up display: no more empty chime for hands-on-wheel.
 * 2026-11-26
   * Synced with openpilot of 2026-11-25.
   * Acceleration and following distance tuning per personality (openpilot).
