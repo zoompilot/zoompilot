@@ -30,6 +30,12 @@ CruiseIntent = custom.CarStateZP.CruiseSession.CruiseIntent
 DISABLED_GUARD_PERIOD = 0.5   # s after engagement before the session may form
 PRE_ACTIVE_GUARD_PERIOD = 5.  # s a confirm prompt stays open
 DRIVER_DIAL_PERIOD = 1.  # s after a wheel press edge in which a cluster match counts as the driver's dial
+# A press this soon after a prompt opens was not aimed at it: the driver was still dialing
+# (route 0000011c t=1677.3: a + tap 0.25 s after onset confirmed 36 -> 44 mid-dial)
+CONFIRM_REACTION_TIME = 1.  # s
+CONFIRM_REACTION_FRAMES = int(CONFIRM_REACTION_TIME / DT_CTRL)
+DRIVER_DIAL_FRAMES = int(DRIVER_DIAL_PERIOD / DT_CTRL)
+PRE_ACTIVE_GUARD_FRAMES = int(PRE_ACTIVE_GUARD_PERIOD / DT_CTRL)
 # Resolve a held prompt before cruise.py emits its first long-press repeat tick.
 LONG_PRESS_FRAMES = 50 - 1
 
@@ -82,6 +88,7 @@ class CruiseArbiter:
     self._cluster_conv = 0
     self._cluster_conv_prev = 0
     self._driver_dial_timer = 0  # frames since a wheel press edge: a cluster match is the driver's
+    self._prompt_deferred = False  # a prompt asked for while the driver was dialing
 
     # Key by raw integers because capnp enums do not hash-match cruise.py's integers.
     self._press: dict[int, _Press] = {}
@@ -97,6 +104,7 @@ class CruiseArbiter:
       self._set_state(SessionState.disabled)
       self.v_cap = V_CRUISE_UNSET
       self._press.clear()
+      self._prompt_deferred = False
 
   def _applicable_for(self, icbm_active: bool) -> bool:
     return not pcm_machine_owns_sla(self.CP, icbm_active)
@@ -148,6 +156,18 @@ class CruiseArbiter:
     if announce:
       self.announce_counter += 1
 
+  @property
+  def _dialing(self) -> bool:
+    return self._driver_dial_timer > 0 or any(not p.released for p in self._press.values())
+
+  def _request_prompt(self):
+    # never open a prompt under a driver who is mid-dial: the next tap would answer it
+    if self._dialing:
+      self._prompt_deferred = True
+      return
+    self._prompt_deferred = False
+    self._enter_prompt()
+
   def _enter_prompt(self):
     if self._target_conv() == self._cluster_conv:
       self._activate(from_prompt=False)  # the dash already shows the limit: nothing to confirm
@@ -158,7 +178,7 @@ class CruiseArbiter:
     hold = self.v_cap if was_session else V_CRUISE_UNSET
     self._set_state(SessionState.preActive)
     self.v_cap = float(hold)
-    self.pre_active_timer = int(PRE_ACTIVE_GUARD_PERIOD / DT_CTRL)
+    self.pre_active_timer = PRE_ACTIVE_GUARD_FRAMES
 
   @property
   def _speed_moves(self) -> bool:
@@ -183,7 +203,7 @@ class CruiseArbiter:
       if b.type not in PLUS_BUTTONS and b.type not in MINUS_BUTTONS:
         continue
       btn = b.type.raw
-      self._driver_dial_timer = int(DRIVER_DIAL_PERIOD / DT_CTRL)
+      self._driver_dial_timer = DRIVER_DIAL_FRAMES
 
       if b.pressed:
         if self.state_prev_frame in ACTIVE_STATES:
@@ -198,7 +218,8 @@ class CruiseArbiter:
           self._set_state(SessionState.inactive)
           self._driver_dismissed = True
           self.last_intent = CruiseIntent.dismiss
-        elif self.state_prev_frame == SessionState.preActive:
+        elif self.state_prev_frame == SessionState.preActive and \
+             PRE_ACTIVE_GUARD_FRAMES - self.pre_active_timer >= CONFIRM_REACTION_FRAMES:
           self._press[btn] = _Press(_PRESS_PROMPT)
         else:
           self._press[btn] = _Press(_PRESS_NORMAL)
@@ -277,13 +298,17 @@ class CruiseArbiter:
     self._driver_dial_timer = max(0, self._driver_dial_timer - 1)
 
     if self.state != SessionState.disabled:
+      limit_edge = self._limit_changed or self._prompt_deferred
       if not long_enabled or not self.enabled:
         self._set_state(SessionState.disabled)
         self._driver_dismissed = False
+        self._prompt_deferred = False
 
       elif self.state in ACTIVE_STATES:
-        if self._limit_changed and confirm_needed_for_change(self._cluster_conv, self._target_conv(), self.is_metric):
-          self._enter_prompt()
+        if limit_edge and confirm_needed_for_change(self._cluster_conv, self._target_conv(), self.is_metric):
+          self._request_prompt()
+        elif self._prompt_deferred:
+          self._prompt_deferred = False  # the limit no longer needs a confirm
         elif self._limit_changed and self._speed_moves:
           # Auto-apply target changes that do not require confirmation; a limit above the
           # setpoint the car already holds changes nothing to announce.
@@ -296,9 +321,9 @@ class CruiseArbiter:
           self._set_state(SessionState.inactive)
 
       elif self.state == SessionState.inactive:
-        if self._limit_changed:
+        if limit_edge:
           self._driver_dismissed = False
-          self._enter_prompt()
+          self._request_prompt()
         elif not self._driver_dismissed and self._has_limit and self._target_conv() == self._cluster_conv \
              and not self._press and self._driver_dial_timer > 0:
           # The driver dialed onto the limit: wait for release so they can continue through
@@ -309,7 +334,7 @@ class CruiseArbiter:
       if long_enabled and self.enabled:
         if not self.long_enabled_prev or self._cluster_conv != self._cluster_conv_prev:
           self.long_engaged_timer = int(DISABLED_GUARD_PERIOD / DT_CTRL)
-        elif self.long_engaged_timer <= 0:
+        elif self.long_engaged_timer <= 0 and not self._dialing:
           if self._has_limit and self._target_conv() == self._cluster_conv:
             self._activate(from_prompt=False)
           elif self._has_limit:

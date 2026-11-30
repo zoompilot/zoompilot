@@ -37,7 +37,11 @@ same frame as the button events and the setpoint writer. It reuses the upstream
   `DRIVER_DIAL_PERIOD` of a wheel press edge (a dash the ICBM servo walks onto the limit
   is not a dial), and only if the driver has not dismissed since the last limit change.
 - `preActive`: resolved by a press (below) or by the 5 s timeout (`inactive`). A prompt
-  is not opened when the dash already shows the limit (`_enter_prompt` activates). The
+  is not opened when the dash already shows the limit (`_enter_prompt` activates).
+  Nor is it opened under a driver who is dialing (a press held, or a press edge within
+  `DRIVER_DIAL_PERIOD`): the engage path waits, a limit change sets `_prompt_deferred`
+  and prompts once the dial settles. A press that starts within `CONFIRM_REACTION_TIME`
+  (1 s) of the prompt opening is a plain press, not an answer; the prompt stays open. The
   dash reaching the limit resolves nothing here: on ICBM cars the servo moves it.
 - `active`: a limit change prompts when `confirm_needed_for_change` says so (below the
   confirm speed threshold every change prompts; at or above it a new target above the
@@ -117,6 +121,13 @@ The ECU steps the dash from the session target, and the reconciler adopts that a
 new setpoint once the press settles. A `-` dismiss additionally arms the reconcile
 floor (below).
 
+An upward confirm writes the limit into the setpoint before the dash is there, and the
+servo cannot move it while the driver is on the gas. Until the dash reaches the limit
+the adoption is provisional (`VCruiseHelperSP.adoption_baseline_kph`): a dismiss in
+that window sets the setpoint to `max(pre-confirm setpoint, dash)` at the press edge,
+before the reconciler's agreement verdict, so the ECU's step is followed. The dash
+arriving, a disengage, or the session moving on to a new prompt makes the confirm stand.
+
 **Op-long without pcmCruise** (`op_owns_setpoint == True`): nothing re-anchors on its
 own, so the arbiter writes `v_cruise = min(baseline, cap)` (never above the baseline; a
 CST auto-apply can leave the cap above the setpoint) and the press counts as a plain
@@ -175,6 +186,13 @@ runs the reconciler, then publishes the session, all before `CS.vCruise` is read
   the ICBM servo, see `icbm.md`).
 - The "seg16 F1" class: the confirm press's own dash step, seen by a 20 Hz session
   machine as a cluster change, tore down the session it had just created.
+
+- Route `0000011c--161281e6cf` seg 27, t=1676-1684: engaged on the gas at 35 and tapping
+  `+`. The prompt (limit 44) opened in a 0.5 s pause, the next tap 0.25 s later confirmed
+  36 -> 44 while the ECU stepped once, the tap after dismissed with the dash at 37, which
+  failed agreement and kept 44. Taps stacked to 46 over a dash of 40, and on gas release
+  the servo walked the dash to 46. The dial hold fixes this drive; the reaction window and
+  the provisional adoption cover the same sequence after a pause longer than 1 s.
 
 ## Constants
 
