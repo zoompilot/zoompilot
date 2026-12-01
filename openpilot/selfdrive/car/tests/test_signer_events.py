@@ -45,6 +45,27 @@ def test_disabled_signer_loss_only_blocks_entry():
   assert not events.contains(ET.IMMEDIATE_DISABLE)
 
 
+def test_stale_active_fields_after_disable_do_not_raise_critical_alert():
+  control = car.CarControl.new_message(enabled=False, latActive=True, longActive=True)
+  events = car_events().update(car_state(), car_state(signerUnavailable=False), control)
+
+  assert events.has(EventName.signerUnavailable)
+  assert not events.has(EventName.signerLost)
+  assert not events.contains(ET.IMMEDIATE_DISABLE)
+
+
+def test_existing_unavailability_does_not_become_critical_after_handoff():
+  # The signer can become unavailable while the brake is held. Releasing the
+  # brake later is not a new active signer loss, even if CarControl is one cycle behind.
+  current = car_state(brakePressed=False)
+  previous = car_state(brakePressed=True)
+  events = car_events().update(current, previous, car.CarControl.new_message(enabled=True))
+
+  assert events.has(EventName.signerUnavailable)
+  assert not events.has(EventName.signerLost)
+  assert not events.contains(ET.IMMEDIATE_DISABLE)
+
+
 def test_intentional_disengagement_does_not_raise_critical_signer_alert():
   scenarios = (
     {"brakePressed": True},

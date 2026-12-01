@@ -148,8 +148,12 @@ class CarEvents:
       # controlling is a critical takeover event; brake/cancel/steering
       # takeovers intentionally release the signer and must disengage cleanly.
       events.add(EventName.signerUnavailable)
-      controlling = CC.enabled or CC.latActive or CC.longActive
-      if controlling and not self._intentional_disengagement(CS, CS_prev):
+      # CarControl's active fields can lag the overall disabled state during a
+      # handoff. Also only classify the available -> unavailable edge: an
+      # unavailable state first observed during an intentional disengagement
+      # must not become a new critical loss when the driver releases the brake.
+      lost_now = not CS_prev.signerUnavailable
+      if lost_now and CC.enabled and not self._intentional_disengagement(CS, CS_prev):
         events.add(EventName.signerLost)
     if CS.carNotReady:
       events.add(EventName.carNotReady)
