@@ -77,6 +77,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     belowSteerSpeed @39;
     accFaulted @41;
     signerUnavailable @106;
+    signerLost @107;
     sensorDataInvalid @42;
     commIssue @43;
     commIssueAvgFreq @44;

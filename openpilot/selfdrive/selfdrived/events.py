@@ -732,9 +732,12 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
 
   EventName.signerUnavailable: {
+    ET.NO_ENTRY: NoEntryAlert("Signer Unavailable"),
+  },
+
+  EventName.signerLost: {
     ET.IMMEDIATE_DISABLE: ImmediateDisableAlert("Signer Unavailable"),
     ET.PERMANENT: NormalPermanentAlert("openpilot Unavailable", "Signer Unavailable"),
-    ET.NO_ENTRY: NoEntryAlert("Signer Unavailable"),
   },
 
   EventName.espActive: {

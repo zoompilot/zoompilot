@@ -26,7 +26,7 @@ class CarEvents:
     if self.CP.brand in ('body', 'mock'):
       return Events()
 
-    events = self.create_common_events(CS, CS_prev)
+    events = self.create_common_events(CS, CS_prev, CC)
 
     if self.CP.brand == 'chrysler':
       # Low speed steer alert hysteresis logic
@@ -96,7 +96,14 @@ class CarEvents:
 
     return events
 
-  def create_common_events(self, CS: structs.CarState, CS_prev: car.CarState):
+  @staticmethod
+  def _intentional_disengagement(CS: structs.CarState, CS_prev: car.CarState) -> bool:
+    cancel = any(b.type == ButtonType.cancel for b in CS.buttonEvents)
+    steering_takeover = CS.steeringDisengage or (CS.steeringPressed and not CS_prev.steeringPressed)
+    cruise_cancel = not CS.cruiseState.enabled and CS_prev.cruiseState.enabled
+    return CS.brakePressed or CS.regenBraking or cancel or steering_takeover or cruise_cancel
+
+  def create_common_events(self, CS: structs.CarState, CS_prev: car.CarState, CC: car.CarControl):
     events = Events()
 
     CI = interfaces[self.CP.carFingerprint]
@@ -137,7 +144,13 @@ class CarEvents:
     if CS.accFaulted:
       events.add(EventName.accFaulted)
     if CS.signerUnavailable:
+      # Unavailability always blocks entry. Only an unexpected loss while
+      # controlling is a critical takeover event; brake/cancel/steering
+      # takeovers intentionally release the signer and must disengage cleanly.
       events.add(EventName.signerUnavailable)
+      controlling = CC.enabled or CC.latActive or CC.longActive
+      if controlling and not self._intentional_disengagement(CS, CS_prev):
+        events.add(EventName.signerLost)
     if CS.carNotReady:
       events.add(EventName.carNotReady)
     if CS.steeringPressed:
