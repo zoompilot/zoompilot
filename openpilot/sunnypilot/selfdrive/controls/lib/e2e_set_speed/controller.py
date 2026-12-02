@@ -97,6 +97,7 @@ class E2ESetSpeedController:
     self.params_frames = int(PARAMS_UPDATE_PERIOD / dt)
     self.frame = -1
     self.enabled = False
+    self._refreshed = False
     self._reset(Inhibit.disabled)
 
   def _reset(self, reason) -> None:
@@ -108,7 +109,12 @@ class E2ESetSpeedController:
     self.e2e = -math.inf  # nothing to rise from yet: the next frame starts at the model's
     self.inhibit = reason
 
-  def _update_params(self) -> None:
+  def refresh(self) -> None:
+    """Advance one planner frame and re-read the toggle on its period. The planner calls this before
+    its boost gate reads `enabled`, so a switch reaches the gate and update() on the same frame;
+    update() refreshes itself when nothing did."""
+    self.frame += 1
+    self._refreshed = True
     if self.frame % self.params_frames == 0:
       self.enabled = self.params.get_bool(PARAM)
 
@@ -126,8 +132,9 @@ class E2ESetSpeedController:
     """Return the e2e candidate; a_model unchanged whenever the feature is off or idle.
     a_chill: the floor, the lower of the planner's lead MPC and cruise candidates and the approach pace.
     steer_lat_accel: lateral acceleration from the measured steering angle."""
-    self.frame += 1
-    self._update_params()
+    if not self._refreshed:
+      self.refresh()
+    self._refreshed = False
 
     # switched off with a lift on: it eases out below, then the controller idles
     if not self.enabled and self.lift == 0.:

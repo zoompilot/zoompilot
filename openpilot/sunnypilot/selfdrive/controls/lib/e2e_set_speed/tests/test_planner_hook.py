@@ -125,3 +125,16 @@ def test_boost_only_with_assist_off():
   assert on.e2e_set_speed.inhibit == Inhibit.none
   assert on.output_a_target == pytest.approx(unboosted.output_a_target)
   assert on.e2e_set_speed.lift == pytest.approx(unboosted.e2e_set_speed.lift)
+
+
+def test_no_boost_on_the_frame_the_assist_switches_on():
+  # the toggle is read on the planner's first frame: the boost gate must already see it on
+  on = run_planner(True, frames=1, boost=0.5)
+  unboosted = run_planner(True, frames=1, boost=0.)
+  assert on.e2e_set_speed.enabled
+  assert on.output_a_target == pytest.approx(unboosted.output_a_target)
+
+
+def test_one_planner_frame_is_one_controller_frame():
+  planner = run_planner(True, frames=3)
+  assert planner.e2e_set_speed.frame == 2

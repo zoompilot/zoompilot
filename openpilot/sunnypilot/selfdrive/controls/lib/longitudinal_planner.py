@@ -191,6 +191,8 @@ class LongitudinalPlannerSP:
     self._update_curve_speed()
 
     self.events_sp.clear()
+    # before the host's boost gate reads e2e_set_speed.enabled
+    self.e2e_set_speed.refresh()
 
     self.e2e_alerts_helper.update(sm, self.events_sp)
 
