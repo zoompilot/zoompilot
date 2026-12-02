@@ -44,6 +44,7 @@ def lead_sm():
     lead.t = LEAD_T_IDXS.tolist()
     lead.x = [D_REL + RADAR_TO_CAMERA] * len(LEAD_T_IDXS)
     lead.v = SLOWING.tolist()
+    lead.a = np.gradient(SLOWING, LEAD_T_IDXS).tolist()
   sm['modelV2'] = md.as_reader()
   return sm
 

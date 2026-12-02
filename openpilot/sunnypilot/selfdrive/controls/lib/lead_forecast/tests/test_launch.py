@@ -93,7 +93,7 @@ class TestLaunchGate:
 def run_frames(forecast, mpc, sms):
   for sm in sms:
     forecast.update(sm)
-    mpc.update(sm['radarState'])
+    mpc.update(sm['modelV2'], sm['radarState'])
   return forecast.lead_xv[0]
 
 
