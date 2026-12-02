@@ -36,7 +36,7 @@ class ModelSettings:
     if sm.frame % PARAMS_FRAMES != 0:
       return False
     model.lat_delay = get_lat_delay(params, sm["lateralDelay"].lateralDelay)
-    self.camera_offset.set_offset(params.get("CameraOffset", return_default=True))
+    self.camera_offset.load_offset(params)
     self.blendful_enabled = params.get_bool("Blendful")
     self.big_model_smoothing = params.get_bool("BigModelSmoothing")
     return True
