@@ -30,8 +30,8 @@ class HardwaredExt:
   run. Entering waits on the stock ECU hand-back while onroad (stock_ecu_handback.py); a
   failed hand-back keeps the forced-offroad request open (the exit button withdraws it)
   rather than stopping on a timer.
-  Exiting clears the previous session's CarParams and readiness first, so pandad sequences
-  the fresh session like a boot (ELM327 until the new CarParams is ready) instead of
+  Exiting with the ignition on clears the previous session's CarParams and readiness first, so
+  pandad sequences the fresh session like a boot (ELM327 until the new CarParams is ready) instead of
   applying the old safety and opening the relay seconds before controls come up.
 
   An accelerator on its own supply outlives the comma, so a shutdown asks it to power off
@@ -74,12 +74,12 @@ class HardwaredExt:
     ready = jetlink_adapter.shutdown_step(wanted, f"comma shutting down, offroad since {off_ts}")
     return wanted and (ready or self.now() - self.accelerator_off_ts >= ACCELERATOR_OFF_WAIT_T)
 
-  def update(self, started: bool) -> bool:
+  def update(self, started: bool, ignition: bool = True) -> bool:
     cycle = self.params.get_bool("OnroadCycleRequested")
     offroad_wanted = self.params.get_bool("OffroadModeRequested")
     offroad = self.params.get_bool("OffroadMode")
     if offroad and not offroad_wanted:
-      self.on_offroad_exit()
+      self.on_offroad_exit(ignition)
     enter = offroad_wanted and not offroad
     if not (cycle or enter):
       self.handback.reset()
@@ -96,9 +96,13 @@ class HardwaredExt:
       self.prepare_onroad_entry()
     return cycle
 
-  def on_offroad_exit(self) -> None:
+  def on_offroad_exit(self, ignition: bool) -> None:
     cloudlog.warning("leaving forced offroad")
-    self.prepare_onroad_entry()
+    # only an exit with the ignition on goes straight onroad and races pandad. Parked, the next
+    # key-on is an ordinary onroad transition, and clearing now would drop UpdateAvailable and
+    # the onroad-cleared offroad alerts while the car sits
+    if ignition:
+      self.prepare_onroad_entry()
     self.params.put_bool("OffroadMode", False, block=True)
 
   def prepare_onroad_entry(self) -> None:
