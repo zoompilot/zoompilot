@@ -73,6 +73,10 @@ class SelfdrivedZP:
           self.params.put_bool(SPEED_ASSIST, not self.speed_assist)
           self._switched(not self.speed_assist, events_sp)
           self.speed_assist_switched = True
+      else:
+        # the timers only see presses while cruise is available: a release missed here would leave
+        # the hold counting from where it stopped once cruise is back
+        self.gap_timers[ButtonType.gapAdjustCruise] = 0
       if gap_released:
         self.gap_release_steps = not self.speed_assist_switched
         self.speed_assist_switched = False
@@ -84,6 +88,8 @@ class SelfdrivedZP:
         self.personality_param.put(personality)
         events.add(EventName.personalityChanged)
     else:
+      self.gap_timers[ButtonType.gapAdjustCruise] = 0
+      self.speed_assist_switched = False
       self.distance_farther_released(CS_SP)
 
     icbm.update_activation(CS_SP)

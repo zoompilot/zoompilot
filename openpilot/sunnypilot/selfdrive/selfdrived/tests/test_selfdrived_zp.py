@@ -30,9 +30,9 @@ def cs_sp(farther: bool = False, stock_ecu: str = "notNeeded"):
   return msg
 
 
-def car_state(gap: bool | None = None):
+def car_state(gap: bool | None = None, available: bool = True):
   CS = messaging.new_message('carState').carState
-  CS.cruiseState.available = True
+  CS.cruiseState.available = available
   CS.buttonEvents = [] if gap is None else [{'type': ButtonType.gapAdjustCruise, 'pressed': gap}]
   return CS
 
@@ -90,6 +90,26 @@ class TestSpeedAssistSwitch:
       sd.step()
       raised += sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
     assert raised == 1
+
+  def test_a_release_while_cruise_is_unavailable_ends_the_hold(self):
+    sd = Selfdrived()
+    sd.step(car_state(True))
+    sd.step(car_state(available=False))
+    sd.step(car_state(False, available=False))
+    for _ in range(DISTANCE_LONG_PRESS * 2):
+      sd.step()
+      assert not sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
+    assert sd.zp.speed_assist is True
+
+  def test_a_release_before_the_takeover_ends_the_hold(self):
+    sd = Selfdrived()
+    sd.step(car_state(True))
+    sd.stock_ecu = "starting"
+    sd.step(car_state(False))
+    sd.stock_ecu = "notNeeded"
+    for _ in range(DISTANCE_LONG_PRESS * 2):
+      sd.step()
+    assert sd.zp.speed_assist is True
 
   def test_short_press_steps_personality_only(self):
     sd = Selfdrived()
