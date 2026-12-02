@@ -99,7 +99,7 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
     model = sm['modelV2']
     radar_state = sm['radarState'] if sm.valid['radarState'] else None
     lead_one = radar_state.leadOne if radar_state else None
-    render_lead_indicator = ui_state.has_longitudinal_control and radar_state is not None
+    render_lead_indicator = ui_state.long_ready and radar_state is not None
 
     # Update model data when needed
     model_updated = sm.updated['modelV2']
@@ -178,13 +178,13 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
 
     max_idx = self._get_path_length_idx(path_x_array, max_distance)
     self._path.projected_points = self._map_line_to_polygon(
-      self._path.raw_points, 0.9, self._path_offset_z, max_idx, max_distance, allow_invert=False
+      self._path.raw_points, self._path_half_width, self._path_offset_z, max_idx, max_distance, allow_invert=False
     )
 
     self._update_path_gradient()
 
   def _update_path_gradient(self):
-    if not ui_state.has_longitudinal_control:
+    if not ui_state.long_ready:
       return
 
     path_pts = self._path.projected_points + self._draw_offset()

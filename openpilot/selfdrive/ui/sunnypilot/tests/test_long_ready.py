@@ -89,14 +89,9 @@ def test_quick_toggle_is_a_setting_offroad(monkeypatch):
 
 
 @pytest.mark.parametrize("cls", [model_renderer.ModelRenderer, MiciModelRenderer])
-@pytest.mark.parametrize("state, drawn", [("ready", True), ("starting", False)])
-def test_model_renderer_draws_longitudinal_only_once_owned(monkeypatch, cls, state, drawn):
-  # ModelRendererSP's property stands in for the attribute upstream assigns and reads; a rename
-  # upstream would drop the gate without a conflict
-  assert "self._longitudinal_control = " in inspect.getsource(model_renderer.ModelRenderer)
-  _set(monkeypatch, state=state)
-  renderer = cls.__new__(cls)
-  renderer._longitudinal_control = True  # as upstream assigns it from carParams
-  assert renderer._longitudinal_control == drawn
-  renderer._longitudinal_control = False
-  assert not renderer._longitudinal_control
+def test_model_renderers_read_long_ready(cls):
+  # upstream's renderers read ui_state.has_longitudinal_control; ours read long_ready, which also waits
+  # for a stock ECU takeover. A new upstream read would drop that gate without a conflict.
+  src = inspect.getsource(cls)
+  assert "has_longitudinal_control" not in src
+  assert "ui_state.long_ready" in src

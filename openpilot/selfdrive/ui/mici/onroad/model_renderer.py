@@ -113,10 +113,6 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
     self._status = StatusFade(0.1)
     self._visible = 0.0
 
-  def _get_path_half_width(self) -> float:
-    # mici narrows the path itself while disengaged (_render); sunnypilot's hook is tizi's
-    return self._path_half_width
-
   def _draw_offset(self) -> np.ndarray:
     # car space transform maps to rect-origin space
     return np.array([self._rect.x, self._rect.y], dtype=np.float32)
