@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from openpilot.system.diagnostics.diagnosticd import DiagnosticArchiver, DiagnosticRequestHandler, _private_client
+from openpilot.system.diagnostics.harnessd import HarnessTrace, JsonlWriter, decode_control_request, decode_control_result
 
 
 class TestDiagnosticArchiver(unittest.TestCase):
@@ -101,6 +102,40 @@ class TestDiagnosticArchiver(unittest.TestCase):
     self.assertTrue(_private_client("192.168.1.20"))
     self.assertTrue(_private_client("::ffff:10.0.0.4"))
     self.assertFalse(_private_client("8.8.8.8"))
+
+  def test_harness_trace_decodes_and_classifies_standard_topology(self):
+    trace_root = self.root / "harness"
+    trace = HarnessTrace(trace_root, JsonlWriter(trace_root, max_bytes=1024 * 1024, max_files=2))
+    request = bytearray(32)
+    request[21] = 11
+    request[24] = 100
+    request[26] = 9
+    result = bytearray(32)
+    result[11] = 1 << 4
+    result[13] = 11
+
+    frames0 = [(address, bytes(8), 0) for address in (0x030, 0x0AA, 0x101, 0x116)]
+    frames2 = [(address, bytes(8), 2) for address in (0x180, 0x181, 0x182, 0x191)]
+    trace.ingest_frames("rx", 1_000_000_000, frames0 + frames2 + [(0x08A, request, 2), (0x081, result, 0)])
+    summary = trace.summary(2_000_000_000, reset=False)
+
+    self.assertEqual(summary["topology"], "standard")
+    self.assertEqual(summary["observed_chassis_bus"], 0)
+    self.assertEqual(summary["observed_camera_bus"], 2)
+    self.assertEqual(decode_control_request(request)["lateral_request_id"], 11)
+    self.assertTrue(decode_control_result(result)["request_loss"])
+    records = [json.loads(line) for line in (trace_root / "harness_trace.jsonl").read_text().splitlines()]
+    self.assertEqual([record["address"] for record in records], ["0x08A", "0x081"])
+
+  def test_harness_trace_detects_mirroring_and_silence(self):
+    trace_root = self.root / "harness"
+    trace = HarnessTrace(trace_root)
+    frame = (0x180, b"12345678")
+    trace.ingest_frames("rx", 1_000_000_000, [(frame[0], frame[1], 0), (frame[0], frame[1], 2)])
+    summary = trace.summary(1_100_000_000, reset=False)
+    self.assertEqual(summary["mirror_payload_matches"], 1)
+    trace.check_silence(2_100_000_001)
+    self.assertEqual(trace.silence_active, {0, 2})
 
 
 if __name__ == "__main__":

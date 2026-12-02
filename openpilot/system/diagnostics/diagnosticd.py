@@ -286,22 +286,33 @@ def _run_server(archive_root: Path, start_root: Path, port: int) -> ThreadingHTT
 def daemon_main() -> None:
   from openpilot.common.params import Params
   from openpilot.common.swaglog import cloudlog
+  from openpilot.system.diagnostics.harnessd import run_harness_monitor
 
   params = Params()
   archiver = DiagnosticArchiver()
   server = _run_server(archiver.archive_root, START_ROOT, PORT)
+  harness_stop = threading.Event()
+  harness_thread = threading.Thread(
+    target=run_harness_monitor,
+    args=(archiver.archive_root / "harness", harness_stop),
+    name="harness-diagnostics",
+    daemon=True,
+  )
+  harness_thread.start()
   address = local_ip()
   url = f"http://{address}:{PORT}" if address else f"http://<comma-ip>:{PORT}"
   params.put("DiagnosticArchiveUrl", url)
-  cloudlog.info(f"diagnostic archive enabled at {url}")
+  cloudlog.info(f"diagnostic archive and read-only harness trace enabled at {url}")
   try:
     while True:
       result = archiver.scan_once()
       state = result["state"]
       free_gib = result["free_bytes"] / 1024**3
-      params.put("DiagnosticArchiveStatus", f"{state}; {free_gib:.1f} GiB free; {url}")
+      params.put("DiagnosticArchiveStatus", f"{state}; harness trace active; {free_gib:.1f} GiB free; {url}")
       time.sleep(SCAN_INTERVAL)
   finally:
+    harness_stop.set()
+    harness_thread.join(timeout=2)
     server.shutdown()
     params.remove("DiagnosticArchiveStatus")
     params.remove("DiagnosticArchiveUrl")

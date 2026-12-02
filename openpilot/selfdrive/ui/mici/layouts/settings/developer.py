@@ -103,10 +103,10 @@ class DeveloperLayoutMici(NavScroller):
     self._tss3_oracle_button.set_click_callback(self._on_tss3_oracle_bringup)
 
     self._diagnostic_archive_toggle = BigParamControl(
-      "persistent diagnostic archive", "DiagnosticArchiveEnabled",
-      description="Preserve all loggerd data, camera files, and system logs in /data/diagnostics. Archiving pauses before storage " +
-                  "becomes unsafe. While enabled, use http://<comma-ip>:8089 from a phone on the same private network. Logs and " +
-                  "video may contain sensitive data."
+      "extended harness diagnostics", "DiagnosticArchiveEnabled",
+      description="Add a read-only CAN0/CAN2 topology, 0x081/0x08A, signer timing, bus-dropout, and Panda health trace. Existing " +
+                  "logs are retained with hard links, normally not a second physical copy. While enabled, use " +
+                  "http://<comma-ip>:8089 from the same private network. Logs and video may contain sensitive data."
     )
 
     self._debug_mode_toggle = BigParamControl("ui debug mode", "ShowDebugInfo",
