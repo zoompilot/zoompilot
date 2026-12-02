@@ -99,7 +99,7 @@ class CruiseLayoutMici(NavScroller):
                                           description=tr("Assist: when the limit changes, press - or + to set your speed to match.\n" +
                                                          "Info and warn show the sign on a comma 3X only."))
     self._sl_mode.set_blocked_options(lambda: set() if ui_state.icbm_turn_on_allowed("SpeedLimitMode", True) else {SL_MODE_ASSIST})
-    self._sl_source = BigMultiParamToggleSP(tr("source"), "SpeedLimitPolicy", list(SL_SOURCE_LABELS.values()), values=list(SL_SOURCE_LABELS),
+    self._sl_source = BigMultiParamToggleSP(tr("source"), "SpeedLimitPolicy", list(SL_SOURCE_LABELS.values()), values=[int(v) for v in SL_SOURCE_LABELS],
                                             description=tr("Auto follows the limit your car shows, and the map where it shows none.\n" +
                                                            "The map also slows you before a lower limit ahead.\n" +
                                                            "Car or map uses only that one."))
