@@ -93,7 +93,7 @@ jobs:
           mountpoint -q "$BUILD_DIR" || { echo "::error::$BUILD_DIR is not a mount point; refusing to wipe the real install. Run the runner from its systemd unit."; exit 1; }
           sudo find $BUILD_DIR/ -mindepth 1 -delete
           source ${UV_PROJECT_ENVIRONMENT}/bin/activate
-          PYTHONPATH=$PYTHONPATH:${{ github.workspace }}/ ${{ github.workspace }}/scripts/manage-powersave.py --disable
+          PYTHONPATH=$PYTHONPATH:${{ github.workspace }}/ python -c 'from openpilot.common.hardware import HARDWARE; HARDWARE.set_power_save(False)'
 
       - name: Build
         run: |
@@ -160,7 +160,7 @@ jobs:
         if: always()
         run: |
           source ${UV_PROJECT_ENVIRONMENT}/bin/activate
-          PYTHONPATH=$PYTHONPATH:${{ github.workspace }}/ ${{ github.workspace }}/scripts/manage-powersave.py --enable
+          PYTHONPATH=$PYTHONPATH:${{ github.workspace }}/ python -c 'from openpilot.common.hardware import HARDWARE; HARDWARE.set_power_save(True)'
 
   publish:
     needs: [ build ]
