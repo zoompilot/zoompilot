@@ -29,7 +29,7 @@ def speed_unit():
   return "km/h" if ui_state.is_metric else "mph"
 
 
-BADGE_FONT_SIZE, BADGE_H_PAD, BADGE_GAP = 28, 10, 8
+BADGE_FONT_SIZE, BADGE_H_PAD, BADGE_GAP, BADGE_MIN_ROW_GAP = 28, 10, 8, 4
 
 
 def badge_rows(labels: list[str], max_width: float) -> list[list[tuple[str, float, float]]]:
@@ -53,8 +53,21 @@ def badge_rows(labels: list[str], max_width: float) -> list[list[tuple[str, floa
   return rows
 
 
+def fit_badge_rows(labels: list[str], max_width: float, max_rows: int) -> list[list[tuple[str, float, float]]]:
+  """badge_rows, cut to max_rows: the labels that do not fit become a trailing "+N" pill.
+  Labels are in priority order, so the last ones are dropped first."""
+  rows = badge_rows(labels, max_width)
+  if len(rows) <= max_rows:
+    return rows
+  for keep in range(len(labels) - 1, 0, -1):
+    rows = badge_rows(labels[:keep] + [f"+{len(labels) - keep}"], max_width)
+    if len(rows) <= max_rows:
+      return rows
+  return badge_rows([f"+{len(labels)}"], max_width)
+
+
 def draw_badge_pills(rect: rl.Rectangle, labels: list[str], grey: bool, dim: bool):
-  """Render labels as outlined pill chips in a bottom-anchored flow layout."""
+  """Render labels as outlined pill chips in a bottom-anchored flow layout, never above rect."""
   font = gui_app.font(FontWeight.BOLD)
   font_size, gap = BADGE_FONT_SIZE, BADGE_GAP
   alpha_mult = 0.3 if dim else 1.0
@@ -62,11 +75,14 @@ def draw_badge_pills(rect: rl.Rectangle, labels: list[str], grey: bool, dim: boo
   border = rl.Color(border_base.r, border_base.g, border_base.b, int(border_base.a * alpha_mult))
   text_color = rl.Color(text_base.r, text_base.g, text_base.b, int(text_base.a * alpha_mult))
 
-  rows = badge_rows(labels, rect.width)
-
+  # rows may close up to BADGE_MIN_ROW_GAP to fit; past that the excess labels become "+N"
   text_h = measure_text_cached(font, "Xg", font_size).y
+  max_rows = max(1, int((rect.height + BADGE_MIN_ROW_GAP) // (text_h + BADGE_MIN_ROW_GAP)))
+  rows = fit_badge_rows(labels, rect.width, max_rows)
+
   max_h = (rect.height - gap * (len(rows) - 1)) / len(rows) if len(rows) > 1 else rect.height
   badge_h = max(text_h, min(text_h + 10, max_h))
+  v_gap = max(BADGE_MIN_ROW_GAP, min(gap, (rect.height - badge_h * len(rows)) / (len(rows) - 1))) if len(rows) > 1 else gap
 
   cy = rect.y + rect.height - badge_h
   for row in reversed(rows):
@@ -79,7 +95,7 @@ def draw_badge_pills(rect: rl.Rectangle, labels: list[str], grey: bool, dim: boo
       ty = cy + (badge_h - text_h) / 2 - 2
       rl.draw_text_ex(font, label, rl.Vector2(cx + (badge_w - text_w) / 2, ty), font_size, 0, text_color)
       cx += badge_w + row_gap
-    cy -= badge_h + gap
+    cy -= badge_h + v_gap
 
 
 def badge_area(button: BigButton, btn_y: float) -> rl.Rectangle:

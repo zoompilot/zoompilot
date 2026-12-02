@@ -311,9 +311,10 @@ class SteeringLayoutMici(NavScroller):
       self._lane_change_btn.set_disabled()
     else:
       auto_badge = ALC_LABELS.get(alc_val, ALC_LABELS[AutoLaneChangeMode.NUDGE])
-      # pills show values only, e.g. "1 s" and "nudge <50"
+      # pills show values only, e.g. "1 s" and "nudge <50". Priority order, short enough that all five
+      # fit two rows ("1 s  nudge <60  bsm" / "road-edge  medium"); anything past that becomes "+N".
       nudge_badge = _nudge_under_badge() if is_auto_mode(alc_val) else "off"
-      self._lane_change_btn.set_badges([(tr("auto"), auto_badge), (tr("nudge-under"), nudge_badge), (tr("bsm-delay"), lc_bsm),
+      self._lane_change_btn.set_badges([(tr("auto"), auto_badge), (tr("nudge-under"), nudge_badge), (tr("bsm"), lc_bsm),
                                         (tr("road-edge"), road_edge), (tr("smooth"), LC_LEVEL_LABELS[lc_level])])
 
     enforce_torque = self._enforce_torque = ui_state.params.get_bool("EnforceTorqueControl")
