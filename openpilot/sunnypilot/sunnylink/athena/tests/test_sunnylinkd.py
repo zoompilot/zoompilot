@@ -10,9 +10,12 @@ import json
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
 from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.models.model_name import DEFAULT_BIG_MODEL
 from openpilot.sunnypilot.sunnylink.athena import sunnylinkd
+from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 
 
@@ -35,7 +38,6 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
       "GithubUsername": "attacker",
       "GithubSshKeys": "ssh-rsa attacker_key",
       "OnroadCycleRequested": "1",
-      "AlphaLongitudinalEnabled": "1",
     }
 
     sunnylinkd.saveParams(blocked_params)
@@ -55,6 +57,68 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
     keys_saved = [p[0] for p in self.saved_params]
     assert "SpeedLimitOffset" in keys_saved
     assert "MyCustomParam" in keys_saved
+
+  def test_saveParams_alpha_longitudinal(self):
+    p = Params()
+    alpha = base64.b64encode(b"1").decode()
+    try:
+      # engaged: refused
+      p.put_bool("IsEngaged", True, block=True)
+      sunnylinkd.saveParams({"AlphaLongitudinalEnabled": alpha})
+      assert self.saved_params == []
+
+      # offroad: saved, no cycle
+      p.put_bool("IsEngaged", False, block=True)
+      p.put_bool("IsOffroad", True, block=True)
+      sunnylinkd.save_param_from_base64_encoded_string = self.original_save  # ty: ignore[invalid-assignment]
+      sunnylinkd.saveParams({"AlphaLongitudinalEnabled": alpha})
+      assert p.get_bool("AlphaLongitudinalEnabled")
+      assert not p.get_bool("OnroadCycleRequested")
+
+      # onroad, disengaged: a change cycles onroad, a repeat does not
+      p.put_bool("IsOffroad", False, block=True)
+      sunnylinkd.saveParams({"AlphaLongitudinalEnabled": alpha})
+      assert not p.get_bool("OnroadCycleRequested")
+      sunnylinkd.saveParams({"AlphaLongitudinalEnabled": base64.b64encode(b"0").decode()})
+      assert not p.get_bool("AlphaLongitudinalEnabled")
+      assert p.get_bool("OnroadCycleRequested")
+    finally:
+      for k in ("IsEngaged", "IsOffroad", "AlphaLongitudinalEnabled", "OnroadCycleRequested"):
+        p.remove(k)
+
+  def test_saveParams_map_download_request(self):
+    # as sunnylink sent it: the country title is plain text, the rest base64
+    req = {"OsmLocationName": "VVM=", "OsmLocationTitle": "United States", "OsmLocal": "MQ==",
+           "OsmDbUpdatesCheck": "MQ==", "OsmStateName": "T1I=", "OsmStateTitle": "T3JlZ29u"}
+    sunnylinkd.save_param_from_base64_encoded_string = self.original_save  # ty: ignore[invalid-assignment]
+    p = Params()
+    try:
+      sunnylinkd.dispatcher["saveParams"](req, False)
+      assert p.get("OsmLocationName") == "US"
+      assert p.get("OsmLocationTitle") == "United States"
+      assert p.get("OsmStateName") == "OR"
+      assert p.get("OsmStateTitle") == "Oregon"
+      assert p.get_bool("OsmLocal") and p.get_bool("OsmDbUpdatesCheck")
+    finally:
+      for k in req:
+        p.remove(k)
+
+  def test_saveParams_plain_text_that_reads_as_base64(self):
+    sunnylinkd.save_param_from_base64_encoded_string = self.original_save  # ty: ignore[invalid-assignment]
+    p = Params()
+    try:
+      sunnylinkd.dispatcher["saveParams"]({"OsmLocationTitle": "Peru"}, False)
+      assert p.get("OsmLocationTitle") == "Peru"
+    finally:
+      p.remove("OsmLocationTitle")
+
+  def test_saveParams_rejects_control_chars(self):
+    with pytest.raises(TypeError):
+      sunnylinkd.dispatcher["saveParams"]({"SpeedLimitOffset": "5\n"}, False)
+
+  def test_saveParams_offroad_mode_redirected(self):
+    sunnylinkd.saveParams({"OffroadMode": "MQ=="})
+    assert self.saved_params == [("OffroadModeRequested", "MQ==", False)]
 
   def test_saveParams_mixed(self):
     mixed_params = {

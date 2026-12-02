@@ -689,7 +689,6 @@
               "key": "AlphaLongitudinalEnabled",
               "widget": "toggle",
               "needs_onroad_cycle": true,
-              "blocked": true,
               "title": "zoompilot Longitudinal Control (Alpha)",
               "description": "WARNING: zoompilot longitudinal control is in alpha for this car and may disable Automatic Emergency Braking (AEB). On this car, zoompilot defaults to the car's built-in ACC instead of zoompilot's longitudinal control. Enable this to switch to zoompilot longitudinal control. Changing this setting will restart zoompilot if the car is powered on.",
               "visibility": [
