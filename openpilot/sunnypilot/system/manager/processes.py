@@ -31,7 +31,8 @@ class RestartingPythonProcess(PythonProcess):
   import error, a raise before the owner's loop, a second owner stepping
   aside for a live one), so the next start waits BACKOFF, doubling to
   BACKOFF_MAX, rather than forking manager twice a second for a whole drive.
-  One that ran longer is started again on the next loop."""
+  One that ran longer is started again on the next loop, and so is one that
+  manager itself stopped (shutting_down) but had not reaped yet."""
   QUICK_DEATH = 10.0
   BACKOFF = 10.0
   BACKOFF_MAX = 300.0
@@ -48,7 +49,9 @@ class RestartingPythonProcess(PythonProcess):
   def start(self) -> None:
     now = self.now()
     if self.proc is not None and self.proc.exitcode is not None:
-      if now - self.started_at < self.QUICK_DEATH:
+      if self.shutting_down:
+        pass  # manager asked for this exit (a non-blocking stop): not a crash
+      elif now - self.started_at < self.QUICK_DEATH:
         self.backoff = min(self.BACKOFF_MAX, 2 * self.backoff or self.BACKOFF)
         self.next_start = now + self.backoff
         cloudlog.warning(f"{self.name} died {now - self.started_at:.1f} s after it started, starting it again in {self.backoff:.0f} s")
