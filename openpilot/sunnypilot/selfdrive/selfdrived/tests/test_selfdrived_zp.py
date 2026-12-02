@@ -152,6 +152,7 @@ class TestDistanceFarther:
     sd.step(farther=False)
     assert sd.personality == 2
     assert sd.events.has(EventName.personalityChanged)
+    sd.zp.personality_param.sync()  # selfdrived's params thread writes it
     assert sd.params.values['LongitudinalPersonality'] == 2
 
   def test_held_steps_once_on_release(self):
