@@ -153,6 +153,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AccelBoostSP", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"ApiCache_DriveStats", {PERSISTENT, JSON}},
     {"AutoLaneChangeBsmDelay", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"AutoLaneChangeNudgeUnder", {PERSISTENT | BACKUP, BOOL, "0"}},  // zoompilot: nudgeless drops to nudge below the speed
+    {"AutoLaneChangeNudgeUnderSpeed", {PERSISTENT | BACKUP, INT, "50"}},  // zoompilot: MPH or km/h
     {"AutoLaneChangeTimer", {PERSISTENT | BACKUP, INT, "0"}},
     {"BlinkerLateralReengageDelay", {PERSISTENT | BACKUP, INT, "0"}},  // seconds
     {"BlinkerMinLateralControlSpeed", {PERSISTENT | BACKUP, INT, "20"}},  // MPH or km/h
