@@ -128,6 +128,28 @@ class TestSpeedAssistSwitch:
     sd.hold_gap(DISTANCE_LONG_PRESS + 5)
     assert sd.params.values["ExperimentalModeSetSpeed"] is True
 
+  def test_a_long_press_survives_a_poll_before_its_write_lands(self):
+    # put_bool writes on a background thread; a poll before it lands must not switch back
+    sd = Selfdrived()
+    pending = {}
+    put_bool = sd.params.put_bool
+    sd.params.put_bool = lambda key, val, block=False: pending.__setitem__(key, val) if key == "ExperimentalModeSetSpeed" else put_bool(key, val)
+    raised = 0
+    sd.step(car_state(True))
+    for _ in range(DISTANCE_LONG_PRESS + 5):
+      sd.step()
+      raised += sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
+    sd.step(car_state(False))
+    for _ in range(PARAMS_READ_FRAMES):
+      sd.step()
+      raised += sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
+    assert sd.zp.speed_assist is False
+    put_bool("ExperimentalModeSetSpeed", pending["ExperimentalModeSetSpeed"])
+    for _ in range(PARAMS_READ_FRAMES * 2):
+      sd.step()
+      raised += sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
+    assert sd.zp.speed_assist is False and raised == 1
+
   def test_a_switch_from_the_ui_is_announced_once(self):
     sd = Selfdrived()
     sd.params.values["ExperimentalModeSetSpeed"] = False
