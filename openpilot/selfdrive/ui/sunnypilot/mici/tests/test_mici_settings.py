@@ -250,14 +250,14 @@ class TestSteeringLayoutBadges:
                            (AutoLaneChangeMode.OFF, False), (AutoLaneChangeMode.THREE_SECONDS, True)]:
       params.put("AutoLaneChangeTimer", mode, block=True)
       layout._update_state()
-      shown = "bsm-delay" in (layout._lane_change_btn._badge_labels or [])
+      shown = "bsm" in (layout._lane_change_btn._badge_labels or [])
       assert shown is expected, f"mode {mode}: badge shown={shown}"
       assert params.get_bool("AutoLaneChangeBsmDelay"), "badge suppression must not clear the param"
 
     # a car without BSM never shows it, even in an auto mode
     monkeypatch.setattr(SteeringLayoutMici, "_car_has_bsm", staticmethod(lambda: False))
     layout._update_state()
-    assert "bsm-delay" not in (layout._lane_change_btn._badge_labels or [])
+    assert "bsm" not in (layout._lane_change_btn._badge_labels or [])
 
 
   def test_nudge_under_badges_and_gating(self, params, monkeypatch):
@@ -576,6 +576,25 @@ class TestSubtitleAreaRenders:
     btn = self._button()
     btn.set_badges([(f"badge-{i}", "on") for i in range(8)])
     render(btn)
+
+  def test_overflow_collapses_to_plus_n(self, params):
+    # rows past the subtitle area used to stack up over the title; the excess becomes a "+N" pill
+    from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import BADGE_GAP, badge_rows, fit_badge_rows
+    labels = [f"badge-{i}" for i in range(8)]
+    assert len(badge_rows(labels, 322)) > 2
+    rows = fit_badge_rows(labels, 322, 2)
+    shown = [label for row in rows for label, _, _ in row]
+    assert len(rows) == 2
+    assert shown[-1] == f"+{len(labels) - len(shown) + 1}"
+    assert shown[:-1] == labels[:len(shown) - 1], "keeps the leading labels, in order"
+    assert all(sum(w for _, w, _ in row) + BADGE_GAP * (len(row) - 1) <= 322 for row in rows)
+
+  def test_lane_change_pills_fit_two_rows(self, params):
+    # the tile's usual full set: every setting on, nothing hidden behind "+N"
+    from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import fit_badge_rows
+    labels = ["1 s", "nudge <60", "bsm", "road-edge", "medium"]
+    rows = fit_badge_rows(labels, self._button()._subtitle_width_hint(), 2)
+    assert [label for row in rows for label, _, _ in row] == labels
 
   def test_disabled_pill_renders(self, params):
     btn = self._button()
