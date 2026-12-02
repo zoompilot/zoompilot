@@ -92,7 +92,7 @@ class TestStockEcuHandBackGate:
       assert not params.get_bool(FAILED_KEY)  # nobody answered: the radar's state is unknown
 
   def test_going_offroad_mid_wait_releases(self):
-    gate, params, _ = _gate()
+    gate, _, _ = _gate()
     assert not gate.ready(started=True)
     assert gate.ready(started=False)
     assert not gate.pending

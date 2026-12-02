@@ -67,13 +67,13 @@ class TestSpeedBinnedLearning:
 
   def test_speed_bins_initialized(self, fake_params):
     for fingerprint in SPEED_DEP_CARS:
-      centers, bounds = get_car_bins(fingerprint)
+      _, bounds = get_car_bins(fingerprint)
       est = TorqueEstimator(make_cp(fingerprint=fingerprint))
       assert est.speed_binned
       assert len(est.speed_bin_points) == len(bounds)
 
   def test_speed_bin_routing(self, fake_params):
-    centers, bounds = get_car_bins(SPEED_DEP_FINGERPRINT)
+    _, bounds = get_car_bins(SPEED_DEP_FINGERPRINT)
     for bin_idx, (lo, hi) in enumerate(bounds):
       est = TorqueEstimator(make_cp())
       vego = (lo + hi) / 2.0

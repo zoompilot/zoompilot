@@ -4,6 +4,7 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import itertools
 import math
 from types import SimpleNamespace
 
@@ -111,7 +112,7 @@ class TestLaneChangeSmoothing(OpenpilotTestCase):
     self.update(LEFT_STARTING, 0.001, 0.0)
     jfs = [self.update(OFF, 0.0, 0.0) for _ in range(int(SMOOTH_RELEASE_T / DT_CTRL) + 10)]
     assert jfs[-1] == 1.0
-    assert all(b >= a - 1e-9 for a, b in zip(jfs[:-1], jfs[1:], strict=True))  # monotonic release
+    assert all(b >= a - 1e-9 for a, b in itertools.pairwise(jfs))  # monotonic release
 
   def test_unwind_tracks_the_model(self):
     # against the entry direction the factor follows the lag, up to the unwind cap
@@ -203,7 +204,7 @@ class TestClosedLoop(OpenpilotTestCase):
     self.params = Params()
 
   def test_smoothed_lane_change_completes_without_snap(self):
-    y_stock, jerk_stock, t_stock, _ = self.simulate(None)
+    _, jerk_stock, t_stock, _ = self.simulate(None)
     assert t_stock is not None
     for level in LEVELS[1:]:
       self.params.put("LaneChangeSmoothing", level, block=True)

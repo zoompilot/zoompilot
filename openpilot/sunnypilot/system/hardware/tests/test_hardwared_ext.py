@@ -102,7 +102,7 @@ class TestForcedOffroad:
     assert params.get_bool("OffroadMode")
 
   def test_withdrawn_request_resets_the_wait(self):
-    ext, params, clock = _ext(OffroadModeRequested=True)
+    ext, params, _ = _ext(OffroadModeRequested=True)
     ext.update(started=True)
     params.put_bool("OffroadModeRequested", False)
     ext.update(started=True)
