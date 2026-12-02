@@ -22,7 +22,6 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.approach import approach_accel
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
-from openpilot.sunnypilot.selfdrive.controls.lib.lead_forecast.forecast import LeadForecast
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.limits import OP_LONG_A_BUDGET, OP_LONG_RELEASE_JERK_X, op_long_cruise_jerk
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.zoompilot import make_smart_cruise_control
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.assist_mirror import SpeedLimitAssistMirror
@@ -57,8 +56,6 @@ class LongitudinalPlannerSP:
   def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParamsSP, mpc):
     self.events_sp = EventsSP()
     self.e2e_set_speed = E2ESetSpeedController()
-    self.lead_forecast = LeadForecast()
-    self.lead_forecast.install(mpc)
     self.scc = make_smart_cruise_control(CP)
     self.CP = CP
     self.CP_SP = CP_SP
@@ -194,7 +191,6 @@ class LongitudinalPlannerSP:
     self._update_curve_speed()
 
     self.events_sp.clear()
-    self.lead_forecast.update(sm)
 
     self.e2e_alerts_helper.update(sm, self.events_sp)
 
@@ -252,10 +248,9 @@ class LongitudinalPlannerSP:
     e2eAlerts.greenLightAlert = self.e2e_alerts_helper.green_light_alert
     e2eAlerts.leadDepartAlert = self.e2e_alerts_helper.lead_depart_alert
 
-    # zoompilot: experimental mode's Set Speed Assist, the model's lead forecast
+    # zoompilot: experimental mode's Set Speed Assist
     zoompilot = longitudinalPlanSP.zoompilot
     self.e2e_set_speed.fill(zoompilot.e2eSetSpeed)
-    self.lead_forecast.fill(zoompilot.leadForecast)
     # zoompilot's vision planner only; 0 tells the ICBM servo there is no lookahead
     zoompilot.sccVAheadMin = float(getattr(self.scc.vision, 'v_ahead_min', 0.))
 

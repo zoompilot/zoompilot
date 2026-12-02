@@ -730,8 +730,9 @@ struct LongitudinalPlanZP @0xc3b0556e1118c2db {
     }
   }
 
-  # The model's lead forecast as the long MPC obstacle (sunnypilot/selfdrive/controls/lib/lead_forecast):
-  # how much of each lead the MPC took from the forecast, and the trajectory it got.
+  # The model's lead forecast as the long MPC obstacle: how much of each lead the MPC took from the
+  # forecast, and the trajectory it got. Not written since 2026-12-02 (upstream's model lead fusion,
+  # openpilot#39445, replaced it); kept for older logs.
   struct LeadForecast {
     leadOne @0 :Lead;
     leadTwo @1 :Lead;
