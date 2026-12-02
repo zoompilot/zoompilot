@@ -210,6 +210,12 @@ def capture_steering():
 
   # Lane change sub-panel
   capture_sub_view(s._lc_view, "steering_lane_change.png")
+  params = Params()
+  params.put("AutoLaneChangeTimer", 3, block=True)
+  params.put_bool("AutoLaneChangeNudgeUnder", True, block=True)
+  capture_sub_view(s._lc_view, "steering_lane_change_nudge_under.png")
+  capture_sub_view(s._lc_nudgeless_view, "steering_lane_change_nudgeless.png")
+  capture_picker(s._lc_nudge_under, "steering_lane_change_nudge_under_picker.png")
 
   # Blinker sub-panel
   capture_sub_view(s._blinker_view, "steering_blinker.png")

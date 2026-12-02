@@ -238,10 +238,11 @@ class TestSubPanelSelfRefresh:
 
 
 class TestSteeringLayoutBadges:
-  def test_bsm_badge_hidden_when_auto_lane_change_cannot_feed_it(self, params):
+  def test_bsm_badge_hidden_when_auto_lane_change_cannot_feed_it(self, params, monkeypatch):
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.steering import SteeringLayoutMici
     from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AutoLaneChangeMode
 
+    monkeypatch.setattr(SteeringLayoutMici, "_car_has_bsm", staticmethod(lambda: True))
     layout = SteeringLayoutMici()
     params.put_bool("AutoLaneChangeBsmDelay", True, block=True)
 
@@ -252,6 +253,59 @@ class TestSteeringLayoutBadges:
       shown = "bsm-delay" in (layout._lane_change_btn._badge_labels or [])
       assert shown is expected, f"mode {mode}: badge shown={shown}"
       assert params.get_bool("AutoLaneChangeBsmDelay"), "badge suppression must not clear the param"
+
+    # a car without BSM never shows it, even in an auto mode
+    monkeypatch.setattr(SteeringLayoutMici, "_car_has_bsm", staticmethod(lambda: False))
+    layout._update_state()
+    assert "bsm-delay" not in (layout._lane_change_btn._badge_labels or [])
+
+
+  def test_nudge_under_badges_and_gating(self, params, monkeypatch):
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.steering import SteeringLayoutMici
+    from openpilot.selfdrive.ui.ui_state import ui_state
+    from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AutoLaneChangeMode
+    monkeypatch.setattr(ui_state, "is_metric", False)
+
+    layout = SteeringLayoutMici()
+    params.put("AutoLaneChangeTimer", AutoLaneChangeMode.ONE_SECOND, block=True)
+    params.put("AutoLaneChangeNudgeUnderSpeed", 45, block=True)
+    params.put_bool("AutoLaneChangeNudgeUnder", True, block=True)
+    btn = layout._lc_nudgeless_btn
+
+    # only the lane change panel updates while it is open: the steering layout underneath does not
+    render(layout._lc_view)
+    assert btn.enabled and btn._badge_labels[:2] == ["1 s", "nudge <45"]
+    layout._update_state()
+    assert layout._lane_change_btn._badge_labels[:2] == ["1 s", "nudge <45"]
+
+    # tapping nudge greys the nudgeless entry in the same panel, with no parent update
+    layout._lc_mode._store(1)
+    render(layout._lc_view)
+    assert not btn.enabled and btn._disabled
+    assert params.get_bool("AutoLaneChangeNudgeUnder"), "the stored choice survives"
+
+    layout._lc_mode._store(2)
+    render(layout._lc_view)
+    assert btn.enabled and params.get("AutoLaneChangeTimer") == AutoLaneChangeMode.ONE_SECOND
+
+
+class TestAlcModeToggle:
+  def test_every_delay_reads_nudgeless(self, params):
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.steering import AlcModeToggle
+    for raw, label in [(-1, "off"), (0, "nudge"), (1, "nudgeless"), (3, "nudgeless"), (5, "nudgeless")]:
+      params.put("AutoLaneChangeTimer", raw, block=True)
+      assert AlcModeToggle("t").value == label
+
+  def test_nudgeless_restores_the_delay(self, params):
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.steering import AlcModeToggle
+    params.put("AutoLaneChangeTimer", 4, block=True)
+    w = AlcModeToggle("t")
+    w._store(1)
+    assert params.get("AutoLaneChangeTimer") == 0
+    w._store(2)
+    assert params.get("AutoLaneChangeTimer") == 4, "back to nudgeless keeps the 2 s delay"
+    w._store(0)
+    assert params.get("AutoLaneChangeTimer") == -1
 
 
 class TestBlinkerPauseMici:

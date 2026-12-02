@@ -51,6 +51,8 @@ def sp_stats(end_event):
   param_keys = [
     'SunnylinkEnabled',
     'AutoLaneChangeBsmDelay',
+    'AutoLaneChangeNudgeUnder',
+    'AutoLaneChangeNudgeUnderSpeed',
     'AutoLaneChangeTimer',
     'CarPlatformBundle',
     'CurrentRoute',

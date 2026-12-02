@@ -98,7 +98,22 @@ class BigButtonSP(BigButton):
     # BigButton.__init__ calls _update_label_layout before it returns.
     self._badge_labels: list[str] | None = None
     self._disabled: bool = False
+    self._badge_source: Callable[[], list[tuple[str, str]] | None] | None = None
     BigButton.__init__(self, text, value, icon, scroll, **kwargs)
+
+  def set_badge_source(self, source: Callable[[], list[tuple[str, str]] | None]):
+    """Rebuild the pills from `source` each frame; None shows the disabled pill. For a button on a
+    sub-panel, whose parent layout stops updating while the sub-panel is open."""
+    self._badge_source = source
+
+  def _update_state(self):
+    super()._update_state()
+    if self._badge_source is not None:
+      entries = self._badge_source()
+      if entries is None:
+        self.set_disabled()
+      else:
+        self.set_badges(entries)
 
   def set_subtitle_font_size(self, size: int):
     self._sub_label.set_font_size(size)

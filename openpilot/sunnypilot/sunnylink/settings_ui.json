@@ -561,6 +561,47 @@
               ]
             },
             {
+              "key": "AutoLaneChangeNudgeUnder",
+              "widget": "toggle",
+              "title": "Auto Lane Change: Nudge Under",
+              "description": "Below the speed selected, push the wheel to change lanes. Above it, the car changes lanes by itself.",
+              "enablement": [
+                {
+                  "type": "param_compare",
+                  "key": "AutoLaneChangeTimer",
+                  "op": ">",
+                  "value": 0
+                }
+              ],
+              "sub_items": [
+                {
+                  "key": "AutoLaneChangeNudgeUnderSpeed",
+                  "widget": "option",
+                  "title": "Nudge Under Speed",
+                  "min": 20,
+                  "max": 130,
+                  "step": 5,
+                  "unit": {
+                    "metric": "km/h",
+                    "imperial": "mph"
+                  },
+                  "enablement": [
+                    {
+                      "type": "param",
+                      "key": "AutoLaneChangeNudgeUnder",
+                      "equals": true
+                    },
+                    {
+                      "type": "param_compare",
+                      "key": "AutoLaneChangeTimer",
+                      "op": ">",
+                      "value": 0
+                    }
+                  ]
+                }
+              ]
+            },
+            {
               "key": "RoadEdgeLaneChangeEnabled",
               "widget": "multiple_button",
               "title": "Block Lane Change: Road Edge Detection",

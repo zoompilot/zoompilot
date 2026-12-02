@@ -19,8 +19,11 @@ from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, get_mads_limited_brands
-from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AUTO_LANE_CHANGE_TIMER, AutoLaneChangeMode
+from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AUTO_LANE_CHANGE_TIMER, AutoLaneChangeMode, is_auto_mode
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_change_smoothing import LEVEL_OFF, read_level
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_change_speed_split import (
+  NUDGE_UNDER_PARAM, NUDGE_UNDER_SPEED_MAX, NUDGE_UNDER_SPEED_MIN, NUDGE_UNDER_SPEED_PARAM, NUDGE_UNDER_SPEED_STEP,
+)
 from openpilot.sunnypilot.selfdrive.controls.lib.relc import RoadEdgeMode, read_road_edge_mode
 from openpilot.sunnypilot.selfdrive.controls.lib.torque_tune import TUNE_PARAM_BY_SIZE, jerk_aware_has_effect, versions_by_label
 from openpilot.system.ui.lib.application import gui_app
@@ -33,22 +36,51 @@ LC_LEVEL_LABELS = [tr("off"), tr("fast"), tr("medium"), tr("slow"), tr("extra sl
 # RoadEdgeLaneChangeEnabled stores the index into this list (relc.RoadEdgeMode)
 ROAD_EDGE_LABELS = [tr("off"), tr("audible"), tr("silent")]
 
-# Keys match the stored modes, including -1 for off. Reuse the controller's timer values.
-ALC_LABELS = {
-  AutoLaneChangeMode.OFF: tr("off"),
-  AutoLaneChangeMode.NUDGE: tr("nudge"),
-  AutoLaneChangeMode.NUDGELESS: tr("nudgeless"),
-} | {mode: f"{AUTO_LANE_CHANGE_TIMER[mode]:g} {tr('s')}" for mode in
-     (AutoLaneChangeMode.HALF_SECOND, AutoLaneChangeMode.ONE_SECOND,
-      AutoLaneChangeMode.TWO_SECONDS, AutoLaneChangeMode.THREE_SECONDS)}
+# AutoLaneChangeTimer as two tiles: the mode, and the nudgeless delay. Both read and write the one param.
+ALC_MODE_LABELS = [tr("off"), tr("nudge"), tr("nudgeless")]
+ALC_DELAY_MODES = [AutoLaneChangeMode.NUDGELESS, AutoLaneChangeMode.HALF_SECOND, AutoLaneChangeMode.ONE_SECOND,
+                   AutoLaneChangeMode.TWO_SECONDS, AutoLaneChangeMode.THREE_SECONDS]
+ALC_DELAY_LABELS = [tr("instant")] + [f"{AUTO_LANE_CHANGE_TIMER[mode]:g} {tr('s')}" for mode in ALC_DELAY_MODES[1:]]
+ALC_DELAY_BY_MODE = dict(zip(ALC_DELAY_MODES, ALC_DELAY_LABELS, strict=True))
+# the summary badge: off / nudge / nudgeless, or the delay when nudgeless waits
+ALC_LABELS = ({AutoLaneChangeMode.OFF: ALC_MODE_LABELS[0], AutoLaneChangeMode.NUDGE: ALC_MODE_LABELS[1]} | ALC_DELAY_BY_MODE |
+              {AutoLaneChangeMode.NUDGELESS: ALC_MODE_LABELS[2]})
 
 
 def _on_off(val: bool) -> str:
   return "on" if val else "off"
 
 
-def _alc_label(v: int) -> str:
-  return ALC_LABELS.get(v, ALC_LABELS[AutoLaneChangeMode.NUDGE])
+def _nudge_under_badge() -> str:
+  """e.g. "nudge <50"; "off" hides the pill."""
+  if not ui_state.params.get_bool(NUDGE_UNDER_PARAM):
+    return "off"
+  return tr("nudge <{}").format(ui_state.params.get(NUDGE_UNDER_SPEED_PARAM, return_default=True))
+
+
+class AlcModeToggle(BigMultiParamToggleSP):
+  """Off / nudge / nudgeless over AutoLaneChangeTimer. Every delay reads as nudgeless, and picking
+  nudgeless again restores the last delay this screen saw."""
+
+  def __init__(self, text: str, **kwargs):
+    self._last_auto = AutoLaneChangeMode.NUDGELESS  # BigMultiParamToggle.__init__ calls _load_value
+    super().__init__(text, "AutoLaneChangeTimer", ALC_MODE_LABELS, off_index=0, **kwargs)
+
+  def _get_param_index(self) -> int:
+    raw = int(self._params.get(self._param, return_default=True))
+    if raw >= AutoLaneChangeMode.NUDGELESS:
+      self._last_auto = raw
+      return 2
+    return 0 if raw <= AutoLaneChangeMode.OFF else 1
+
+  def _store(self, idx: int):
+    value = (AutoLaneChangeMode.OFF, AutoLaneChangeMode.NUDGE, self._last_auto)[idx]
+    self._params.put(self._param, value, block=True)
+
+  @property
+  def is_auto(self) -> bool:
+    """Nudgeless is picked; follows a tap the same frame, with no param read."""
+    return self.value == ALC_MODE_LABELS[2]
 
 
 class SteeringLayoutMici(NavScroller):
@@ -62,7 +94,6 @@ class SteeringLayoutMici(NavScroller):
 
     # Cache state used by enable callbacks each frame.
     self._mads_limited = False
-    self._alc_val = AutoLaneChangeMode.NUDGE
     self._torque_allowed = False
     self._enforce_torque = False
 
@@ -114,15 +145,31 @@ class SteeringLayoutMici(NavScroller):
     self._mads_view = self._mads_settings_btn.link_sub_panel([self._mads_toggle, self._mads_main_cruise, self._mads_unified,
                                                               self._mads_steering, self._mads_tja])
 
-    # AutoLaneChangeTimer stores a mode from -1 through 5, not a boolean.
-    self._lc_timer = BigMultiParamToggleSP(tr("auto lane change"), "AutoLaneChangeTimer",
-                                           list(ALC_LABELS.values()), values=list(ALC_LABELS), off_index=0,
-                                           description=tr("Nudge: signal, then nudge the wheel to change lanes.\n" +
-                                                          "Nudgeless changes lanes as soon as you signal. A time waits that long first.\n" +
-                                                          "Off: zoompilot never changes lanes."))
-    self._lc_bsm = BigParamControlSP(tr("bsm delay"), "AutoLaneChangeBsmDelay",
-                                     depends_on=lambda: self._bsm_applies(self._alc_val) and self._car_has_bsm(),
+    self._lc_mode = AlcModeToggle(tr("auto lane change"),
+                                  description=tr("Nudge: signal, then push the wheel to change lanes.\n" +
+                                                 "Nudgeless: signal and the car changes lanes itself.\n" +
+                                                 "Off: the car never changes lanes for you."))
+    # Nudgeless-only settings live a level down. That level and the mode tile above it sit on top of this
+    # layout, which then stops updating, so their gating reads the mode tile rather than this layout's state.
+    self._lc_delay = BigMultiParamToggleSP(tr("delay"), "AutoLaneChangeTimer", ALC_DELAY_LABELS, values=ALC_DELAY_MODES,
+                                           description=tr("Time between your signal and the lane change.\n" +
+                                                          "Instant starts as soon as you signal."))
+    # the picker's off is the switch; the speed is stored in the display unit
+    self._lc_nudge_under = BigParamOption(tr("nudge under"), NUDGE_UNDER_SPEED_PARAM,
+                                          min_value=NUDGE_UNDER_SPEED_MIN, max_value=NUDGE_UNDER_SPEED_MAX,
+                                          value_change_step=NUDGE_UNDER_SPEED_STEP,
+                                          label_callback=lambda v: f"{v} {speed_unit()}", picker_unit=speed_unit,
+                                          switch=Switch(NUDGE_UNDER_PARAM, False, tr("off")),
+                                          description=tr("Below this speed, push the wheel to change lanes.\n" +
+                                                         "Above it, the car changes lanes itself.\n" +
+                                                         "Off: no push needed at any speed."))
+    self._lc_bsm = BigParamControlSP(tr("bsm delay"), "AutoLaneChangeBsmDelay", depends_on=self._car_has_bsm,
                                      description=tr("Waits an extra second after the blind spot clears."))
+    self._lc_nudgeless_btn = BigButtonSP(tr("nudgeless"), description=tr("Settings for lane changes without a push."))
+    self._lc_nudgeless_btn.set_subtitle_font_size(24)
+    self._lc_nudgeless_btn.set_enabled(lambda: self._lc_mode.is_auto)
+    self._lc_nudgeless_btn.set_badge_source(self._nudgeless_badges)
+    self._lc_nudgeless_view = self._lc_nudgeless_btn.link_sub_panel([self._lc_delay, self._lc_nudge_under, self._lc_bsm])
     self._lc_road_edge = BigMultiParamToggleSP(tr("road edge block"), "RoadEdgeLaneChangeEnabled", ROAD_EDGE_LABELS, off_index=0,
                                                description=tr("Blocks a lane change toward a road edge the model sees.\n" +
                                                               "Silent shows the alert without the chime."))
@@ -130,7 +177,7 @@ class SteeringLayoutMici(NavScroller):
     self._lc_level = BigMultiParamToggleSP(tr("lane change") + "\n" + tr("smoothing"), "LaneChangeSmoothing", LC_LEVEL_LABELS, off_index=0,
                                            description=tr("Makes lane changes slower and smoother.\n" +
                                                           "Off is stock. Every other pace is slower."))
-    self._lc_view = self._lane_change_btn.link_sub_panel([self._lc_timer, self._lc_bsm, self._lc_road_edge,
+    self._lc_view = self._lane_change_btn.link_sub_panel([self._lc_mode, self._lc_nudgeless_btn, self._lc_road_edge,
                                                           self._lc_level])
 
     # BlinkerPauseLateralControl is the picker's off; the speed is stored in the display unit
@@ -255,16 +302,18 @@ class SteeringLayoutMici(NavScroller):
       delay_val = ui_state.params.get("BlinkerLateralReengageDelay", return_default=True) or 0
       self._blinker_settings_btn.set_badges([(tr("enabled"), "on"), (tr("pause"), f"{speed_val}{speed_unit()}"), (tr("delay"), f"{delay_val}s")])
 
-    alc_val = self._alc_val = int(ui_state.params.get("AutoLaneChangeTimer", return_default=True) or AutoLaneChangeMode.NUDGE)
+    alc_val = int(ui_state.params.get("AutoLaneChangeTimer", return_default=True))
     # Hide the BSM delay when inactive without discarding the stored preference.
-    lc_bsm = _on_off(ui_state.params.get_bool("AutoLaneChangeBsmDelay") and self._bsm_applies(alc_val))
+    lc_bsm = _on_off(self._bsm_delay_on(alc_val))
     road_edge = _on_off(read_road_edge_mode(ui_state.params) != RoadEdgeMode.OFF)
     lc_level = read_level(ui_state.params)
     if alc_val <= AutoLaneChangeMode.OFF and lc_bsm == "off" and road_edge == "off" and lc_level == LEVEL_OFF:
       self._lane_change_btn.set_disabled()
     else:
-      auto_badge = _alc_label(alc_val) if alc_val > AutoLaneChangeMode.OFF else "off"
-      self._lane_change_btn.set_badges([(tr("auto"), auto_badge), (tr("bsm-delay"), lc_bsm),
+      auto_badge = ALC_LABELS.get(alc_val, ALC_LABELS[AutoLaneChangeMode.NUDGE])
+      # pills show values only, e.g. "1 s" and "nudge <50"
+      nudge_badge = _nudge_under_badge() if is_auto_mode(alc_val) else "off"
+      self._lane_change_btn.set_badges([(tr("auto"), auto_badge), (tr("nudge-under"), nudge_badge), (tr("bsm-delay"), lc_bsm),
                                         (tr("road-edge"), road_edge), (tr("smooth"), LC_LEVEL_LABELS[lc_level])])
 
     enforce_torque = self._enforce_torque = ui_state.params.get_bool("EnforceTorqueControl")
@@ -302,10 +351,17 @@ class SteeringLayoutMici(NavScroller):
   def _is_mazda() -> bool:
     return ui_state.offroad_brand() == "mazda"
 
-  @staticmethod
-  def _bsm_applies(alc_val: int) -> bool:
-    """Return whether the selected lane-change mode uses the BSM delay."""
-    return alc_val > AutoLaneChangeMode.NUDGE
+  def _bsm_delay_on(self, alc_val: int) -> bool:
+    """The BSM delay is stored on and applies: an auto mode on a car with BSM."""
+    return is_auto_mode(alc_val) and self._car_has_bsm() and ui_state.params.get_bool("AutoLaneChangeBsmDelay")
+
+  def _nudgeless_badges(self) -> list[tuple[str, str]] | None:
+    # gate on the mode tile: it follows a tap the same frame, and this layout does not update under the panel
+    if not self._lc_mode.is_auto:
+      return None
+    timer = ui_state.params.get("AutoLaneChangeTimer", return_default=True)
+    return [(tr("delay"), ALC_DELAY_BY_MODE.get(timer, ALC_DELAY_LABELS[0])), (tr("nudge-under"), _nudge_under_badge()),
+            (tr("bsm-delay"), _on_off(self._bsm_delay_on(timer)))]
 
   def _mads_engagement_applies(self) -> bool:
     """Main cruise and unified engagement do nothing with MADS off, or with the TJA button owning lateral."""
