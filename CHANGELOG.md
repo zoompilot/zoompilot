@@ -7,6 +7,7 @@ zoompilot vUNRELEASED
     * Always Offroad and Alpha Longitudinal can be set from sunnylink.
   * Volkswagen MEB (ID.4)
     * Restore ability to use stock ACC that was removed by openpilot
+    * Stock ACC is now the default; turn on Alpha Longitudinal to keep openpilot longitudinal.
     * Speed limit from the car's sign recognition.
     * Speed limit assist on stock ACC.
     * The driver assist button can be used to enable lateral.
