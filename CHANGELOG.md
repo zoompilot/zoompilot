@@ -1,5 +1,16 @@
 zoompilot vUNRELEASED
 ========================
+* 2026-12-02
+  * Lane change: new option to use nudgeless above a certain speed, revised settings UI
+  * sunnylink
+    * fixed map downloads work again.
+    * Always Offroad and Alpha Longitudinal can be set from sunnylink.
+  * Volkswagen MEB (ID.4)
+    * Restore ability to use stock ACC that was removed by openpilot
+    * Speed limit from the car's sign recognition.
+    * Speed limit assist on stock ACC.
+    * The driver assist button can be used to enable lateral.
+    * emergency braking integration.
 * 2026-11-29
   * Synced with openpilot of 2026-11-27 and sunnypilot of 2026-11-27.
   * openpilot changes
