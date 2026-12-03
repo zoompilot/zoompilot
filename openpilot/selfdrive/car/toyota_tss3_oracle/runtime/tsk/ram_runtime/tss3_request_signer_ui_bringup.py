@@ -17,16 +17,24 @@ import json
 import os
 import socket
 import sys
+import time
 from pathlib import Path
 from typing import Any, TextIO
 from tsk.common.ram_exec import _import_isotp_send, _import_uds
 from tsk.ram_runtime.tss3_request_signer import install, self_test
-from tsk.ram_runtime.tss3_post_install_recovery import control_domain_state, recovery_target
+from tsk.ram_runtime.tss3_post_install_recovery import (
+    EPS_TX, control_domain_state, isotp_request, read_f181, recovery_target,
+)
 from tsk.ram_runtime.tss3_startup_programming import race_to_bootloader
 
 
 STATUS_SCHEMA = "tss3-request-signer-ui-status-v1"
 WORKER_RESULT_SCHEMA = "tss3-request-signer-warm-worker-result-v1"
+STRANDED_SENTINEL_NAME = "eps-stranded-in-programming.json"
+# ECUReset recovery budget. Field app-F181 return is typically <1s; 10s covers
+# a worst-case slow reset without asking the driver to cycle ignition twice.
+EPS_RECOVERY_TIMEOUT_SECONDS = 10.0
+EPS_RECOVERY_POLL_INTERVAL_SECONDS = 0.25
 _emit_stream: TextIO = sys.stdout
 
 
@@ -93,84 +101,206 @@ def manual_startup_race(meta: Path, *, cancel_requested: Any) -> dict[str, Any]:
     return race_to_bootloader(cancel_requested=cancel_requested, target=target)
 
 
+def _eps_f181_or_none(panda: Any, bus: int) -> bytes | None:
+    """Read EPS F181 once; return the raw identity bytes or None on timeout/error."""
+    try:
+        r = read_f181(panda, EPS_TX, bus, "EPS", timeout=0.4)
+        return bytes.fromhex(r["f181"])
+    except Exception:
+        return None
+
+
+def ensure_eps_application_or_reset(
+    panda: Any, meta_path: Path, output_dir: Path,
+) -> dict[str, Any]:
+    """Confirm EPS is in its application; if not, issue one ECUReset Hard and poll.
+
+    Called from run()'s finally block so every exit path (success, bringup
+    failure, unexpected exception) ends with the EPS known to be in its normal
+    application before Panda ownership returns to pandad. The ECUReset request
+    (UDS 11 01) is standard protocol-level diagnostic and carries no payload
+    internals.
+
+    Writes STRANDED_SENTINEL_NAME in output_dir on unrecoverable stranded state
+    so the auto supervisor and UI can surface the condition instead of leaving
+    the car silently without steering assistance at next ignition.
+    """
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    transport = meta.get("request") or meta.get("control") or {}
+    try:
+        eps_bus = int(transport["bus"])
+        expected_app = bytes.fromhex(meta["target"]["application_f181_hex"])
+        expected_boot = bytes.fromhex(meta["target"]["boot_f181_hex"])
+    except (KeyError, TypeError, ValueError) as exc:
+        return {
+            "schema": "tss3-eps-application-guard-v1",
+            "verdict": "guard_misconfigured",
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+    started_ns = time.monotonic_ns()
+    before = _eps_f181_or_none(panda, eps_bus)
+    outcome: dict[str, Any] = {
+        "schema": "tss3-eps-application-guard-v1",
+        "started_monotonic_ns": started_ns,
+        "eps_bus": eps_bus,
+        "f181_before_hex": before.hex() if before is not None else None,
+    }
+
+    if before == expected_app:
+        outcome["verdict"] = "already_application"
+        outcome["reset_sent"] = False
+        return outcome
+
+    outcome["reset_sent"] = True
+    outcome["f181_matched_boot"] = before == expected_boot
+    try:
+        isotp_request(panda, EPS_TX, eps_bus, bytes.fromhex("1101"), timeout=1.5)
+        outcome["reset_accepted"] = True
+    except Exception as exc:
+        outcome["reset_accepted"] = False
+        outcome["reset_error"] = f"{type(exc).__name__}: {exc}"
+
+    deadline = time.monotonic() + EPS_RECOVERY_TIMEOUT_SECONDS
+    samples: list[dict[str, Any]] = []
+    while time.monotonic() < deadline:
+        sampled = _eps_f181_or_none(panda, eps_bus)
+        samples.append({
+            "t_ms": (time.monotonic_ns() - started_ns) / 1e6,
+            "f181_hex": sampled.hex() if sampled is not None else None,
+        })
+        if sampled == expected_app:
+            outcome["verdict"] = "reset_recovered_application"
+            outcome["f181_after_hex"] = sampled.hex()
+            outcome["recovery_samples"] = samples
+            return outcome
+        time.sleep(EPS_RECOVERY_POLL_INTERVAL_SECONDS)
+
+    outcome["verdict"] = "reset_failed_eps_stranded"
+    outcome["recovery_samples"] = samples
+    try:
+        sentinel = output_dir / STRANDED_SENTINEL_NAME
+        sentinel.parent.mkdir(parents=True, exist_ok=True)
+        sentinel.write_text(
+            json.dumps(outcome, indent=2, sort_keys=True) + "\n", encoding="utf-8",
+        )
+    except OSError:
+        pass
+    return outcome
+
+
 def run(payload: Path, meta: Path, output_dir: Path, *,
         native_catch: Path | None = None, panda: Any | None = None) -> dict[str, Any]:
     if output_dir.exists() and any(output_dir.iterdir()):
         raise UiBringupError(f"output directory is not empty: {output_dir}")
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    if native_catch is None:
-        cancel_path = output_dir / "cancel-requested"
+    bringup_exc: BaseException | None = None
+    try:
+        if native_catch is None:
+            cancel_path = output_dir / "cancel-requested"
+            emit(
+                "armed", "Request-signer bringup armed", "Press the brake and POWER normally. Keep the vehicle in Park.",
+                progress=5, output_dir=output_dir,
+            )
+            # UI cancellation is cooperative.  The startup catcher checks this path
+            # while waiting and immediately before 10 02; after that boundary the UI
+            # leaves the process alive so the EPS cannot be stranded mid-handoff.
+            race = manual_startup_race(meta, cancel_requested=cancel_path.exists)
+        else:
+            native = load_native_catch(native_catch)
+            race = {
+                "schema": "tss3-startup-programming-native-v1",
+                "native_catch": native,
+                "verdict": "native_pandad_programming_request_dispatched",
+            }
+        write_json(output_dir / "startup-programming.json", race)
+
         emit(
-            "armed", "Request-signer bringup armed", "Press the brake and POWER normally. Keep the vehicle in Park.",
-            progress=5, output_dir=output_dir,
+            "programming", "EPS programming caught", "Installing the volatile 0x08A request signer into EPS RAM.",
+            progress=20, output_dir=output_dir,
         )
-        # UI cancellation is cooperative.  The startup catcher checks this path
-        # while waiting and immediately before 10 02; after that boundary the UI
-        # leaves the process alive so the EPS cannot be stranded mid-handoff.
-        race = manual_startup_race(meta, cancel_requested=cancel_path.exists)
-    else:
-        native = load_native_catch(native_catch)
-        race = {
-            "schema": "tss3-startup-programming-native-v1",
-            "native_catch": native,
-            "verdict": "native_pandad_programming_request_dispatched",
+        install_result = install(payload, meta, direct_boot=True, panda=panda)
+        write_json(output_dir / "request-signer-install.json", install_result)
+        if install_result.get("verdict") != "request_signer_live_probe_pass":
+            raise UiBringupError(f"request-signer install/probe failed: {install_result.get('verdict')}")
+
+        emit(
+            "verifying", "Verifying bringup",
+            "Checking FRC/Brake current faults without resets, then requesting one independently fresh signed 0x08A trailer.",
+            progress=70, output_dir=output_dir,
+        )
+        state = control_domain_state(
+            output_dir / "control-domain-state.json", recovery_target(meta), panda=panda,
+        )
+        health = state["peer_health"]
+        if health["state"] == "fault":
+            raise UiBringupError(f"peer fault observed: {', '.join(health['faults'])}")
+        signer_test = self_test(meta, panda=panda)
+        write_json(output_dir / "request-signer-self-test.json", signer_test)
+        if signer_test.get("passed") is not True:
+            raise UiBringupError("classic 0x08A fresh-signing self-test failed")
+
+        peer_health_inconclusive = health["state"] != "healthy"
+        unavailable = ", ".join(health["unavailable"])
+        verdict = (
+            "startup_caught_fresh_signer_peer_state_inconclusive_self_test_pass"
+            if peer_health_inconclusive
+            else "startup_caught_fresh_signer_peer_state_healthy_self_test_pass"
+        )
+
+        result = {
+            "schema": "tss3-request-signer-ui-bringup-v1",
+            "startup_programming": race,
+            "request_signer_install": install_result,
+            "control_domain_state": state,
+            "request_signer_self_test": signer_test,
+            "verdict": verdict,
         }
-    write_json(output_dir / "startup-programming.json", race)
-
-    emit(
-        "programming", "EPS programming caught", "Installing the volatile 0x08A request signer into EPS RAM.",
-        progress=20, output_dir=output_dir,
-    )
-    install_result = install(payload, meta, direct_boot=True, panda=panda)
-    write_json(output_dir / "request-signer-install.json", install_result)
-    if install_result.get("verdict") != "request_signer_live_probe_pass":
-        raise UiBringupError(f"request-signer install/probe failed: {install_result.get('verdict')}")
-
-    emit(
-        "verifying", "Verifying bringup",
-        "Checking FRC/Brake current faults without resets, then requesting one independently fresh signed 0x08A trailer.",
-        progress=70, output_dir=output_dir,
-    )
-    state = control_domain_state(
-        output_dir / "control-domain-state.json", recovery_target(meta), panda=panda,
-    )
-    health = state["peer_health"]
-    if health["state"] == "fault":
-        raise UiBringupError(f"peer fault observed: {', '.join(health['faults'])}")
-    signer_test = self_test(meta, panda=panda)
-    write_json(output_dir / "request-signer-self-test.json", signer_test)
-    if signer_test.get("passed") is not True:
-        raise UiBringupError("classic 0x08A fresh-signing self-test failed")
-
-    peer_health_inconclusive = health["state"] != "healthy"
-    unavailable = ", ".join(health["unavailable"])
-    verdict = (
-        "startup_caught_fresh_signer_peer_state_inconclusive_self_test_pass"
-        if peer_health_inconclusive
-        else "startup_caught_fresh_signer_peer_state_healthy_self_test_pass"
-    )
-
-    result = {
-        "schema": "tss3-request-signer-ui-bringup-v1",
-        "startup_programming": race,
-        "request_signer_install": install_result,
-        "control_domain_state": state,
-        "request_signer_self_test": signer_test,
-        "verdict": verdict,
-    }
-    write_json(output_dir / "summary.json", result)
-    title = "Signer live; peer checks incomplete" if peer_health_inconclusive else "Request-signer bringup complete"
-    detail = (
-        f"EPS fresh signer self-test passed; unavailable peer diagnostics: {unavailable}."
-        if peer_health_inconclusive
-        else "EPS fresh signer and FRC/Brake current-fault checks passed without peer resets."
-    )
-    emit(
-        "done", title, detail,
-        progress=100, done=True, output_dir=output_dir,
-    )
-    return result
+        write_json(output_dir / "summary.json", result)
+        title = "Signer live; peer checks incomplete" if peer_health_inconclusive else "Request-signer bringup complete"
+        detail = (
+            f"EPS fresh signer self-test passed; unavailable peer diagnostics: {unavailable}."
+            if peer_health_inconclusive
+            else "EPS fresh signer and FRC/Brake current-fault checks passed without peer resets."
+        )
+        emit(
+            "done", title, detail,
+            progress=100, done=True, output_dir=output_dir,
+        )
+        return result
+    except BaseException as exc:
+        bringup_exc = exc
+        raise
+    finally:
+        # Guarantee the EPS is in its application before Panda ownership returns
+        # to pandad. Addresses the field-reported "Corolla starts without power
+        # steering, recovers on next restart" lease-handoff race: without this,
+        # an install() that returns the app-did-not-reappear verdict exits here
+        # with the EPS still in programming session, and pandad comes back up to
+        # an EPS that is not broadcasting 0x030.
+        if panda is not None:
+            try:
+                guard = ensure_eps_application_or_reset(panda, meta, output_dir)
+                write_json(output_dir / "eps-application-guard.json", guard)
+                if guard.get("verdict") == "reset_failed_eps_stranded":
+                    emit(
+                        "error", "EPS did not return to application",
+                        "ECUReset issued but application F181 did not reappear. "
+                        "Power-cycle the vehicle's ignition before driving.",
+                        progress=0, error=True, output_dir=output_dir,
+                    )
+                    # If bringup was otherwise completing cleanly, promote the
+                    # stranded state to a visible failure so the auto daemon and
+                    # UI report an error instead of "complete".
+                    if bringup_exc is None:
+                        raise UiBringupError("EPS stranded in programming after bringup")
+            except UiBringupError:
+                raise
+            except Exception:
+                # The guard must never mask a real bringup exception; swallow
+                # unexpected guard failures so the primary cause reaches the UI.
+                pass
 
 
 def run_warm_worker(payload: Path, meta: Path, worker_socket: Path, *, parent_pid: int) -> int:
