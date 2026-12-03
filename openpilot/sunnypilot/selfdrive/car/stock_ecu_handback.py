@@ -15,7 +15,9 @@ S3 timeout in a degraded state that blocks cruise until the next ignition.
 
 Consumer (`StockEcuHandBackGate`, in hardwared and manager): writes StockEcuHandBackRequest
 {id} and holds its action until StockEcuHandBackResult carries the same id. A second consumer
-arriving while one request is open joins it, so exactly one hand-back is ever in flight.
+arriving while one request is open joins it, so exactly one hand-back is ever in flight. Only the
+consumer that wrote a request removes it when withdrawing (a joiner just stops waiting), and a
+consumer still waiting when its request vanishes asks again.
 Producer (`StockEcuHandBackServer`, in card): asserts the brand's hand-back off the control loop
 while the request stands and writes the result with the vehicle's StockEcuState once it is one
 of restored, failed or notNeeded. Ids are monotonic past every record on file and both records
@@ -62,6 +64,7 @@ class StockEcuHandBackGate:
     self.request_id: int | None = None
     self.requested_ts: float | None = None
     self.failed = False
+    self.opened = False  # this gate wrote the request rather than joining another's
 
   @property
   def pending(self) -> bool:
@@ -74,9 +77,11 @@ class StockEcuHandBackGate:
     if existing is not None and not settled:
       # one hand-back in flight: join it rather than queue another behind it
       self.request_id = existing["id"]
+      self.opened = False
     else:
       self.request_id = max([rec["id"] for rec in (existing, result) if rec is not None] + [0]) + 1
       self.params.put(REQUEST_KEY, {"id": self.request_id}, block=True)
+      self.opened = True
     self.requested_ts = self.now()
     cloudlog.warning(f"stock ECU hand-back {self.request_id} requested before ending onroad")
 
@@ -84,6 +89,7 @@ class StockEcuHandBackGate:
     self.request_id = None
     self.requested_ts = None
     self.failed = False
+    self.opened = False
 
   def ready(self, started: bool, hold_on_failure: bool = False) -> bool:
     """True when the caller may end the onroad state now; the wait is cleared with it.
@@ -109,6 +115,12 @@ class StockEcuHandBackGate:
           self._close()
           return True
         return False  # held open; a late recovery or a withdrawal ends it
+    existing = read_record(self.params, REQUEST_KEY)
+    if existing is None or existing["id"] != self.request_id:
+      # the other consumer withdrew the request this one joined: ask again (or join its new one)
+      cloudlog.warning(f"stock ECU hand-back {self.request_id} withdrawn by another consumer, asking again")
+      self._open()
+      return False
     if self.now() - self.requested_ts > HANDBACK_WAIT_T:
       cloudlog.error(f"stock ECU hand-back {self.request_id} unanswered, ending onroad anyway")
       self._close()
@@ -116,8 +128,9 @@ class StockEcuHandBackGate:
     return False
 
   def reset(self) -> None:
-    if self.request_id is not None:
-      # withdraw only a request nobody else is waiting on; card sees the record vanish
+    if self.request_id is not None and self.opened:
+      # withdraw only a request this gate wrote; card sees the record vanish. A joiner just stops
+      # waiting, and a consumer left waiting on a removed request asks again (ready)
       existing = read_record(self.params, REQUEST_KEY)
       if existing is not None and existing["id"] == self.request_id:
         self.params.remove(REQUEST_KEY)

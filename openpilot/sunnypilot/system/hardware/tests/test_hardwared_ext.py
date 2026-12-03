@@ -114,10 +114,18 @@ class TestForcedOffroad:
     # nothing cleared CarParams / ControlsReady while the device sat forced offroad with the
     # ignition on: pandad would apply the old safety and open the relay seconds before controls
     ext, params, _ = _ext(OffroadMode=True, OffroadModeRequested=False)
-    assert not ext.update(started=False)
+    assert not ext.update(started=False, ignition=True)
     assert params.cleared == [ParamKeyFlag.CLEAR_ON_ONROAD_TRANSITION]
     assert not params.get_bool("OffroadMode")
     assert params.get(REQUEST_KEY) is None  # no hand-back on the way out: nothing was taken over
+
+  def test_exit_while_parked_keeps_the_onroad_cleared_params(self):
+    # no drive follows: the next key-on clears them as any onroad transition does, and clearing
+    # now would drop UpdateAvailable and its reboot prompt while the car sits
+    ext, params, _ = _ext(OffroadMode=True, OffroadModeRequested=False)
+    assert not ext.update(started=False, ignition=False)
+    assert params.cleared == []
+    assert not params.get_bool("OffroadMode")
 
   def test_steady_states_do_nothing(self):
     for offroad in (True, False):

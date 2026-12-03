@@ -68,6 +68,16 @@ class TestRestartingProcess(OpenpilotTestCase):
     p.start()
     assert p.backoff == 0. and p.proc is not None
 
+  def test_a_stop_manager_asked_for_is_not_a_crash(self):
+    # onroad, offroad, onroad within one manager loop: the non-blocking stop is reaped by start()
+    p = FakeRestarting("fake", "openpilot.fake", always_run)
+    p.start()
+    p.t += 1.
+    p.shutting_down = True
+    p.die()
+    p.start()
+    assert p.backoff == 0. and p.proc is not None and p.starts == 2
+
   def test_backoff_is_capped(self):
     p = FakeRestarting("fake", "openpilot.fake", always_run)
     p.start()

@@ -61,6 +61,30 @@ class TestStockEcuHandBackGate:
     answer(params, RESTORED)
     assert hw.ready(started=True) and mgr.ready(started=True)
 
+  def test_a_joiner_withdrawing_leaves_the_request_open(self):
+    # manager's shutdown joined forced offroad's request, then the user powered back on
+    hw, params, _ = _gate()
+    hw.ready(started=True, hold_on_failure=True)
+    mgr = StockEcuHandBackGate(params, now=FakeClock())
+    mgr.ready(started=True)
+    mgr.reset()
+    assert params.get(REQUEST_KEY) == {"id": 1} and hw.pending
+    answer(params, RESTORED)
+    assert hw.ready(started=True, hold_on_failure=True)
+
+  def test_a_consumer_left_waiting_asks_again(self):
+    # forced offroad withdrawn (exit button) while manager's shutdown waits on the same request
+    hw, params, _ = _gate()
+    hw.ready(started=True, hold_on_failure=True)
+    mgr = StockEcuHandBackGate(params, now=FakeClock())
+    mgr.ready(started=True)
+    hw.reset()
+    assert params.get(REQUEST_KEY) is None
+    assert not mgr.ready(started=True)
+    assert mgr.pending and params.get(REQUEST_KEY) == {"id": mgr.request_id}
+    answer(params, RESTORED, mgr.request_id)
+    assert mgr.ready(started=True)
+
   def test_a_withdrawable_stop_holds_on_failure_until_late_recovery(self):
     gate, params, clock = _gate()
     gate.ready(started=True, hold_on_failure=True)
