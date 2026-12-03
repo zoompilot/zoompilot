@@ -93,16 +93,32 @@ passes all 14 scenarios.
 
 ## Analysis
 
-See `openpilot/selfdrive/car/tests/analyze_signer_probe_evidence.py` for a
-read-only script that parses an rlog and produces:
+Two paths, both read-only:
 
-- per-second probe TX / RX counts (and the running `_responses_total` delta),
+**On-device** — the **Persistent diagnostic archive** toggle in
+**Settings → Developer** runs `diagnosticd`, which now also starts
+`signerd`. `signerd` writes a dedicated jsonl file at
+`/data/diagnostics/signer/signer_trace.jsonl` with the same rotation policy
+as the harness trace (32 MiB / 8 files). Every validly-framed `0x7A9`
+response appears as a `probe_response` record with parsed sequence, inverted
+sequence (framing flag), status, and payload hex; every carState
+`signerUnavailable` transition produces a `signer_unavailable_edge` /
+`signer_available_edge` record with a verdict (`eps_silent`,
+`eps_spoke_but_mismatched`, `recovered`) computed from the preceding 300 ms
+of responses. A periodic `signer_summary` mirrors the harness summary shape.
+See `openpilot/system/diagnostics/README.md` for details.
+
+**Offline** — `openpilot/selfdrive/car/tests/analyze_signer_probe_evidence.py`
+is a read-only script that parses an rlog's `carlog.info` lines (the fields
+this commit adds) and produces:
+
+- per-segment transition counts with verdicts,
 - unavailability windows with start/end times and dwell,
-- a verdict for every transition to unavailable: `eps_silent`, `eps_spoke`,
-  or `can_invalid`.
+- a drive-wide roll-up with `eps_silent` / `eps_spoke` / `can_invalid` /
+  `late_or_bad` percentages.
 
-Run it with an rlog path argument. No openpilot runtime deps beyond
-`pycapnp` and `zstandard`.
+Run it with an rlog path argument. Deps: `pycapnp` and `zstandard`; no
+openpilot runtime import.
 
 ## Rolling this back
 

@@ -300,6 +300,7 @@ def daemon_main() -> None:
   from openpilot.common.params import Params
   from openpilot.common.swaglog import cloudlog
   from openpilot.system.diagnostics.harnessd import run_harness_monitor
+  from openpilot.system.diagnostics.signerd import run_signer_monitor
 
   params = Params()
   archiver = DiagnosticArchiver()
@@ -312,20 +313,35 @@ def daemon_main() -> None:
     daemon=True,
   )
   harness_thread.start()
+  # The signer monitor is a companion to the harness trace, scoped to the
+  # Toyota TSS3 0x777/0x7A9 round trip. It writes its own jsonl under
+  # /data/diagnostics/signer/ so the two traces can be reviewed independently
+  # and rotate independently; both are read-only subscribers to existing
+  # cereal streams.
+  signer_stop = threading.Event()
+  signer_thread = threading.Thread(
+    target=run_signer_monitor,
+    args=(archiver.archive_root / "signer", signer_stop),
+    name="signer-diagnostics",
+    daemon=True,
+  )
+  signer_thread.start()
   address = local_ip()
   url = f"http://{address}:{PORT}" if address else f"http://<comma-ip>:{PORT}"
   params.put("DiagnosticArchiveUrl", url)
-  cloudlog.info(f"diagnostic archive and read-only harness trace enabled at {url}")
+  cloudlog.info(f"diagnostic archive, harness trace, and signer trace enabled at {url}")
   try:
     while True:
       result = archiver.scan_once()
       state = result["state"]
       free_gib = result["free_bytes"] / 1024**3
-      params.put("DiagnosticArchiveStatus", f"{state}; harness trace active; {free_gib:.1f} GiB free; {url}")
+      params.put("DiagnosticArchiveStatus", f"{state}; harness + signer traces active; {free_gib:.1f} GiB free; {url}")
       time.sleep(SCAN_INTERVAL)
   finally:
     harness_stop.set()
+    signer_stop.set()
     harness_thread.join(timeout=2)
+    signer_thread.join(timeout=2)
     server.shutdown()
     params.remove("DiagnosticArchiveStatus")
     params.remove("DiagnosticArchiveUrl")
