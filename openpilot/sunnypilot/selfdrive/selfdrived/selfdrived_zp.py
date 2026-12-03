@@ -42,6 +42,8 @@ class SelfdrivedZP:
     self._read_road_edge_silent()
     self.gap_timers = {ButtonType.gapAdjustCruise: 0}
     self.speed_assist_switched = False
+    # put_bool writes on a background thread: the next poll may still read the old value
+    self.skip_speed_assist_read = False
     # openpilot longitudinal with nothing stock in its way (Mazda's radar before the takeover):
     # until then the buttons change nothing and nothing is announced
     self.long_ready = False
@@ -73,6 +75,11 @@ class SelfdrivedZP:
           self.params.put_bool(SPEED_ASSIST, not self.speed_assist)
           self._switched(not self.speed_assist, events_sp)
           self.speed_assist_switched = True
+          self.skip_speed_assist_read = True
+      else:
+        # the timers only see presses while cruise is available: a release missed here would leave
+        # the hold counting from where it stopped once cruise is back
+        self.gap_timers[ButtonType.gapAdjustCruise] = 0
       if gap_released:
         self.gap_release_steps = not self.speed_assist_switched
         self.speed_assist_switched = False
@@ -84,6 +91,8 @@ class SelfdrivedZP:
         self.personality_param.put(personality)
         events.add(EventName.personalityChanged)
     else:
+      self.gap_timers[ButtonType.gapAdjustCruise] = 0
+      self.speed_assist_switched = False
       self.distance_farther_released(CS_SP)
 
     icbm.update_activation(CS_SP)
@@ -91,6 +100,10 @@ class SelfdrivedZP:
 
   def _read_speed_assist(self, events_sp) -> None:
     """Announces a switch made elsewhere (the UI's quick toggles and settings, sunnylink)."""
+    if self.skip_speed_assist_read:
+      # a long press just wrote it; a poll before that write lands would switch it back
+      self.skip_speed_assist_read = False
+      return
     speed_assist = self.params.get_bool(SPEED_ASSIST)
     if speed_assist != self.speed_assist:
       self._switched(speed_assist, events_sp)

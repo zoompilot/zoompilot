@@ -30,9 +30,9 @@ def cs_sp(farther: bool = False, stock_ecu: str = "notNeeded"):
   return msg
 
 
-def car_state(gap: bool | None = None):
+def car_state(gap: bool | None = None, available: bool = True):
   CS = messaging.new_message('carState').carState
-  CS.cruiseState.available = True
+  CS.cruiseState.available = available
   CS.buttonEvents = [] if gap is None else [{'type': ButtonType.gapAdjustCruise, 'pressed': gap}]
   return CS
 
@@ -91,6 +91,26 @@ class TestSpeedAssistSwitch:
       raised += sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
     assert raised == 1
 
+  def test_a_release_while_cruise_is_unavailable_ends_the_hold(self):
+    sd = Selfdrived()
+    sd.step(car_state(True))
+    sd.step(car_state(available=False))
+    sd.step(car_state(False, available=False))
+    for _ in range(DISTANCE_LONG_PRESS * 2):
+      sd.step()
+      assert not sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
+    assert sd.zp.speed_assist is True
+
+  def test_a_release_before_the_takeover_ends_the_hold(self):
+    sd = Selfdrived()
+    sd.step(car_state(True))
+    sd.stock_ecu = "starting"
+    sd.step(car_state(False))
+    sd.stock_ecu = "notNeeded"
+    for _ in range(DISTANCE_LONG_PRESS * 2):
+      sd.step()
+    assert sd.zp.speed_assist is True
+
   def test_short_press_steps_personality_only(self):
     sd = Selfdrived()
     sd.hold_gap(DISTANCE_LONG_PRESS // 2)
@@ -107,6 +127,28 @@ class TestSpeedAssistSwitch:
     sd = Selfdrived(op_long=False)
     sd.hold_gap(DISTANCE_LONG_PRESS + 5)
     assert sd.params.values["ExperimentalModeSetSpeed"] is True
+
+  def test_a_long_press_survives_a_poll_before_its_write_lands(self):
+    # put_bool writes on a background thread; a poll before it lands must not switch back
+    sd = Selfdrived()
+    pending = {}
+    put_bool = sd.params.put_bool
+    sd.params.put_bool = lambda key, val, block=False: pending.__setitem__(key, val) if key == "ExperimentalModeSetSpeed" else put_bool(key, val)
+    raised = 0
+    sd.step(car_state(True))
+    for _ in range(DISTANCE_LONG_PRESS + 5):
+      sd.step()
+      raised += sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
+    sd.step(car_state(False))
+    for _ in range(PARAMS_READ_FRAMES):
+      sd.step()
+      raised += sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
+    assert sd.zp.speed_assist is False
+    put_bool("ExperimentalModeSetSpeed", pending["ExperimentalModeSetSpeed"])
+    for _ in range(PARAMS_READ_FRAMES * 2):
+      sd.step()
+      raised += sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
+    assert sd.zp.speed_assist is False and raised == 1
 
   def test_a_switch_from_the_ui_is_announced_once(self):
     sd = Selfdrived()
