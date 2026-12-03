@@ -158,5 +158,13 @@ class AutoLaneChangeController:
   def update_state(self):
     if self.DH.lane_change_state == log.LaneChangeState.laneChangeStarting:
       self.prev_lane_change = True
+    elif self.auto_mode and self.prev_lane_change and self.DH.lane_change_state == log.LaneChangeState.preLaneChange:
+      # one blinker activation is one lane: a finished auto change with the blinker still on ends
+      # here, rather than prompting for a nudge that would be ignored. Off only re-arms on a fresh
+      # blinker; prev_lane_change clears with the next frame's reset
+      self.DH.lane_change_state = log.LaneChangeState.off
+      self.DH.lane_change_direction = log.LaneChangeDirection.none
+      self.DH.lane_change_timer = 0.0
+      return
 
     self.reset()

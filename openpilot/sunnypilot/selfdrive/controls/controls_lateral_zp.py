@@ -38,6 +38,7 @@ class ControlsLateralZP:
     if CP.steerControlType != structs.CarParams.SteerControlType.angle:
       self._steer_slew_schedule = get_steer_slew_schedule(CP)
     self._lat_active_last = False
+    self._lat_active_frame: int | None = None
     # frames in a row with CC.latActive false, as state_control decided it (note_lat_active);
     # the torque tune swap waits for TUNE_SWAP_INACTIVE_FRAMES of them
     self._inactive_frames = 0
@@ -87,7 +88,12 @@ class ControlsLateralZP:
     cloudlog.warning("controlsd: %s model, swapped to its torque tune", "big" if big else "small")
 
   def get_lat_active(self, sm: messaging.SubMaster) -> bool:
-    self._lat_active_last = self._get_lat_active(sm)
+    # controlsd asks twice a frame (state_control and publish), and every call steps the blinker
+    # pause's re-engage timer, which would then run at twice its set speed: decide once per frame
+    frame = getattr(sm, 'frame', None)
+    if frame is None or frame != self._lat_active_frame:
+      self._lat_active_frame = frame
+      self._lat_active_last = self._get_lat_active(sm)
     return self._lat_active_last
 
   def reclassify_steer_limit(self, sm: messaging.SubMaster) -> None:
