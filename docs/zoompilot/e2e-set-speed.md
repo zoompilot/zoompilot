@@ -149,7 +149,7 @@ pace: in the 12 s after leaving a stop (9b-ab, lead ahead) the plan at 5-8 and 8
 0.92 m/s^2 (0.76 and 0.91 with 0.065 everywhere, 0.72 and 0.84 with 0.035 everywhere, 0.70 and 0.80
 with the assist off). Stock is brisker in town too (about 1.05 m/s^2 5 m/s under, 2026-10-30).
 Under 5 m/s the lift is off and the lead MPC binds under the model (plan 0.42 against the model's
-0.65), so the first car lengths are the MPC's and Lead Forecast's launch gate. Nothing from 14 m/s
+0.65), so the first car lengths are the MPC's (then with Lead Forecast's launch gate). Nothing from 14 m/s
 up moves with it. A faster rise at low speed instead changed nothing (0.84 to 0.85): the pace, not
 the rise, is what binds there.
 
