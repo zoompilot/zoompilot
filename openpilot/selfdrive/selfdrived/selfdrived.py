@@ -143,7 +143,7 @@ class SelfdriveD:
     self.events_prev = []
     self.logged_comm_issue = None
     self.not_running_prev = None
-    self.personality = get_sanitize_int_param(
+    self.personality = self._personality_param = get_sanitize_int_param(
       "LongitudinalPersonality",
       min(log.LongitudinalPersonality.schema.enumerants.values()),
       max(log.LongitudinalPersonality.schema.enumerants.values()),
@@ -539,7 +539,7 @@ class SelfdriveD:
     if self.CP.openpilotLongitudinalControl:
       if any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents) and self.selfdrived_zp.gap_release_steps:
         self.personality = (self.personality - 1) % 3
-        self.selfdrived_zp.personality_param.put(self.personality)
+        self.params.put('LongitudinalPersonality', self.personality)
         self.events.add(EventName.personalityChanged)
 
     self.icbm.run(CS, self.sm['carControl'], self.sm['longitudinalPlanSP'], self.is_metric)
@@ -689,7 +689,9 @@ class SelfdriveD:
       self.is_metric = self.params.get_bool("IsMetric")
       self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
       self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
-      self.selfdrived_zp.personality_param.sync()
+      personality = self.params.get("LongitudinalPersonality", return_default=True)
+      if personality != self._personality_param:
+        self.personality = self._personality_param = personality
 
       self.mads.read_params()
       time.sleep(0.1)
