@@ -38,9 +38,7 @@ class LongIndicatorTizi(LongIndicator):
     return LongIndicator._texture(name, round(width * SCALE), round(height * SCALE))
 
   def _render(self, rect: rl.Rectangle) -> None:
-    # mici lights the car from its model renderer's lead bars; tizi's draws none, so the planner's lead
-    sm = ui_state.sm
-    self.set_has_lead(ui_state.started and sm.alive['longitudinalPlan'] and sm['longitudinalPlan'].hasLead)
+    self.set_has_lead(ui_state.lead_shown)  # tizi draws no lead bars to take it from
     super()._render(rect)
 
   def _draw_centered(self, texture: rl.Texture, rect: rl.Rectangle, y: float, alpha: float) -> None:
