@@ -5,6 +5,7 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 from collections.abc import Callable, Sequence
+import time
 
 import raylib_nb as rl
 from openpilot.common.params import Params
@@ -127,13 +128,16 @@ class DualButtonActionSP(DualButtonAction):
 
 
 class MultipleButtonActionSP(MultipleButtonAction):
+  # a write from elsewhere (sunnylink, SSH, a migration) shows within this; a tap writes and shows at once
+  PARAM_READ_PERIOD = 1.0
+
   def __init__(self, buttons: Sequence[str | Callable[[], str]], button_width: int, selected_index: int = 0, callback: Callable | None = None,
                param: str | None = None):
     MultipleButtonAction.__init__(self, buttons, button_width, selected_index, callback)
     self.param_key = param
     self.params = Params()
-    if self.param_key:
-      self.selected_button = int(self.params.get(self.param_key, return_default=True))
+    self._param_read_t = 0.0
+    self._read_param()
     self._anim_x: float | None = None
     self.enabled_buttons: set[int] | None = None
 
@@ -144,10 +148,19 @@ class MultipleButtonActionSP(MultipleButtonAction):
     # any stored value, unlike the base: one with no button (Jetlink's Wi-Fi, set over SSH) highlights none
     self.selected_button = index
 
+  def _read_param(self) -> None:
+    if not self.param_key:
+      return
+    self._param_read_t = time.monotonic()
+    value = self.params.get(self.param_key, return_default=True)
+    if value is not None:  # unset with no default: keep the constructor's selection
+      self.set_selected_button(int(value))
+
   def _update_state(self):
-    # follow the param when something else writes it, or a tap would write the old choice back
-    if self.param_key:
-      self.set_selected_button(int(self.params.get(self.param_key, return_default=True)))
+    # follow the param when something else writes it, or a tap would write the old choice back;
+    # a file read per visible row per frame is too much for the CPU-rendered UI, so on a period
+    if self.param_key and time.monotonic() - self._param_read_t >= self.PARAM_READ_PERIOD:
+      self._read_param()
 
   def _render(self, rect: rl.Rectangle):
 
