@@ -28,6 +28,8 @@ class UIStateZP:
     # Jetlink holds the USB port, so ADB is off and its toggle greyed out
     self.adb_blocked: bool = False
     self._accelerator_state_name: str = 'none'
+    # deviceState's chestnutPresent, copied in update() for the params thread
+    self._device_chestnut_present: bool = False
     # carOutput's applied torque on a scale where the EPS rail is +-1, for the torque bar and
     # lane lines: a torque tune saturates at the rail, below the carcontroller's full scale
     self.torque_utilization: float = 0.0
@@ -46,6 +48,7 @@ class UIStateZP:
   def update(self) -> None:
     # read where sm is updated, so the params thread never touches a message
     self._accelerator_state_name = str(self.sm['modelDataV2SP'].zoompilot.acceleratorState)
+    self._device_chestnut_present = bool(self.sm['deviceState'].chestnutPresent)
     self._update_torque_utilization()
     self._update_icbm_start_lock()
 
@@ -56,7 +59,7 @@ class UIStateZP:
     self.confidence_ball = self.params.get_bool("ConfidenceBall")
     self._steer_rail_schedule = get_steer_rail_schedule(self.CP) if self.CP is not None else None
     # on the 5 Hz params pass, not per frame in a layout; a fitted chestnut owns chestnut_state
-    self.jetlink = None if self.sm['deviceState'].chestnutPresent else jetlink_adapter.status()
+    self.jetlink = None if self._device_chestnut_present else jetlink_adapter.status()
     self._enforce_usb_port()
     # the Jetson configures the gadget ~25 s after a cold boot, after the one-shot
     # usb_unknown decision; recognising it late still clears "unknown"
