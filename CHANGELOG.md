@@ -1,8 +1,11 @@
 zoompilot vUNRELEASED
 ========================
 * 2026-12-03
+  * Synced with openpilot and sunnypilot of 2026-12-03.
   * comma 4: driving personality shows on screen when you change it.
   * comma 4: snappier swipe between home and camera.
+  * Neural network lateral control: no more sudden full steering at walking speed.
+  * Volkswagen MQB, PQ and MLB: Intelligent Cruise Button Management.
   * Volkswagen MEB (ID.4): fixed Alpha Longitudinal not engaging or setting a cruise speed.
   * Jetlink: fixed the large model not loading after the 2026-12-02 update.
 * 2026-12-02
