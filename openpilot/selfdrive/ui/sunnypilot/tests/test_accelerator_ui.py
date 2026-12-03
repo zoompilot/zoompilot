@@ -70,15 +70,18 @@ class TestUIStateJetlinkView(UITest):
   @staticmethod
   def _with(sm, started=False):
     from openpilot.selfdrive.ui.ui_state import ui_state
-    saved = ui_state.sm, ui_state.started, ui_state._started_frame, ui_state.jetlink, ui_state.chestnut_present
+    saved = (ui_state.sm, ui_state.started, ui_state._started_frame, ui_state.jetlink, ui_state.chestnut_present,
+             ui_state._device_chestnut_present)
     ui_state.sm, ui_state.started, ui_state._started_frame = sm, started, 0
     ui_state.chestnut_present = sm.board
+    ui_state._device_chestnut_present = sm.board  # as update() copies it off deviceState
     return saved
 
   @staticmethod
   def _restore(saved):
     from openpilot.selfdrive.ui.ui_state import ui_state
-    ui_state.sm, ui_state.started, ui_state._started_frame, ui_state.jetlink, ui_state.chestnut_present = saved
+    (ui_state.sm, ui_state.started, ui_state._started_frame, ui_state.jetlink, ui_state.chestnut_present,
+     ui_state._device_chestnut_present) = saved
 
   def test_a_fitted_chestnut_never_asks_jetlink(self):
     """A board present is upstream's path byte for byte: no view, and nothing in the

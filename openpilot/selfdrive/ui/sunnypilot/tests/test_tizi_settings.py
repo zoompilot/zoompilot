@@ -266,9 +266,23 @@ def test_multi_button_follows_its_param(params):
 
   params.put("SpeedLimitMode", int(Mode.assist), block=True)
   buttons = MultipleButtonActionSP(["off", "info", "warn", "assist"], 100, param="SpeedLimitMode")
+  assert buttons.selected_button == Mode.assist
   params.put("SpeedLimitMode", int(Mode.information), block=True)
   buttons._update_state()
+  assert buttons.selected_button == Mode.assist  # read on a period, not every frame
+  buttons._param_read_t -= buttons.PARAM_READ_PERIOD
+  buttons._update_state()
   assert buttons.selected_button == Mode.information
+
+
+def test_multi_button_with_an_unset_param_keeps_its_selection(params, monkeypatch):
+  from openpilot.system.ui.sunnypilot.widgets.list_view import MultipleButtonActionSP
+
+  buttons = MultipleButtonActionSP(["a", "b"], 100, selected_index=1, param="SpeedLimitMode")
+  monkeypatch.setattr(buttons.params, "get", lambda key, return_default=False: None)
+  buttons._param_read_t -= buttons.PARAM_READ_PERIOD
+  buttons._update_state()
+  assert buttons.selected_button == 1
 
 
 @pytest.mark.parametrize("lane_center", [False, True])
