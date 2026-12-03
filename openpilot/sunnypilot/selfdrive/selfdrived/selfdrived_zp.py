@@ -10,7 +10,6 @@ from opendbc.sunnypilot.car.stock_ecu import OWNED
 from openpilot.common.params import Params
 from openpilot.sunnypilot.selfdrive.car.cruise_ext import update_manual_button_timers
 from openpilot.sunnypilot.selfdrive.controls.lib.relc import RoadEdgeMode, read_road_edge_mode
-from openpilot.sunnypilot.selfdrive.selfdrived.personality_param import PersonalityParam
 
 ButtonType = structs.CarState.ButtonEvent.Type
 EventName = log.OnroadEvent.EventName
@@ -35,7 +34,6 @@ class SelfdrivedZP:
   def __init__(self, CP: structs.CarParams, params: Params | None = None):
     self.CP = CP
     self.params = params or Params()
-    self.personality_param = PersonalityParam(self.params)
     self.frame = 0
 
     self.speed_assist = self.params.get_bool(SPEED_ASSIST)
@@ -56,10 +54,8 @@ class SelfdrivedZP:
     SelfdrivedZP.road_edge_silent = read_road_edge_mode(self.params) == RoadEdgeMode.SILENT
 
   def update(self, CS, CS_SP, events, events_sp, icbm, personality: int) -> int:
-    """Run just before selfdrived's own personality step; returns the personality, with the params
-    thread's last read applied."""
+    """Run just before selfdrived's own personality step; returns the personality."""
     self.frame += 1
-    personality = self.personality_param.get(personality)
     self.long_ready = self.CP.openpilotLongitudinalControl and str(CS_SP.zoompilot.stockEcu) in OWNED
     if self.frame % PARAMS_READ_FRAMES == 0:
       self._read_speed_assist(events_sp)
@@ -88,7 +84,7 @@ class SelfdrivedZP:
       # steps it down this frame
       if self.distance_farther_released(CS_SP) and not gap_released:
         personality = (personality + 1) % 3
-        self.personality_param.put(personality)
+        self.params.put('LongitudinalPersonality', personality)
         events.add(EventName.personalityChanged)
     else:
       self.gap_timers[ButtonType.gapAdjustCruise] = 0
