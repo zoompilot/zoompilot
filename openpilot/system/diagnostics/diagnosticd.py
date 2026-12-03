@@ -28,6 +28,7 @@ MIN_FREE_BYTES = int(os.environ.get("DIAGNOSTIC_MIN_FREE_BYTES", str(8 * 1024**3
 MIN_FREE_PERCENT = float(os.environ.get("DIAGNOSTIC_MIN_FREE_PERCENT", "10"))
 SCAN_INTERVAL = float(os.environ.get("DIAGNOSTIC_SCAN_INTERVAL", "2"))
 COPY_CHUNK = 1024 * 1024
+VIDEO_SUFFIXES = frozenset({".avi", ".hevc", ".mkv", ".mov", ".mp4", ".ts"})
 
 
 def _utc_now() -> str:
@@ -102,6 +103,18 @@ class DiagnosticArchiver:
     except OSError:
       return False
 
+  @staticmethod
+  def _include_file(source_name: str, filename: str) -> bool:
+    suffix = Path(filename).suffix.lower()
+    if suffix in VIDEO_SUFFIXES:
+      return False
+    # Route directories also contain camera streams, thumbnails, and assorted
+    # logger bookkeeping. Only compressed cereal logs are needed for the
+    # offline CAN/signer analysis this archive exists to support.
+    if source_name == "loggerd":
+      return suffix == ".zst"
+    return not filename.endswith(".lock")
+
   def archive_file(self, source: Path, destination: Path) -> str:
     if not source.is_file() or source.is_symlink():
       return "skipped"
@@ -143,6 +156,7 @@ class DiagnosticArchiver:
       "minimum_free_bytes": self.min_free_bytes,
       "minimum_free_percent": self.min_free_percent,
       "files_seen": 0,
+      "files_skipped": 0,
       "files_linked": 0,
       "files_copied": 0,
       "errors": [],
@@ -158,9 +172,8 @@ class DiagnosticArchiver:
       for directory, _, filenames in os.walk(source_root):
         directory_path = Path(directory)
         for filename in filenames:
-          # Lock files are bookkeeping, not log data, and disappear once their
-          # corresponding segment becomes complete.
-          if filename.endswith(".lock"):
+          if not self._include_file(source_name, filename):
+            result["files_skipped"] += 1
             continue
           source = directory_path / filename
           try:

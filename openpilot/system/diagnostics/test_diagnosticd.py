@@ -21,13 +21,17 @@ class TestDiagnosticArchiver(unittest.TestCase):
   def tearDown(self):
     self.temporary.cleanup()
 
-  def test_archive_hardlinks_all_regular_files(self):
+  def test_archive_hardlinks_zst_route_logs_without_video(self):
     source = self.root / "source"
     archive = self.root / "archive"
     route = source / "route--0"
     route.mkdir(parents=True)
     original = route / "rlog.zst"
     original.write_bytes(b"log data")
+    (route / "qlog.zst").write_bytes(b"qlog data")
+    (route / "fcamera.hevc").write_bytes(b"video")
+    (route / "qcamera.ts").write_bytes(b"video")
+    (route / "thumbnail.jpg").write_bytes(b"image")
     (route / "segment.lock").write_text("")
 
     archiver = DiagnosticArchiver(archive, {"loggerd": source}, min_free_bytes=0, min_free_percent=0)
@@ -36,8 +40,29 @@ class TestDiagnosticArchiver(unittest.TestCase):
     preserved = archive / "loggerd" / "route--0" / "rlog.zst"
     self.assertEqual(preserved.read_bytes(), b"log data")
     self.assertTrue(os.path.samefile(original, preserved))
+    self.assertEqual((archive / "loggerd" / "route--0" / "qlog.zst").read_bytes(), b"qlog data")
+    self.assertFalse((archive / "loggerd" / "route--0" / "fcamera.hevc").exists())
+    self.assertFalse((archive / "loggerd" / "route--0" / "qcamera.ts").exists())
+    self.assertFalse((archive / "loggerd" / "route--0" / "thumbnail.jpg").exists())
     self.assertFalse((archive / "loggerd" / "route--0" / "segment.lock").exists())
+    self.assertEqual(result["files_seen"], 2)
+    self.assertEqual(result["files_skipped"], 4)
     self.assertEqual(result["state"], "archiving")
+
+  def test_system_logs_remain_archived_but_video_is_rejected(self):
+    source = self.root / "system"
+    archive = self.root / "archive"
+    source.mkdir()
+    (source / "swaglog.0000000001").write_bytes(b"system log")
+    (source / "unexpected.mp4").write_bytes(b"video")
+
+    archiver = DiagnosticArchiver(archive, {"system": source}, min_free_bytes=0, min_free_percent=0)
+    result = archiver.scan_once()
+
+    self.assertEqual((archive / "system" / "swaglog.0000000001").read_bytes(), b"system log")
+    self.assertFalse((archive / "system" / "unexpected.mp4").exists())
+    self.assertEqual(result["files_seen"], 1)
+    self.assertEqual(result["files_skipped"], 1)
 
   def test_cross_filesystem_falls_back_to_copy(self):
     source = self.root / "source"
