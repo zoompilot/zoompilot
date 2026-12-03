@@ -1,5 +1,8 @@
 zoompilot vUNRELEASED
 ========================
+* 2026-12-03
+  * comma 4: driving personality shows on screen when you change it.
+  * comma 4: snappier swipe between home and camera.
 * 2026-12-02
   * Synced with openpilot 0.11.3 and sunnypilot of 2026-12-02; updating installs AGNOS 20.7.
   * openpilot 0.11.3
