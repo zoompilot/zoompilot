@@ -107,8 +107,8 @@ class LatControlTorque(LatControl):
 
       freeze_integrator = steer_limited_by_safety or CS.steeringPressed or CS.vEgo < 5
       if self.extension.overrides_output:
-        # the extension runs its own torque-space pid.update on the shared PID; a stock
-        # update here would also integrate the lat-accel-space error into the integrator
+        # the extension runs its own torque-space PID; a stock update here would wind up
+        # this integrator on an output nobody sends
         output_torque = 0.0
       else:
         output_lataccel = self.pid.update(pid_log.error,

@@ -59,7 +59,8 @@ class LatControlTorqueExtZP:
 
   @property
   def integrator(self) -> float:
-    return float(self._pid.i)
+    """The integrator of the PID that drove this frame: an override controller's own, else the tune's."""
+    return float((self._pid if self.overrides_output else self.lac_torque.pid).i)
 
   @staticmethod
   def _write_torque_params(torque_params, prev, lat_accel_factor: float, friction: float) -> bool:
@@ -107,7 +108,7 @@ class LatControlTorqueExtZP:
     """Permanently neutralize the override controllers (jerk-aware, NNLC) for a host that owns
     its own friction shaping and integrator policy. Speed-dependent torque is unaffected. The
     caller must re-run the host's update_limits(): an override controller may already have
-    retuned the shared PID to torque-space limits at construction."""
+    retuned its PID's limits at construction."""
     self._output_overrides_disabled = True
 
   @property
