@@ -28,6 +28,7 @@ def build_sm(d_rel=40., v_lead=15., model_v=None, radar=False, present=True, d_r
     lead.prob = 0.9
     lead.t = LEAD_T_IDXS.tolist()
     lead.v = v.tolist()
+    lead.a = np.gradient(v, LEAD_T_IDXS).tolist()  # as the model outputs it; upstream's MPC reads it
     lead.x = (x0 + RADAR_TO_CAMERA + np.concatenate(([0.], np.cumsum(np.diff(LEAD_T_IDXS) * (v[1:] + v[:-1]) / 2)))).tolist()
 
   rs = messaging.new_message('radarState')
@@ -54,7 +55,7 @@ def build(enabled=True, radar=False):
 def run(forecast, mpc, sm, frames=FULL_BLEND_FRAMES):
   for _ in range(frames):
     forecast.update(sm)
-    mpc.update(sm['radarState'])
+    mpc.update(sm['modelV2'], sm['radarState'])
   return forecast.lead_xv[0]
 
 
@@ -102,14 +103,14 @@ class TestMpcHook:
     sm = build_sm(model_v=SLOWING)
     lead_xv = run(forecast, mpc, sm)
     assert forecast.inhibits[0] == Inhibit.disabled
-    np.testing.assert_array_equal(lead_xv, upstream(sm['radarState'].leadOne))
+    np.testing.assert_array_equal(lead_xv, upstream(sm['modelV2'].leadsV3[0], sm['radarState'].leadOne))
 
   def test_radar_lead_is_upstream(self):
     mpc, forecast, upstream = build()
     sm = build_sm(model_v=SLOWING, radar=True)
     lead_xv = run(forecast, mpc, sm)
     assert forecast.inhibits[0] == Inhibit.radar
-    np.testing.assert_array_equal(lead_xv, upstream(sm['radarState'].leadOne))
+    np.testing.assert_array_equal(lead_xv, upstream(sm['modelV2'].leadsV3[0], sm['radarState'].leadOne))
 
   def test_other_object_is_upstream(self):
     mpc, forecast, upstream = build()
@@ -119,7 +120,7 @@ class TestMpcHook:
     sm['radarState'] = rs.as_reader()
     lead_xv = run(forecast, mpc, sm)
     assert forecast.inhibits[0] == Inhibit.mismatch
-    np.testing.assert_array_equal(lead_xv, upstream(sm['radarState'].leadOne))
+    np.testing.assert_array_equal(lead_xv, upstream(sm['modelV2'].leadsV3[0], sm['radarState'].leadOne))
 
   def test_slowing_lead_closes_in_sooner(self):
     mpc, forecast, upstream = build()
@@ -127,7 +128,7 @@ class TestMpcHook:
     lead_xv = run(forecast, mpc, sm)
     assert forecast.inhibits[0] == Inhibit.none and forecast.weights[0] == 1.
     np.testing.assert_allclose(lead_xv, forecast_trajectory(40., np.array(SLOWING)))
-    old = upstream(sm['radarState'].leadOne)
+    old = upstream(sm['modelV2'].leadsV3[0], sm['radarState'].leadOne)
     assert (lead_xv[1:, 0] < old[1:, 0]).all()
 
   def test_each_lead_gets_its_own_forecast(self):
@@ -152,7 +153,7 @@ class TestMpcHook:
     lead_xv = run(forecast, mpc, radar_sm, frames=1)
     w = forecast.weights[0]
     assert 0. < w < 1.
-    old = upstream(radar_sm['radarState'].leadOne)
+    old = upstream(radar_sm['modelV2'].leadsV3[0], radar_sm['radarState'].leadOne)
     np.testing.assert_allclose(lead_xv, w * forecast_trajectory(40., np.array(SLOWING)) + (1 - w) * old)
     run(forecast, mpc, radar_sm)
     assert forecast.weights[0] == 0.
@@ -162,8 +163,8 @@ class TestMpcHook:
     run(forecast, mpc, build_sm(model_v=SLOWING))
     sm = build_sm(model_v=SLOWING, present=False)
     forecast.update(sm)
-    lead_xv = mpc.process_lead(sm['radarState'].leadOne)
-    np.testing.assert_array_equal(lead_xv, upstream(sm['radarState'].leadOne))
+    lead_xv = mpc.process_lead(sm['modelV2'].leadsV3[0], sm['radarState'].leadOne)
+    np.testing.assert_array_equal(lead_xv, upstream(sm['modelV2'].leadsV3[0], sm['radarState'].leadOne))
     assert lead_xv[0, 0] == 50.  # upstream's synthetic fast lead
 
   def test_start_is_clipped_like_upstream(self):
@@ -171,7 +172,7 @@ class TestMpcHook:
     mpc, forecast, upstream = build()
     sm = build_sm(d_rel=2., v_lead=5.)
     lead_xv = run(forecast, mpc, sm)
-    assert lead_xv[0, 0] == pytest.approx(upstream(sm['radarState'].leadOne)[0, 0])
+    assert lead_xv[0, 0] == pytest.approx(upstream(sm['modelV2'].leadsV3[0], sm['radarState'].leadOne)[0, 0])
     assert lead_xv[0, 0] > 2.
 
   def test_upstream_tau_unchanged(self):
@@ -200,12 +201,14 @@ class TestGuards:
     mpc, forecast, _ = build()
     sm = build_sm(model_v=SLOWING)
     first = sm['modelV2'].leadsV3[0]
-    prob, x, v = first.prob, list(first.x), list(first.v)
+    prob, x, v, a = first.prob, list(first.x), list(first.v), list(first.a)
     md = messaging.new_message('modelV2').modelV2
     leads = md.init('leadsV3', 1)
-    leads[0].prob, leads[0].x, leads[0].v = prob, x, v
+    leads[0].prob, leads[0].x, leads[0].v, leads[0].a = prob, x, v, a
     sm['modelV2'] = md.as_reader()
-    run(forecast, mpc, sm)
+    # forecast.update only: upstream's MPC reads leadsV3[1] too, and every model frame carries three
+    for _ in range(FULL_BLEND_FRAMES):
+      forecast.update(sm)
     assert forecast.inhibits[0] == Inhibit.none
     assert forecast.inhibits[1] == Inhibit.invalid and forecast.weights[1] == 0.
 
@@ -214,7 +217,7 @@ class TestGuards:
     sm = build_sm(model_v=[15., float('nan'), 7., 4., 2., 1.])
     lead_xv = run(forecast, mpc, sm)
     assert forecast.inhibits[0] == Inhibit.invalid
-    np.testing.assert_array_equal(lead_xv, upstream(sm['radarState'].leadOne))
+    np.testing.assert_array_equal(lead_xv, upstream(sm['modelV2'].leadsV3[0], sm['radarState'].leadOne))
 
   def test_extra_mpc_update_gets_upstream(self):
     # a second solve without forecast.update() in between must not reuse the forecast
@@ -222,9 +225,9 @@ class TestGuards:
     sm = build_sm(model_v=SLOWING)
     run(forecast, mpc, sm)
     lead = sm['radarState'].leadOne
-    forecast.process_lead(lead)
-    forecast.process_lead(sm['radarState'].leadTwo)
-    np.testing.assert_array_equal(forecast.process_lead(lead), upstream(lead))
+    forecast.process_lead(sm['modelV2'].leadsV3[0], lead)
+    forecast.process_lead(sm['modelV2'].leadsV3[1], sm['radarState'].leadTwo)
+    np.testing.assert_array_equal(forecast.process_lead(sm['modelV2'].leadsV3[0], lead), upstream(sm['modelV2'].leadsV3[0], lead))
 
   def test_fading_out_on_a_non_finite_lead_is_upstream(self):
     mpc, forecast, upstream = build()
@@ -235,8 +238,8 @@ class TestGuards:
     sm['radarState'] = rs.as_reader()
     forecast.update(sm)
     assert 0. < forecast.weights[0] < 1.
-    lead_xv = forecast.process_lead(sm['radarState'].leadOne)
-    np.testing.assert_array_equal(lead_xv, upstream(sm['radarState'].leadOne))
+    lead_xv = forecast.process_lead(sm['modelV2'].leadsV3[0], sm['radarState'].leadOne)
+    np.testing.assert_array_equal(lead_xv, upstream(sm['modelV2'].leadsV3[0], sm['radarState'].leadOne))
 
   def test_previous_frame_lead_still_matches(self):
     # radarState can lag modelV2 a frame: closing at 10 m/s moves the lead 0.5 m

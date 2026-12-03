@@ -114,7 +114,7 @@ class TestMatch:
     sm = radar_sm()
     lead_xv = run(forecast, mpc, sm)
     assert forecast.inhibits[0] == Inhibit.radar
-    np.testing.assert_array_equal(lead_xv, upstream(sm['radarState'].leadOne))
+    np.testing.assert_array_equal(lead_xv, upstream(sm['modelV2'].leadsV3[0], sm['radarState'].leadOne))
 
   def test_matched_track_takes_the_forecast(self):
     mpc, forecast, upstream = build()
@@ -122,7 +122,8 @@ class TestMatch:
     lead_xv = run(forecast, mpc, sm)
     assert forecast.inhibits[0] == Inhibit.none and forecast.weights[0] == 1.
     np.testing.assert_allclose(lead_xv, expected(sm))
-    assert (lead_xv[1:, 0] < upstream(sm['radarState'].leadOne)[1:, 0]).all()
+    # closer than the measured extrapolation alone (upstream with no model lead)
+    assert (lead_xv[1:, 0] < upstream(None, sm['radarState'].leadOne)[1:, 0]).all()
 
   def test_lead_two_too(self):
     mpc, forecast, _ = build()
@@ -144,7 +145,7 @@ class TestMatch:
     lead_xv = run(forecast, mpc, sm)
     assert forecast.inhibits[0] == (Inhibit.none if ok else Inhibit.mismatch)
     if not ok:
-      np.testing.assert_array_equal(lead_xv, upstream(sm['radarState'].leadOne))
+      np.testing.assert_array_equal(lead_xv, upstream(sm['modelV2'].leadsV3[0], sm['radarState'].leadOne))
 
   @pytest.mark.parametrize("dv,ok", [(RADAR_MATCH_SPEED - 0.2, True), (RADAR_MATCH_SPEED + 0.2, False)])
   def test_relative_speed_tolerance(self, dv, ok):
@@ -169,7 +170,7 @@ class TestMatch:
     sm = radar_sm(model_prob=0.)
     lead_xv = run(forecast, mpc, sm)
     assert forecast.inhibits[0] == Inhibit.mismatch
-    np.testing.assert_array_equal(lead_xv, upstream(sm['radarState'].leadOne))
+    np.testing.assert_array_equal(lead_xv, upstream(sm['modelV2'].leadsV3[0], sm['radarState'].leadOne))
 
   def test_no_model_ego_speed_is_invalid(self):
     mpc, forecast, upstream = build()
@@ -179,7 +180,7 @@ class TestMatch:
     sm['modelV2'] = md.as_reader()
     lead_xv = run(forecast, mpc, sm)
     assert forecast.inhibits[0] == Inhibit.invalid
-    np.testing.assert_array_equal(lead_xv, upstream(sm['radarState'].leadOne))
+    np.testing.assert_array_equal(lead_xv, upstream(sm['modelV2'].leadsV3[0], sm['radarState'].leadOne))
 
   def test_non_finite_tau_is_invalid(self):
     mpc, forecast, _ = build()
@@ -209,7 +210,7 @@ class TestTrackSwitch:
     sm = with_lead(radar_sm(track=8), dRel=15.)
     lead_xv = run(forecast, mpc, sm, frames=1)
     assert forecast.weights[0] == 0. and forecast.inhibits[0] == Inhibit.mismatch
-    np.testing.assert_array_equal(lead_xv, upstream(sm['radarState'].leadOne))
+    np.testing.assert_array_equal(lead_xv, upstream(sm['modelV2'].leadsV3[0], sm['radarState'].leadOne))
 
   def test_same_track_unmatched_fades(self):
     mpc, forecast, _ = build()

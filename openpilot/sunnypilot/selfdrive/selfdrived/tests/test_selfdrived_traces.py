@@ -48,8 +48,7 @@ class TraceTest(OpenpilotTestCase):
            state=AcceleratorState.none, standstill=False) -> tuple[list[str], list[str]]:
     """One update_events, and everything it raised."""
     sd = self.sd
-    sd.params.get_bool.return_value = loading
-    sd.params.get.return_value = active
+    sd.chestnut_loading, sd.chestnut_active = loading, active  # as params_thread reads them
     # modelV2 and modelDataV2SP are published together; the native block reads
     # a board as failed only once a modelV2 it had has gone away
     for service in ('modelV2', 'modelDataV2SP'):

@@ -63,6 +63,7 @@ def build_sm() -> MockSubMaster:
   model.modelV2.position.x = [float(i) for i in range(33)]
   model.modelV2.position.t = list(ModelConstants.T_IDXS)  # upstream's AccelBoost reads the plan's pace
   model.modelV2.action.desiredAcceleration = E2E_ACCEL
+  model.modelV2.init('leadsV3', 3)  # modeld always fills three; upstream's MPC reads the first two
   services['modelV2'] = model.modelV2.as_reader()
 
   return MockSubMaster(services)

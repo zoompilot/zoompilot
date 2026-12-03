@@ -457,7 +457,7 @@ class TestPointsCacheWrite:
 
   @staticmethod
   def _two_points(est):
-    centers, bounds = get_car_bins(SPEED_DEP_FINGERPRINT)
+    _, bounds = get_car_bins(SPEED_DEP_FINGERPRINT)
     est._on_torque_point(0.1, 0.3, (bounds[0][0] + bounds[0][1]) / 2)
     est._on_torque_point(0.2, 0.4, (bounds[-1][0] + bounds[-1][1]) / 2)
     return bounds

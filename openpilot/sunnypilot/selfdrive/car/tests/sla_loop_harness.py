@@ -254,7 +254,7 @@ class Loop:
       driver_tap_dir = 0
       driver_hold_dir = 0
       if self._driver_active is not None:
-        button, remaining, total = self._driver_active
+        button, _remaining, total = self._driver_active
         self._driver_active[1] -= 1
         if total - self._driver_active[1] > 30:
           # a physical hold reaches the ECU's hold integrator (genuine frames carry it)

@@ -33,7 +33,8 @@ alpha-long logs show (35k samples, lead tracked 6 s, docs/zoompilot/lead-forecas
   pull-away lifts the low-speed limit. On 299k radar-lead samples (same track the next 6 s): 4 s
   position error MAE 1.49 vs upstream 1.62 m, optimistic p90 2.23 vs 2.69; behind slowing leads
   4.12 vs 5.19 m; brake taps as upstream. Any lead the forecast does not match keeps upstream's
-  extrapolation.
+  lead trajectory (since openpilot#39445 the model's lead fused with radar, or the radar
+  extrapolation when the model has no lead).
 
 Switching between the two blends over a few frames so the obstacle never steps. The hook wraps the
 MPC instance's process_lead; long_mpc.py stays upstream's.
@@ -224,8 +225,9 @@ class LeadForecast:
     self._calls = 0
 
   def install(self, mpc) -> None:
-    """Route the MPC's lead extrapolation through here. upstream update() calls process_lead
-    once for leadOne then once for leadTwo; update() below resets the count every frame."""
+    """Route the MPC's lead trajectory through here. upstream update() calls process_lead
+    once for leadOne then once for leadTwo, each with its model lead; update() below resets the
+    count every frame."""
     self.mpc = mpc
     self._upstream_process_lead = mpc.process_lead
     mpc.process_lead = self.process_lead
@@ -306,10 +308,10 @@ class LeadForecast:
         report.x = lead_xv[:, 0].tolist()
         report.v = lead_xv[:, 1].tolist()
 
-  def process_lead(self, lead) -> np.ndarray:
+  def process_lead(self, model_lead, lead) -> np.ndarray:
     i = self._calls
     self._calls += 1
-    lead_xv = self._upstream_process_lead(lead)
+    lead_xv = self._upstream_process_lead(model_lead, lead)
     radar = self.radar_enabled and lead is not None and lead.present and lead.radar
     if (i < 2 and lead is not None and lead.present and self.weights[i] > 0. and self.v_knots[i] is not None and
         math.isfinite(lead.dRel) and math.isfinite(lead.vLead) and
