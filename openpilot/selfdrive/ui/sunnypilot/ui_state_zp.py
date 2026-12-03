@@ -4,6 +4,8 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import time
+
 import numpy as np
 
 from opendbc.sunnypilot.car.lateral_tune import get_steer_rail_schedule
@@ -11,13 +13,14 @@ from opendbc.sunnypilot.car.stock_ecu import OWNED, TAKEOVER_BRANDS
 from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.demand import needs_icbm
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.icbm_latch import icbm_active
+from openpilot.selfdrive.ui.sunnypilot.onroad.lead_shown import LeadShown
 
 
 
 class UIStateZP:
   """zoompilot's additions to UIStateSP: jetlink's snapshot and the USB port it holds, the
   torque bar's rail scale, the ICBM start lock, the brand the settings gate on, Set Speed Assist's
-  switch and the home screens' model name."""
+  switch, the home screens' model name and the held lead."""
 
   def __init__(self):
     self.icbm_start_locked: bool = False
@@ -44,6 +47,9 @@ class UIStateZP:
     self.lane_center_gauge: bool = False
     # the 3X's confidence ball
     self.confidence_ball: bool = False
+    # the planner's lead, held like the dash's lead icon, for the onroad lead car
+    self.lead_shown: bool = False
+    self._lead_shown = LeadShown()
 
   def update(self) -> None:
     # read where sm is updated, so the params thread never touches a message
@@ -51,6 +57,8 @@ class UIStateZP:
     self._device_chestnut_present = bool(self.sm['deviceState'].chestnutPresent)
     self._update_torque_utilization()
     self._update_icbm_start_lock()
+    lead = self.sm.alive['longitudinalPlan'] and self.sm['longitudinalPlan'].hasLead
+    self.lead_shown = self._lead_shown.update(lead, self.started, time.monotonic())
 
   def update_params(self) -> None:
     self.speed_assist = self.params.get_bool("ExperimentalModeSetSpeed")
