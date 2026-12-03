@@ -1,6 +1,14 @@
 zoompilot vUNRELEASED
 ========================
 * 2026-12-02
+  * Synced with openpilot 0.11.3 and sunnypilot of 2026-12-02; updating installs AGNOS 20.7.
+  * openpilot 0.11.3
+    * Starts sooner when the car ahead pulls away: the model predicts the lead's speed.
+    * Sleep warning also while openpilot is disengaged.
+    * comma 4: path and lead hide again while disengaged.
+  * Distance button hold switches Set Speed Assist reliably, with no second alert.
+  * Auto lane change: no "steer" prompt after a change while the blinker stays on.
+  * comma 4: settings pills stay below the title.
   * Lane change: new option to use nudgeless above a certain speed, revised settings UI
   * sunnylink
     * fixed map downloads work again.
@@ -33,7 +41,7 @@ zoompilot vUNRELEASED
 * 2026-11-26
   * Synced with openpilot of 2026-11-25.
   * Acceleration and following distance tuning per personality (openpilot).
-  * comma 4: path and lead show while disengaged; speed dial on stock ACC (openpilot).
+  * comma 4: speed dial on stock ACC (openpilot).
   * Lane change smoothing: fixed slower levels drifting across lane lines.
   * Mazda alpha long: restore hands-on-wheel message on the dash during alerts
 * 2026-11-22
