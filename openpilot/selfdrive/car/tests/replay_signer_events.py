@@ -16,7 +16,7 @@ openpilot/selfdrive/car/car_events.py::create_common_events signer block:
     if CS.signerUnavailable:
         events.add(signerUnavailable)
         lost_now = not CS_prev.signerUnavailable
-        if lost_now and CC.enabled and not _intentional_disengagement(CS, CS_prev):
+        if lost_now and CS.signerControlActive and not _intentional_disengagement(CS, CS_prev):
             events.add(signerLost)
 
 _intentional_disengagement: brake, regen, cancel button, steeringDisengage,
@@ -40,6 +40,7 @@ class ButtonEvent:
 @dataclass
 class CarState:
   signerUnavailable: bool = False
+  signerControlActive: bool = False
   brakePressed: bool = False
   regenBraking: bool = False
   steeringDisengage: bool = False
@@ -67,7 +68,7 @@ def classify(CS: CarState, CS_prev: CarState, CC: CarControl) -> set[str]:
   if CS.signerUnavailable:
     events.add("signerUnavailable")
     lost_now = not CS_prev.signerUnavailable
-    if lost_now and CC.enabled and not intentional_disengagement(CS, CS_prev):
+    if lost_now and CS.signerControlActive and not intentional_disengagement(CS, CS_prev):
       events.add("signerLost")
   return events
 
@@ -84,7 +85,7 @@ def main() -> int:
   print("Four recorded false-critical scenarios (must NOT fire signerLost):")
   # Scenario A1..A3: unavailable while brake held, brake later released
   ok &= expect("unavailable edge during brake",
-               classify(CarState(signerUnavailable=True, brakePressed=True),
+               classify(CarState(signerUnavailable=True, signerControlActive=True, brakePressed=True),
                         CarState(signerUnavailable=False, brakePressed=True),
                         CarControl(enabled=True)),
                ["signerUnavailable"], ["signerLost"])
@@ -107,9 +108,14 @@ def main() -> int:
 
   print("\nFail-closed invariants (signerLost MUST fire):")
   ok &= expect("genuine active-control signer loss",
-               classify(CarState(signerUnavailable=True),
+               classify(CarState(signerUnavailable=True, signerControlActive=True),
                         CarState(signerUnavailable=False),
                         CarControl(enabled=True)),
+               ["signerUnavailable", "signerLost"], [])
+  ok &= expect("recorded CAN intent outlives control-state transition",
+               classify(CarState(signerUnavailable=True, signerControlActive=True),
+                        CarState(signerUnavailable=False),
+                        CarControl(enabled=False)),
                ["signerUnavailable", "signerLost"], [])
 
   print("\nNo-entry invariants (signerUnavailable MUST fire, signerLost must NOT):")
@@ -143,7 +149,7 @@ def main() -> int:
   for label, kwargs in variants:
     ok &= expect(
       label,
-      classify(CarState(signerUnavailable=True, **kwargs),
+      classify(CarState(signerUnavailable=True, signerControlActive=True, **kwargs),
                CarState(signerUnavailable=False, cruiseState=CruiseState()),
                CarControl(enabled=True)),
       ["signerUnavailable"], ["signerLost"])

@@ -28,7 +28,8 @@ def car_state(**kwargs):
 
 
 def test_unexpected_active_signer_loss_is_critical():
-  events = car_events().update(car_state(), car_state(signerUnavailable=False), car.CarControl.new_message(enabled=True))
+  events = car_events().update(car_state(signerControlActive=True), car_state(signerUnavailable=False),
+                               car.CarControl.new_message(enabled=True))
 
   assert events.has(EventName.signerUnavailable)
   assert events.has(EventName.signerLost)
@@ -54,6 +55,24 @@ def test_stale_active_fields_after_disable_do_not_raise_critical_alert():
   assert not events.contains(ET.IMMEDIATE_DISABLE)
 
 
+def test_control_enabled_without_signed_can_intent_is_not_critical():
+  events = car_events().update(car_state(signerControlActive=False), car_state(signerUnavailable=False),
+                               car.CarControl.new_message(enabled=True))
+
+  assert events.has(EventName.signerUnavailable)
+  assert not events.has(EventName.signerLost)
+  assert not events.contains(ET.IMMEDIATE_DISABLE)
+
+
+def test_signed_can_intent_detects_loss_even_if_control_state_already_disabled():
+  events = car_events().update(car_state(signerControlActive=True), car_state(signerUnavailable=False),
+                               car.CarControl.new_message(enabled=False))
+
+  assert events.has(EventName.signerUnavailable)
+  assert events.has(EventName.signerLost)
+  assert events.contains(ET.IMMEDIATE_DISABLE)
+
+
 def test_existing_unavailability_does_not_become_critical_after_handoff():
   # The signer can become unavailable while the brake is held. Releasing the
   # brake later is not a new active signer loss, even if CarControl is one cycle behind.
@@ -76,7 +95,7 @@ def test_intentional_disengagement_does_not_raise_critical_signer_alert():
   )
 
   for scenario in scenarios:
-    events = car_events().update(car_state(**scenario), car_state(signerUnavailable=False),
+    events = car_events().update(car_state(signerControlActive=True, **scenario), car_state(signerUnavailable=False),
                                  car.CarControl.new_message(enabled=True))
     assert events.has(EventName.signerUnavailable)
     assert not events.has(EventName.signerLost)

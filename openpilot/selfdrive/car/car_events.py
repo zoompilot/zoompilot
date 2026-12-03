@@ -145,15 +145,18 @@ class CarEvents:
       events.add(EventName.accFaulted)
     if CS.signerUnavailable:
       # Unavailability always blocks entry. Only an unexpected loss while
-      # controlling is a critical takeover event; brake/cancel/steering
-      # takeovers intentionally release the signer and must disengage cleanly.
+      # signed control traffic was expected is a critical takeover event;
+      # brake/cancel/steering takeovers intentionally release the signer and
+      # must disengage cleanly.
       events.add(EventName.signerUnavailable)
-      # CarControl's active fields can lag the overall disabled state during a
-      # handoff. Also only classify the available -> unavailable edge: an
-      # unavailable state first observed during an intentional disengagement
-      # must not become a new critical loss when the driver releases the brake.
+      # signerControlActive records the Toyota controller's actual transmit
+      # intent from the preceding CAN cycle. CarControl.enabled can lag during
+      # handoff and is not proof that openpilot still owned signed 0x08A.
+      # Only classify the available -> unavailable edge: an unavailable state
+      # first observed during an intentional disengagement must not become a
+      # new critical loss when the driver releases the brake.
       lost_now = not CS_prev.signerUnavailable
-      if lost_now and CC.enabled and not self._intentional_disengagement(CS, CS_prev):
+      if lost_now and CS.signerControlActive and not self._intentional_disengagement(CS, CS_prev):
         events.add(EventName.signerLost)
     if CS.carNotReady:
       events.add(EventName.carNotReady)
