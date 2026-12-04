@@ -48,6 +48,14 @@ def test_long_ready_follows_the_stock_ecu(monkeypatch, state, ready):
   assert ui_state.long_ready == ready
 
 
+@pytest.mark.parametrize("state", OWNED_TABLE)
+def test_only_the_cars_own_cruise_lights_the_dial_before_the_takeover(monkeypatch, state):
+  _set(monkeypatch, state=state)
+  assert ui_state.stock_cruise_on == (state == "stockCruiseOn")
+  _set(monkeypatch, state=state, received=False)
+  assert not ui_state.stock_cruise_on
+
+
 @pytest.mark.parametrize("started", [False, True])
 def test_a_takeover_car_is_lateral_only_offroad_and_until_cards_first_report(monkeypatch, started):
   _set(monkeypatch, started=started, received=False)
