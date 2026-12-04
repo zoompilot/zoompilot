@@ -1,6 +1,6 @@
-zoompilot v2026.12.04-23
+zoompilot vUNRELEASED
 ========================
-* Synced with openpilot 0.11.3 and sunnypilot of 2026-12-03; updating installs AGNOS 20.7.
+* Synced with openpilot of 2026-12-04 and sunnypilot of 2026-12-03; updating installs AGNOS 20.8.
 * openpilot
   * Pulls away sooner when the car ahead leaves a stop.
   * Each driving personality has its own acceleration and following distance.
@@ -8,6 +8,7 @@ zoompilot v2026.12.04-23
   * Sleep warning also shows while openpilot is disengaged.
   * comma 4: speed dial shows on stock ACC.
   * comma 4: changing the driving personality shows it on screen.
+  * comma 4: driver camera preview matches the onroad look.
   * comma 4: path and lead car are hidden while disengaged.
   * comma 4: snappier swipe between home and camera.
 * sunnypilot
@@ -27,6 +28,7 @@ zoompilot v2026.12.04-23
   * jetlink: can connect over an iPhone hotspot, set over SSH.
 * Mazda alpha longitudinal
   * Before openpilot takes over gas and brake, the screen looks like stock cruise: speed dial, no car or distance bars.
+  * The speed dial lights up while the Mazda's own cruise is set.
   * Until then the distance button only changes the Mazda's own following distance.
   * Clearer takeover alerts: Longitudinal Enabling, Ready, Not Ready, Disabling, Failed.
   * Car and distance bars no longer show while parked.
