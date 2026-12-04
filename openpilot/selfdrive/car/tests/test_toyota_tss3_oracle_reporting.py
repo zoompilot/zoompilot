@@ -15,7 +15,7 @@ for handler in list(cloudlog.handlers):
 
 from openpilot.selfdrive.car import toyota_tss3_oracle_auto as auto
 from openpilot.selfdrive.car.toyota_tss3_oracle_status import STATUS_SCHEMA, OracleStatus
-from openpilot.selfdrive.ui.mici.layouts.settings import developer
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts import settings
 from openpilot.selfdrive.ui.tss3_oracle_runner import (
   CANCEL_FILENAME,
   Tss3OracleRunner,
@@ -106,11 +106,10 @@ class TestOracleUiReporting(unittest.TestCase):
 
   def test_missing_kit_still_opens_actionable_error_page(self):
     page = object()
-    with patch.object(developer.ui_state, "is_offroad", return_value=True), \
-         patch.object(developer, "tool_available", return_value=False), \
-         patch.object(developer, "Tss3OracleBringupPage", return_value=page), \
-         patch.object(developer.gui_app, "push_widget") as push_widget:
-      developer.DeveloperLayoutMici._on_tss3_oracle_bringup(object())
+    with patch.object(settings.ui_state, "is_offroad", return_value=True), \
+         patch.object(settings, "Tss3OracleBringupPage", return_value=page), \
+         patch.object(settings.gui_app, "push_widget") as push_widget:
+      settings.SettingsLayoutSP._on_tss3_oracle_bringup()
     push_widget.assert_called_once_with(page)
 
 
