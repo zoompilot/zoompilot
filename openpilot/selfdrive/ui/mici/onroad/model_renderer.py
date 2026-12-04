@@ -280,8 +280,9 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
       draw_polygon(self._rect, path_pts, gradient=_faded(self.rainbow_path.get_gradient(), self._visible))
       return
 
-    if not ui_state.cruise_engaged:
-      # MADS lateral-only: nobody is driving the speed, so no green and no acceleration colors
+    if not ui_state.cruise_engaged and not ui_state.stock_cruise_on:
+      # MADS lateral-only: nobody is driving the speed, so no green and no acceleration colors.
+      # The car's own cruise ahead of a takeover is somebody: the stock ACC path, as the dial lights
       draw_polygon(self._rect, path_pts, gradient=_faded(LAT_ONLY_PATH_GRADIENT, self._visible))
     elif not ui_state.long_ready:
       draw_polygon(self._rect, path_pts, gradient=_faded(STOCK_PATH_GRADIENT, self._visible))

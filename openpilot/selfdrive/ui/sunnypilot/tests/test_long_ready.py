@@ -9,12 +9,15 @@ See the LICENSE.md file in the root directory for more details.
 # is the lateral-only one: the speed dial instead of the car and distance bars, no lead chevron.
 
 import inspect
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 import openpilot.cereal.messaging as messaging
 from opendbc.car import structs
 from opendbc.sunnypilot.car.stock_ecu import StockEcuState
+from openpilot.selfdrive.ui.mici.onroad import model_renderer as mici_model_renderer
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer as MiciModelRenderer
 from openpilot.selfdrive.ui.onroad import model_renderer
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -103,3 +106,20 @@ def test_model_renderers_read_long_ready(cls):
   src = inspect.getsource(cls)
   assert "has_longitudinal_control" not in src
   assert "ui_state.long_ready" in src
+
+
+def test_mici_path_is_the_stock_acc_one_on_the_cars_own_cruise(monkeypatch):
+  # selfdrived never sees the engagement ahead of the takeover, so cruise_engaged alone reads lateral-only
+  drawn = []
+  monkeypatch.setattr(mici_model_renderer, 'draw_polygon', lambda rect, pts, color=None, gradient=None: drawn.append(gradient))
+  monkeypatch.setattr(type(ui_state), 'cruise_engaged', property(lambda self: False))
+  monkeypatch.setattr(ui_state, 'rainbow_path', False, raising=False)
+  renderer = MiciModelRenderer.__new__(MiciModelRenderer)
+  renderer._rect, renderer._visible = None, 1.0
+  renderer._path = SimpleNamespace(projected_points=np.zeros((4, 2)))
+  renderer._draw_offset = lambda: 0.0
+  for state, gradient in (("stockCruiseOn", mici_model_renderer.STOCK_PATH_GRADIENT), ("parkToTakeOver", mici_model_renderer.LAT_ONLY_PATH_GRADIENT)):
+    _set(monkeypatch, state=state)
+    renderer._draw_path()
+    assert drawn[-1] is gradient
+
