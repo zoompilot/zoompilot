@@ -1,59 +1,44 @@
-zoompilot vUNRELEASED
+zoompilot v2026.12.04-23
 ========================
-* 2026-12-03
-  * Synced with openpilot and sunnypilot of 2026-12-03.
-  * openpilot
-    * comma 4: driving personality shows on screen when you change it.
-    * comma 4: snappier swipe between home and camera.
-  * Neural network lateral control: no more sudden full steering at walking speed.
+* Synced with openpilot 0.11.3 and sunnypilot of 2026-12-03; updating installs AGNOS 20.7.
+* openpilot
+  * Pulls away sooner when the car ahead leaves a stop.
+  * Each driving personality has its own acceleration and following distance.
+  * Standard accelerates quicker on a clear road, when Set Speed Assist is off.
+  * Sleep warning also shows while openpilot is disengaged.
+  * comma 4: speed dial shows on stock ACC.
+  * comma 4: changing the driving personality shows it on screen.
+  * comma 4: path and lead car are hidden while disengaged.
+  * comma 4: snappier swipe between home and camera.
+* sunnypilot
+  * MADS pause on brake: works even if you engage with the brake held.
+  * Neural network steering: no more sudden full steering at walking speed.
   * Volkswagen MQB, PQ and MLB: Intelligent Cruise Button Management.
-  * Volkswagen MEB (ID.4): fixed Alpha Longitudinal not engaging or setting a cruise speed.
-  * Jetlink: fixed the large model not loading after the 2026-12-02 update.
-* 2026-12-02
-  * Synced with openpilot 0.11.3 and sunnypilot of 2026-12-02; updating installs AGNOS 20.7.
-  * openpilot 0.11.3
-    * Starts sooner when the car ahead pulls away: the model predicts the lead's speed.
-    * Sleep warning also while openpilot is disengaged.
-    * comma 4: path and lead hide again while disengaged.
-  * Lane change: new option to use nudgeless above a certain speed, revised settings UI
-  * sunnylink
-    * fixed map downloads work again.
-    * Always Offroad and Alpha Longitudinal can be set from sunnylink.
-  * Volkswagen MEB (ID.4)
-    * Restore ability to use stock ACC that was removed by openpilot
-    * Stock ACC is now the default; turn on Alpha Longitudinal to keep openpilot longitudinal.
-    * Speed limit from the car's sign recognition.
-    * Speed limit assist on stock ACC.
-    * The driver assist button can be used to enable lateral.
-    * emergency braking integration.
-* 2026-11-29
-  * Synced with openpilot of 2026-11-27 and sunnypilot of 2026-11-27.
-  * openpilot changes
-    * Standard accelerates quicker on a clear road, like Aggressive; Set Speed Assist off only.
-  * sunnypilot changes
-    * MADS: pause on brake also works if the brake is already held when engaging.
-  * Speed limit prompt waits until you stop pressing + or -, so a tap can't push the set speed past what you set.
-  * Speed dial no longer flashes at the start of a drive.
-  * Fixed sunnylink SSH.
+* zoompilot
+  * Lane change: new option to require a nudge below a speed you choose.
+  * Lane change: settings have their own menu.
+  * Lane change smoothing: slower levels no longer drift over lane lines.
+  * Speed limit prompt waits until you stop pressing + or -.
   * Camera offset applies from the start of a drive.
-  * jetlink
-    * Frames reach the big model sooner.
-    * Wi-Fi link to an iPhone hotspot, set over SSH.
-  * Mazda
-    * Radar takeover: speed dial instead of car and distance bars until longitudinal is ready; distance button does nothing until then.
-    * Car and distance bars no longer stay up while parked.
-    * Radar takeover alerts renamed: Longitudinal Enabling, Ready, Not Ready, Disabling, Failed.
-    * Alpha long without a head-up display: no more empty chime for hands-on-wheel.
-* 2026-11-26
-  * Synced with openpilot of 2026-11-25.
-  * Acceleration and following distance tuning per personality (openpilot).
-  * comma 4: speed dial on stock ACC (openpilot).
-  * Lane change smoothing: fixed slower levels drifting across lane lines.
-  * Mazda alpha long: restore hands-on-wheel message on the dash during alerts
-* 2026-11-22
-  * comma 4: fixed the rainbow path drawing left of the lane lines.
-* 2026-11-21
-  * comma 4: the driving personality alert is back.
+  * comma 4: rainbow path lines up with the lane again.
+  * sunnylink: map downloads and SSH work again.
+  * sunnylink: Always Offroad and Alpha Longitudinal can be set remotely.
+  * jetlink: less delay from camera to big model.
+  * jetlink: can connect over an iPhone hotspot, set over SSH.
+* Mazda alpha longitudinal
+  * Before openpilot takes over gas and brake, the screen looks like stock cruise: speed dial, no car or distance bars.
+  * Until then the distance button only changes the Mazda's own following distance.
+  * Clearer takeover alerts: Longitudinal Enabling, Ready, Not Ready, Disabling, Failed.
+  * Car and distance bars no longer show while parked.
+  * Hands-on-wheel message shows on the dash again.
+  * Cars without a head-up display: no more chime with no message.
+* Volkswagen ID.4 (MEB)
+  * Stock ACC is back and is the default.
+  * Turn on Alpha Longitudinal to use openpilot longitudinal instead.
+  * Speed limit read from the car's sign recognition.
+  * Speed Limit Assist works on stock ACC.
+  * Driver assist button turns steering on and off.
+  * openpilot stops accelerating while the car's emergency braking is active.
 
 zoompilot v2026.11.21-22
 ========================
