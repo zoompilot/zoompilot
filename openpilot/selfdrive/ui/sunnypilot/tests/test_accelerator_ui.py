@@ -52,7 +52,7 @@ class FakeSM:
   def __init__(self, board=False, big=False, alive=False, recv=0, state='none'):
     self.board = board
     self.recv_frame = {"modelV2": recv}
-    self.alive = {"modelV2": alive}
+    self.alive = {"modelV2": alive, "longitudinalPlan": False}
     self.big = big
     self.state = state
 
