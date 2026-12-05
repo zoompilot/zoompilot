@@ -123,15 +123,20 @@ convert once through `TUNE_SCALE`; why the 1200 -> 800 step it replaced (2026-09
 
 ## EPS ceiling clamp
 
-The torque the EPS will actually apply is a function of speed. Measured over 11,408,748 clean
-frames (4798 segments, not LKAS_BLOCK, not steeringPressed, vEgo > 2 m/s) from 0x241
-LKAS_EFFECTIVE: above 32.5 mph zero of 7,490,617 frames exceeded 620 counts; below 18 mph none
-exceeded 1148. The rail is a function of instantaneous speed with no memory (decel, steady and
-accel rails are identical, spread 0, from 32 to 60 mph) and is left/right symmetric. The
-derivation is `tools/mazda_long/eps_ceiling_curve.py`.
+The clamp is the request at which the EPS stops delivering more torque, by speed, from the
+firmware model below (`eps_model.ceiling_request_lookup`), indexed by ENGINE_DATA speed, the one
+the EPS reads. Until 2026-12-05 it was the measured *delivered* ceiling applied to the request:
 
-    speed m/s : 8.0   8.5   9.4   10.3  11.2  12.1  13.0  13.9  14.5
-    counts    : 1148  1132  1092  1048  1012  920   808   676   620
+    speed m/s       : 8.0   9.4   10.0  11.2  12.1  13.0  13.9  14.5
+    measured (old)  : 1148  1092  ~1065 1012  920   808   676   620
+    request (model) : 1200  1050  955   772   704   651   629   629
+
+The two agree only where the request-to-delivered gain is near 1. Through 36-50 km/h the old
+clamp let up to 220 counts through that the EPS ignored, and every reversal had to unwind them at
+10 a frame first. Below 8 m/s the map takes up to 1320 counts, so the clamp is the 1200 scale.
+The 45 kph-floor firmware shares it: same tune, it only adds the floor, and above 45 km/h the model
+and the old measured table are within ~10 counts. The torque controller and the UI bar read the same
+table by vEgo rather than ENGINE_DATA speed, at most ~10 counts apart inside the 40-50 km/h blend.
 
 Commanding above this delivers no extra torque at the wheel; it only hides actuator saturation
 from the controller. controlsd derives `steer_limited_by_safety` from `actuators.torque` vs
@@ -140,6 +145,29 @@ EPS sits railed, the integrator never freezes, and it winds up to be paid back a
 release. The clamp is applied before `apply_driver_steer_torque_limits`, whose driver-torque term
 only ever narrows the window further, and the clamped value is what `new_actuators.torque`
 reports. It is deliberately separate from `steer_max` for the LAF-seed reason above.
+
+## The EPS firmware model
+
+`opendbc/car/mazda/eps_model.py` is the camera-torque path of `KSD5-3210X-C-00`, read from a
+full flash image on 2026-12-05 (analysis archive on the Transcend drive,
+`mazda_re/work/eps_fw_ksd5/`, summary `reports/eps_ksd5_firmware.md`). Per 4 ms tick: request x
+1.43, a 55 ms low-pass, a 17-point odd-symmetric map interpolated over 10 speed rows, +-31 counts
+of friction keyed to the sign of the request's change (0.64 s low-pass), an 18 ms low-pass, a 2 s
+fade-in on every entry to torque (and a 2 s decay on leaving it), the 933 counts/s slew, then the
+speed limit (1244 counts to 20 km/h, 1120 at 30, 995 at 40, 622 from 50).
+
+Replayed against 0x241 LKAS_EFFECTIVE it is exact to the signal's resolution: 4.0 counts rms,
+bias 0.8, over 507,513 active frames from 176 segments, every speed band within 6.2 rms (first
+3 s of each segment excluded, where the model starts cold).
+
+What it settles:
+- The map gives 1.41 delivered counts per requested count up to 660 below 40 km/h, then 0.28
+  to a plateau at 1320; 0.94 from 50 km/h, pinned at 622 by the limit. Between the two the rows
+  blend linearly. This is the gain step the speed-binned LAF seeds were absorbing.
+- There is no dead band. Zero delivery for a real request is the fade-in after LKAS_BLOCK falls,
+  and partial delivery while LKAS_BLOCK is set is the fade-out (LKAS_BLOCK is 1 in every state
+  but the torque state).
+- There is no angle path: the 0x243 angle field feeds a disabled learner.
 
 ## LKAS_BLOCK and the non-delivery latch
 
@@ -162,7 +190,7 @@ by non-delivery budget (1755 and 3552 count-seconds, against zero for 78 of them
 right quantity to bound even though the camera's exact predicate is still unknown.
 
 `update_steer_undelivered` counts frames where the EPS reports LKAS_EFFECTIVE == 0 against a
-request above `STEER_UNDELIVERED_MIN` (200 counts; below that the EPS rounds to zero anyway).
+request above `STEER_UNDELIVERED_MIN` (200 counts, well clear of the 4-count resolution).
 After `STEER_UNDELIVERED_FRAMES` (20 frames, 200 ms, an order of magnitude clear of both the
 2-frame benign tail and the 183-frame blocked runs) the carcontroller zeroes the command so the
 camera stops accumulating whatever it accumulates. `apply_torque_last` follows the zero, so
@@ -691,8 +719,8 @@ cases in `test_mazda_dash_warning.py`.
 | `STEER_OVERRIDE_BP` / `_V` | 15 to 50 counts against the command keeps 100% to 0% of it | the headroom above is on the 1200 rail and cut 0% of pressed frames above 13 m/s (620 ceiling) vs 6% below 5; this cuts 11-15% at every speed, 0.01% of unpressed frames | 408 segments, 2026-10-30 |
 | `STEER_DRIVER_SAMPLES` | 10 | must span the panda's 6-sample window plus one control cycle | 00000148 replay |
 | `STEER_DRIVER_MARGIN` | 2 counts | 0 frames over the panda ceiling at 30 or 50 ms staleness, 36,195 frames | 00000139, 00000148 |
-| `EPS_CEILING_LOOKUP` | 1148 at 8.0 m/s to 620 at 14.5 m/s | 11,408,748 frames, 4798 segments; 0 of 7,490,617 above 620 over 32.5 mph | corpus |
-| `STEER_UNDELIVERED_MIN` | 200 counts | EPS rounds smaller requests to zero | corpus |
+| `EPS_CEILING_LOOKUP` | the model's request ceiling, every gen1 EPS: 1200 to 30 km/h, 778 at 40, 629 from 50 | model 4.0 counts rms on 507k frames | firmware, corpus |
+| `STEER_UNDELIVERED_MIN` | 200 counts | a request the EPS clearly should deliver; the firmware has no dead band, small zero runs are the fade-in | corpus, firmware |
 | `STEER_UNDELIVERED_FRAMES` | 20 (200 ms) | benign zero-delivery runs max 2 frames, blocked runs 183 | 96k unblocked frames |
 | `STEER_UNDELIVERED_ALERT_FRAMES` | 80 (0.8 s on top of the latch) | benign runs above 10 mph max 30 frames, faults 315 | corpus |
 | `STEER_UNDELIVERED_ALERT_MIN_SPEED` | 12 mph (5.36 m/s) | block release median 3.13, p90 4.97, max 5.39 m/s (38 episodes); fault began at 5.9 | 00000148 |
