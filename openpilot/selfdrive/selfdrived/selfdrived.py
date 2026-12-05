@@ -499,7 +499,9 @@ class SelfdriveD:
       actual_lateral_accel = controlstate.curvature * (clipped_speed**2)
       desired_lateral_accel = self.sm['modelV2'].action.desiredCurvature * (clipped_speed**2)
       undershooting = abs(desired_lateral_accel) / abs(1e-3 + actual_lateral_accel) > 1.2
-      turning = abs(desired_lateral_accel) > 1.0
+      # Raised from 1.0 to 1.5 m/s^2: 1.0 corresponds to a 30 mph offramp,
+      # too low a bar against modern model/torque tunings (see docs/steersaturated-tss3.md).
+      turning = abs(desired_lateral_accel) > 1.5
       # TODO: lac.saturated includes speed and other checks, should be pulled out
       if undershooting and turning and lac.saturated:
         self.events.add(EventName.steerSaturated)
