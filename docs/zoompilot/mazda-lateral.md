@@ -1,7 +1,7 @@
 # Mazda lateral on the 2022 EPS: evidence and design notes
 
 This is the measurement record behind the steering side of the Mazda port: the 2022 CX-5 EPS
-detection, the 1200/10/10 torque envelope, the speed-dependent STEER_MAX, the EPS ceiling clamp,
+detection, the 1320/10/10 request envelope, delivered-torque control, the EPS firmware model,
 the LKAS_BLOCK non-delivery latch and the history of the camera's ERR_BIT_1 fault. The code is in
 `opendbc/car/mazda/{values,interface,carcontroller,carstate}.py` and the panda envelope in
 `opendbc/safety/modes/mazda.h`. Route ids are the dongle-side segment names in
@@ -24,14 +24,14 @@ CX-5 2022 platform itself, and it keys the whole 2022 EPS block together: the hi
 `CarControllerParams` tune, carstate's fault handling, `minSteerSpeed = 0`, the alpha-long
 availability rule (see mazda-longitudinal.md). The panda's torque envelope follows the hardware
 instead: the interface sets `MazdaSafetyFlags.EPS_HW` on every Mazda, and the panda enforces the
-1200/10/10 the controller commands. Without the bit it enforces upstream's 800/10/25.
+1320/10/10 request envelope. Without the bit it enforces upstream's 800/10/25.
 
 `steerActuatorDelay` is 0.14 s: lagd starts from it plus 0.2 s, and CX-5 drives learn 0.30 to
 0.34 s (30 routes, 2026-10-10 to 10-30). Of that, 10 ms is our 0x243 to the EPS's echo and 60 ms (p75 110) the echo
 to LKAS_EFFECTIVE (96 windows, 60 dynamic segments, 2026-10-20). The CX-5 2022 `steerRatio` of 18.1 comes from the paramsd
 learner over 2.9M samples; 15.5 is the factory spec.
 
-## The torque envelope: 1200 / 10 / 10
+## The request envelope: 1320 / 10 / 10
 
 ### STEER_STEP and the rate limit are per unit time
 
@@ -112,39 +112,46 @@ and 1 at a margin of 1, while 2 leaves none at either 30 or 50 ms. It costs 30 c
 which widens the frames the ceiling actually trims from 2.1% to 3.0% on those two
 driver-fighting routes.
 
-## STEER_MAX
+## STEER_MAX: the controller commands delivered torque
 
-`STEER_MAX` is the scale from the controller's normalized output to CAN counts
-(`new_torque = actuators.torque * STEER_MAX`), not just a ceiling, and latAccelFactor is
-proportional to it. It is 1200 at every speed on the EPS envelope, the panda's `max_torque`;
-the EPS's real ceiling is enforced separately (next section). Values fitted on upstream's 800
-convert once through `TUNE_SCALE`; why the 1200 -> 800 step it replaced (2026-09-30) is gone:
-`lateral-tune.md`, "One STEER_MAX, and the tune scale".
+Since 2026-12-05 `actuators.torque x STEER_MAX` (1200) is the LKAS_EFFECTIVE the controller
+wants, not the 0x243 request. The carcontroller, per frame:
 
-## EPS ceiling clamp
+1. clips it to the delivered ceiling at ENGINE_DATA speed (`EPS_CEILING_LOOKUP`: the map's
+   1117-count plateau to 30 km/h, 995 at 40, 622 from 50),
+2. gives up the driver-override share (`STEER_OVERRIDE_BP` / `_V`),
+3. slews it at the EPS's own 933 counts/s (`EPS_SLEW`, 9.33 a frame), from the torque the last
+   request commands (settled; faded only while the request is making up the fade-in), so the
+   command never leads what the wheel gets and a block's fade-out never erodes the command,
+4. divides by the fade estimate while the EPS fades in after LKAS_BLOCK falls, so torque arrives
+   in about 1 s instead of 2 s (`eps_model.FadeEstimate`, started 30 ms ahead of the block's edge
+   so it never trails the EPS), but never past the map's knee (`eps_model.linear_limit`: above it
+   the request moves 3.6 counts per delivered count and the panda's 10 a frame cannot follow the
+   fade back down), and never while blocked, so a fading EPS is not chased with a growing request,
+5. inverts the map into the request (`eps_model.request_for`), then the panda's request-space
+   limits (`EPS_STEER_MAX` 1320, 10/10 a frame, the driver window),
+6. reports what the EPS applies for that request, settled and with its fade, as
+   `actuatorsOutput.torque`.
 
-The clamp is the request at which the EPS stops delivering more torque, by speed, from the
-firmware model below (`eps_model.ceiling_request_lookup`), indexed by ENGINE_DATA speed, the one
-the EPS reads. Until 2026-12-05 it was the measured *delivered* ceiling applied to the request:
+So the torque controller, torqued, the saturation test and the UI bar all see the torque the
+wheel gets, at every speed. Before, the request was the scale and the EPS's gain (1.41 delivered
+per requested count below 40 km/h, 0.94 from 50) sat inside the plant, where the speed-binned
+LAF had to absorb it. The friction term (31 counts the way the request last moved) is left to the
+learned friction: correcting for it would flip its own sign. It applies to every Mazda EPS: the
+legacy firmware shares the tune and adds only its 45 kph floor.
 
-    speed m/s       : 8.0   9.4   10.0  11.2  12.1  13.0  13.9  14.5
-    measured (old)  : 1148  1092  ~1065 1012  920   808   676   620
-    request (model) : 1200  1050  955   772   704   651   629   629
+Tunes fitted on upstream's 800 requested counts (params.toml, the manual override) convert by one
+constant, `TUNE_SCALE` = 1200 / (800 x 0.94), the highway gain where those single-number tunes are
+fitted; the speed-dep seeds, delivered from version 4 (CX-9 2021 version 2), cover the rest of the
+range. NNLC models were trained on request counts with the gain step inside, so they would run
+about 1.5x strong below 40 km/h; NNLC is not used on Mazda.
 
-The two agree only where the request-to-delivered gain is near 1. Through 36-50 km/h the old
-clamp let up to 220 counts through that the EPS ignored, and every reversal had to unwind them at
-10 a frame first. Below 8 m/s the map takes up to 1320 counts, so the clamp is the 1200 scale.
-The 45 kph-floor firmware shares it: same tune, it only adds the floor, and above 45 km/h the model
-and the old measured table are within ~10 counts. The torque controller and the UI bar read the same
-table by vEgo rather than ENGINE_DATA speed, at most ~10 counts apart inside the 40-50 km/h blend.
-
-Commanding above this delivers no extra torque at the wheel; it only hides actuator saturation
-from the controller. controlsd derives `steer_limited_by_safety` from `actuators.torque` vs
-`actuatorsOutput.torque`, so without the clamp the request and the report agree at 1.0 while the
-EPS sits railed, the integrator never freezes, and it winds up to be paid back as overshoot on
-release. The clamp is applied before `apply_driver_steer_torque_limits`, whose driver-torque term
-only ever narrows the window further, and the clamped value is what `new_actuators.torque`
-reports. It is deliberately separate from `steer_max` for the LAF-seed reason above.
+Tested in closed loop against the dynamic model (`tests/eps_sim.py`, `TestClosedLoop`): fade-in
+at 20 and 80 km/h, a 0.3 s block at 80 km/h, a speed sweep through the 40-50 km/h blend, and
+random commands against the compiled panda safety. Open-loop replay of 69 logged segments
+(2026-12-05): tracking error 64.6 -> 49.0 counts rms with the slew reference and knee cap above,
+worst overshoot after a block 721 -> 231. Tried and not worth it: lead compensation of the 55 ms
+input filter (10 ms less lag, no less error) and a panda rate rule past the knee (no gain).
 
 ## The EPS firmware model
 
@@ -710,16 +717,18 @@ cases in `test_mazda_dash_warning.py`.
 | Constant | Value | Measurement | Routes |
 | --- | --- | --- | --- |
 | `STEER_STEP` | 1 (100 Hz) | EPS slews 12 counts per 12 ms 0x241 frame whatever the command cadence | stock camera drive census |
-| `STEER_MAX` | 1200 at every speed | scale of normalized torque to counts; LAF seeds depend on it | design |
-| `TUNE_STEER_MAX` / `TUNE_SCALE` | 800 / 1.5 | upstream's scale: params.toml tunes, manual override, NNLC models convert x / 1.5 | design |
-| `STEER_DELTA_UP` / `STEER_DELTA_DOWN` | 10 / 10 | delivered slope 921 p50 / 934 p90 counts/s on 1157 saturated ramps, every speed, both directions | 60 dynamic segments, 2026-10-20 |
+| `STEER_MAX` | 1200 delivered counts at every speed | scale of normalized torque to LKAS_EFFECTIVE; LAF seeds depend on it | design |
+| `EPS_STEER_MAX` | 1320 request counts | the map's plateau below 40 km/h; the panda's `max_torque` | firmware |
+| `EPS_SLEW` | 9.33 delivered counts a frame | the firmware's 933 counts/s; measured 921 p50 / 934 p90 on 1157 saturated ramps | firmware, 60 segments |
+| `TUNE_STEER_MAX` / `TUNE_SCALE` | 800 / 1.596 | upstream's request scale at the highway gain 0.94: params.toml tunes, manual override | firmware |
+| `STEER_DELTA_UP` / `STEER_DELTA_DOWN` | 10 / 10 request counts | the panda's rate; above the EPS slew at the 1.41 gain, so it never binds before it | design |
 | `max_rt_delta` (panda) | 320 | 32 x max_rate_up, upstream's ratio | derived |
 | `STEER_DRIVER_MULTIPLIER` | 15 | tuned for the 2022 EPS (upstream 1) | on-car tuning |
 | `STEER_DRIVER_ALLOWANCE` | 15 | upstream | upstream |
 | `STEER_OVERRIDE_BP` / `_V` | 15 to 50 counts against the command keeps 100% to 0% of it | the headroom above is on the 1200 rail and cut 0% of pressed frames above 13 m/s (620 ceiling) vs 6% below 5; this cuts 11-15% at every speed, 0.01% of unpressed frames | 408 segments, 2026-10-30 |
 | `STEER_DRIVER_SAMPLES` | 10 | must span the panda's 6-sample window plus one control cycle | 00000148 replay |
 | `STEER_DRIVER_MARGIN` | 2 counts | 0 frames over the panda ceiling at 30 or 50 ms staleness, 36,195 frames | 00000139, 00000148 |
-| `EPS_CEILING_LOOKUP` | the model's request ceiling, every gen1 EPS: 1200 to 30 km/h, 778 at 40, 629 from 50 | model 4.0 counts rms on 507k frames | firmware, corpus |
+| `EPS_CEILING_LOOKUP` | delivered ceiling, every gen1 EPS: 1117 to 30 km/h, 995 at 40, 622 from 50 | model 4.0 counts rms on 507k frames | firmware, corpus |
 | `STEER_UNDELIVERED_MIN` | 200 counts | a request the EPS clearly should deliver; the firmware has no dead band, small zero runs are the fade-in | corpus, firmware |
 | `STEER_UNDELIVERED_FRAMES` | 20 (200 ms) | benign zero-delivery runs max 2 frames, blocked runs 183 | 96k unblocked frames |
 | `STEER_UNDELIVERED_ALERT_FRAMES` | 80 (0.8 s on top of the latch) | benign runs above 10 mph max 30 frames, faults 315 | corpus |

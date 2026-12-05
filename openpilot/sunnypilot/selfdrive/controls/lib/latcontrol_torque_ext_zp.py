@@ -28,7 +28,7 @@ class LatControlTorqueExtZP:
     self._last_vego = 0.0
 
     # The manual override is typed on the scale upstream's tunes use (TUNE_STEER_MAX), which is
-    # 1.5x off the Mazda EPS envelope's STEER_MAX; 1.0 everywhere else.
+    # off the Mazda EPS envelope's STEER_MAX by its TUNE_SCALE; 1.0 everywhere else.
     self._tune_scale = get_tune_scale(CP)
 
     self._output_overrides_disabled = False

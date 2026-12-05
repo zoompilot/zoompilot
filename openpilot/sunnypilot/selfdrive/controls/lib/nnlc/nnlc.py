@@ -46,7 +46,7 @@ class NeuralNetworkLateralControl(LatControlTorqueJerkAware):
     # Past value is computed using previous desired lat accel and observed roll
     self.model = NNTorqueModel(model_path) if self.has_nn_model else None
     # The models were trained on upstream's STEER_MAX; their torque, and the friction override
-    # summed with it, is rescaled to this car's (1/1.5 on the Mazda EPS envelope).
+    # summed with it, is rescaled to this car's (1 / TUNE_SCALE on the Mazda EPS envelope).
     self._nn_torque_scale = 1.0 / get_tune_scale(CP)
 
     self.pitch = FirstOrderFilter(0.0, 0.5, 0.01)

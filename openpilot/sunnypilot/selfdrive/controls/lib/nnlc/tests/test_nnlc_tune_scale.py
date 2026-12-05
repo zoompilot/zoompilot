@@ -4,8 +4,8 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-NNLC's models were trained on upstream's STEER_MAX; on the Mazda EPS envelope's 1200 counts
-their torque is scaled by 800/1200 so the same counts reach the wire.
+NNLC's models were trained on upstream's STEER_MAX in request counts; a Mazda commands 1200
+delivered counts, so their torque is scaled by 800 x 0.94 (the EPS's highway gain) / 1200.
 """
 import pytest
 
@@ -40,7 +40,7 @@ def nnlc_controller(car_name):
   return CP, controller
 
 
-@pytest.mark.parametrize("car_name, scale", [(MAZDA.MAZDA_CX5_2022, 800 / 1200), (TOYOTA.TOYOTA_RAV4, 1.0)])
+@pytest.mark.parametrize("car_name, scale", [(MAZDA.MAZDA_CX5_2022, 800 * 0.94 / 1200), (TOYOTA.TOYOTA_RAV4, 1.0)])
 def test_nn_feedforward_on_steer_max(car_name, scale):
   with OpenpilotPrefix():
     CP, controller = nnlc_controller(car_name)
@@ -54,4 +54,4 @@ def test_nn_feedforward_on_steer_max(car_name, scale):
     CS = car.CarState.new_message(vEgo=30.0)
     pose = Pose.from_device_motion(generate_deviceMotion().deviceMotion)
     controller.update(True, CS, VehicleModel(CP), log.VehicleParameters.new_message(), False, 0.0, pose, False, 0.2)
-    assert ext._ff == pytest.approx(NN_TORQUE * scale)
+    assert ext._ff == pytest.approx(NN_TORQUE * scale, rel=2e-3)

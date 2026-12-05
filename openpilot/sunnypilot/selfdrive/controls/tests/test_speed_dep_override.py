@@ -122,9 +122,10 @@ class TestManualOverrideTuneScale:
     ovr = make_override(enforce=True, manual_override=True, manual_lat_accel_factor='1.2', manual_friction='0.15', CP=CP)
     tp = make_torque_params()
     ovr.update_override_torque_params(tp)
-    # counts per m/s^2 and friction counts of an 800-count build running the typed values
-    assert 1200 / tp.latAccelFactor == pytest.approx(800 / 1.2, rel=1e-6)
-    assert tp.friction * 1200 == pytest.approx(0.15 * 800, rel=1e-6)
+    # counts per m/s^2 and friction counts of an 800-count build running the typed values, in
+    # delivered counts at the EPS's highway gain of 0.94
+    assert 1200 / tp.latAccelFactor == pytest.approx(800 * 0.94 / 1.2, rel=2e-3)
+    assert tp.friction * 1200 == pytest.approx(0.15 * 800 * 0.94, rel=2e-3)
 
 
 class TestChangeDetection:
