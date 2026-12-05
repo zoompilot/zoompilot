@@ -6,11 +6,14 @@ zoompilot vUNRELEASED
   * Each driving personality has its own acceleration and following distance.
   * Standard accelerates quicker on a clear road, when Set Speed Assist is off.
   * Sleep warning also shows while openpilot is disengaged.
+  * Repeated sleep warnings lock openpilot out until the car is restarted.
+  * Slows down harder when the driver does not respond.
   * comma 4: speed dial shows on stock ACC.
   * comma 4: changing the driving personality shows it on screen.
   * comma 4: driver camera preview matches the onroad look.
   * comma 4: path and lead car are hidden while disengaged.
   * comma 4: snappier swipe between home and camera.
+  * comma 4: fixed a crash when the speed text was partly off screen.
 * sunnypilot
   * MADS pause on brake: works even if you engage with the brake held.
   * Neural network steering: no more sudden full steering at walking speed.
