@@ -21,7 +21,7 @@ APPROACH_V = [1.5, 1.75, 1.45, 1.05, 0.85, 0.65]  # m/s^2
 # target with none left, sqrt(2 * jerk * gap). Within 2 * jerk (0.07 m/s at speed) of the target the gap
 # itself is the pace, a 1 s line through the target that goes negative over it, so the floor settles
 # on the target by itself: upstream's cruise candidate, which the planner also takes the minimum
-# with, lags the gap by 1 s since #39266. At speed the jerk is the CX-5's stock MRCC, its median
+# with, is the same line since #39589 (from the planner's filtered speed). At speed the jerk is the CX-5's stock MRCC, its median
 # command with no lead by shortfall at 12-38 m/s: 0.32 m/s^2 1 m/s under, 0.40 at 2.2, 0.48 at 4,
 # 0.5-0.7 at 7. In town it is brisker, as stock is, so pulling away from a stop is not held to the
 # highway's pace.
