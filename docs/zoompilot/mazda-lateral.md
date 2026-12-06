@@ -1,7 +1,7 @@
 # Mazda lateral on the 2022 EPS: evidence and design notes
 
 This is the measurement record behind the steering side of the Mazda port: the 2022 CX-5 EPS
-detection, the 1320/10/10 request envelope, delivered-torque control, the EPS firmware model,
+detection, the 1650/10/10 request envelope, delivered-torque control, the EPS firmware model,
 the LKAS_BLOCK non-delivery latch and the history of the camera's ERR_BIT_1 fault. The code is in
 `opendbc/car/mazda/{values,interface,carcontroller,carstate}.py` and the panda envelope in
 `opendbc/safety/modes/mazda.h`. Route ids are the dongle-side segment names in
@@ -24,14 +24,15 @@ CX-5 2022 platform itself, and it keys the whole 2022 EPS block together: the hi
 `CarControllerParams` tune, carstate's fault handling, `minSteerSpeed = 0`, the alpha-long
 availability rule (see mazda-longitudinal.md). The panda's torque envelope follows the hardware
 instead: the interface sets `MazdaSafetyFlags.EPS_HW` on every Mazda, and the panda enforces the
-1320/10/10 request envelope. Without the bit it enforces upstream's 800/10/25.
+1650/10/10 request envelope (35 a frame inside the map's flat zone, below). Without the bit it
+enforces upstream's 800/10/25.
 
 `steerActuatorDelay` is 0.14 s: lagd starts from it plus 0.2 s, and CX-5 drives learn 0.30 to
 0.34 s (30 routes, 2026-10-10 to 10-30). Of that, 10 ms is our 0x243 to the EPS's echo and 60 ms (p75 110) the echo
 to LKAS_EFFECTIVE (96 windows, 60 dynamic segments, 2026-10-20). The CX-5 2022 `steerRatio` of 18.1 comes from the paramsd
 learner over 2.9M samples; 15.5 is the factory spec.
 
-## The request envelope: 1320 / 10 / 10
+## The request envelope: 1650 / 10 / 10
 
 ### STEER_STEP and the rate limit are per unit time
 
@@ -76,6 +77,41 @@ rejected until |cmd| <= `max_rate_up`. With the panda at 25 and the controller a
 a 1.7 s hole in LKAS delivery, and the camera latched its LKAS fault. A panda `max_rate_down`
 above `STEER_DELTA_DOWN` is not a looser backstop; it rejects every frame of a driver-override
 winddown. The fix (2026-09-01, opendbc 95d5ff56c4) set both to 12, param-gated on the EPS bit.
+
+### The flat zone: 35 a frame between requests of 660 and 1320
+
+The EPS maps the request to torque through a table with two bends (`eps_model.py`). Up to a
+request of 660 a count is worth 1.41 delivered counts (0.94 from 50 km/h); from 660 to 1320 it is
+worth 0.28 (0.19); the stock rows are flat past 1320. At 10 a frame the request needs 0.66 s to
+cross that zone for the last 186 delivered counts, a rate of 2.8 delivered counts a frame against
+the EPS's own 9.33. So since 2026-12-05 a count inside the zone weighs 2/7 in the panda's rate and
+real-time checks: a step may be `(70 + 5 * counts of the step inside the zone) / 7`, which is 35 a
+frame inside it and 10 outside, in both directions (`mazda_flat_span` in `mazda.h`,
+`CarControllerParams.request_delta` on the car side; `TestMazdaEpsSafety` proves the two equal at
+every request). The delivered rate stays at the EPS's slew either way; only the dead time goes.
+A full-torque step at 20 km/h reaches 90% in 1.15 s instead of 1.27 s (closed loop against
+`tests/eps_sim.py`). `max_rt_delta` is 320 plus the same 5/7 of the counts inside the zone.
+
+The retreat the panda demands under driver override follows the same rule, so the controller's
+winddown is 35 a frame there too.
+
+### The authority-patched EPS (KSD5-3210X-Z-00)
+
+`eps_patch.py --authority` (zoompilot-research `tools/mazda_re/`) changes two tables in
+KSD5-3210X-C and the revision letter it reports: the speed limit keeps its 30 km/h value up the
+speed range, and the map rows for 50, 60 and 140 km/h reach the low-speed plateau at a request of
+1650. Requests up to 1320 map exactly as stock, the slew is stock, and stock-camera and openpilot
+replays through the emulator are bit-identical to the stock image. The ceiling becomes 1117
+delivered counts at every speed (622 from 50 km/h on stock). Emulated only as of 2026-12-05, not
+flashed.
+
+The interface sets `MazdaFlags.AUTHORITY_EPS` only when the EPS reports revision Z, and
+`eps_model` then uses the patched tables (`AUTHORITY_MAP_ROWS`, `AUTHORITY_LIMIT_UNITS`). The panda
+envelope is the same for both: on a stock EPS a request past 1320 delivers nothing more, and the
+controller never asks past the request that first reaches the ceiling. With the learned response
+(`speed_dependent.toml`, 2.55 m/s2 per 1200 counts at 37 m/s) the patched ceiling is about
+2.4 m/s2 at 133 km/h, inside ISO 11270's 3 m/s2, and the 933 counts/s slew is about 2 m/s3
+against its 5.
 
 ### Driver-torque headroom
 
@@ -129,7 +165,7 @@ wants, not the 0x243 request. The carcontroller, per frame:
    the request moves 3.6 counts per delivered count and the panda's 10 a frame cannot follow the
    fade back down), and never while blocked, so a fading EPS is not chased with a growing request,
 5. inverts the map into the request (`eps_model.request_for`), then the panda's request-space
-   limits (`EPS_STEER_MAX` 1320, 10/10 a frame, the driver window),
+   limits (`EPS_STEER_MAX` 1650, 10 a frame and 35 inside the flat zone, the driver window),
 6. reports what the EPS applies for that request, settled and with its fade, as
    `actuatorsOutput.torque`.
 
