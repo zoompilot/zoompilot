@@ -14,6 +14,7 @@ from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.sunnypilot.mads.mads import SET_SPEED_BUTTONS
 from opendbc.sunnypilot.car.stock_ecu import ENGAGES_NORMALLY
 from openpilot.common.params import Params
+from openpilot.common.realtime import DT_CTRL
 from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import FAILED_KEY
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 
@@ -22,6 +23,10 @@ EventNameSP = custom.OnroadEventSP.EventName
 EventNameZP = custom.OnroadEventZP.EventName
 GearShifter = structs.CarState.GearShifter
 StockEcuState = custom.CarStateZP.StockEcuState
+AngleEpsCause = custom.CarStateZP.AngleEps.Cause
+
+# the angle EPS's reference check refusing DRIVE this long, in a row, asks for a restart
+ANGLE_EPS_RESTART_FRAMES = round(5. / DT_CTRL)
 
 
 
@@ -38,6 +43,8 @@ class CarSpecificEventsSP:
 
     self.low_speed_alert = False
     self.stock_ecu_prev = StockEcuState.notNeeded
+    # frames in a row the angle EPS's reference check has refused DRIVE (angleEpsRestartRequired)
+    self.angle_ref_check_frames = 0
     # set by the stop that ended the last session; selfdrived starts fresh every session
     self.stock_cruise_failed = (params or Params()).get_bool(FAILED_KEY)
 
@@ -73,6 +80,8 @@ class CarSpecificEventsSP:
         # shouts at the driver. Keep the banner, drop the escalation.
         events.remove(EventName.steerTempUnavailable)
         events.add(EventName.steerTempUnavailableSilent)
+      if self.CP.steerControlType == structs.CarParams.SteerControlType.angle:
+        self.update_angle_eps(CS_SP, events_sp)
       if mads_enabled_toggle and CS.invalidLkasSetting:
         # MADS on: the car's own lane-keep setting off (CAM_SETTINGS or LANE_LINES 0) is the
         # driver's choice about steering, not about cruise. The selfdrive machine still
@@ -86,6 +95,22 @@ class CarSpecificEventsSP:
 
     self.update_stock_ecu(CS, CS_SP, events_sp)
     return events_sp
+
+  def update_angle_eps(self, CS_SP, events_sp: EventsSP) -> None:
+    """The Mazda angle EPS (opendbc car/mazda/angle.py). Every reason it cannot steer already
+    reaches the driver through upstream's events: steerFaultTemporary (steerTempUnavailable),
+    steerFaultPermanent (steerUnavailable), and the angle error check in latcontrol_angle
+    (steerSaturated, whose "Turn Exceeds Steering Limit" is what AUTH_CLIP means). The one
+    thing none of them says is that waiting will not help: openpilot's reference check refuses
+    DRIVE while the EPS's latched angle reference disagrees with the steering angle sensor, and
+    only a new reference (a restart of the car) clears a latch beyond its gate. A transient
+    trip clears within a fraction of a second once the wheel moves, so the alert waits."""
+    if CS_SP.zoompilot.angleEps.feedbackCause == AngleEpsCause.refCheck:
+      self.angle_ref_check_frames += 1
+    else:
+      self.angle_ref_check_frames = 0
+    if self.angle_ref_check_frames >= ANGLE_EPS_RESTART_FRAMES:
+      events_sp.zp.add(EventNameZP.angleEpsRestartRequired)
 
   def update_stock_ecu(self, CS: structs.CarState, CS_SP, events_sp: EventsSP) -> None:
     """Also run by selfdrived before it initializes: card reports the takeover from its first

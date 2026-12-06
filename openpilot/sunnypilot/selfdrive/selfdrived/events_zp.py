@@ -235,6 +235,19 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2),
   },
 
+  # The angle EPS's latched angle reference has failed openpilot's check for 5 s in a row
+  # (CarSpecificEventsSP.update_angle_eps): no steering until a new reference, which takes a
+  # restart. steerTempUnavailable already says steering is off; this says what fixes it.
+  # PERMANENT, as the check only runs while openpilot owns the EPS's frame, and MID so the
+  # small steerTempUnavailableSilent banner cannot cover it.
+  EventNameZP.angleEpsRestartRequired: {
+    ET.PERMANENT: Alert(
+      "Steering Unavailable",
+      "Restart the car to steer again",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.steerRequired, AudibleAlert.prompt, .2),
+  },
+
   # Set Speed Assist switched, from the distance button or the UI (selfdrived_zp)
   EventNameZP.speedAssistSwitched: {
     ET.WARNING: speed_assist_switched_alert,
