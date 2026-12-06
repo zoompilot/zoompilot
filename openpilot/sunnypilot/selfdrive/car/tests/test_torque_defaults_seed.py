@@ -88,6 +88,18 @@ class TestMazdaTorqueDefaultsSeed:
       assert params.get_bool(key) is False
     assert params.get_bool("MazdaTorqueDefaultsApplied") is False
 
+  def test_angle_eps_not_seeded(self):
+    # the angle EPS keeps the EPS hardware flag but steers by angle: no torque defaults, and no
+    # marker, so the same car back on a stock EPS is still seeded on its first drive
+    cp = _cx5_eps_cp()
+    cp.steerControlType = CarParams.SteerControlType.angle
+    params = FakeParams()
+    seed_mazda_torque_defaults(cp, params)
+    for key in SEEDED_KEYS + ("MazdaTorqueDefaultsApplied",):
+      assert params.get_bool(key) is False
+    assert params.get("TorqueControlTune") is None
+    assert params.get("MazdaTorqueTuneSeeded") is None
+
   def test_idempotent_respects_user_override(self):
     # Already applied once, and the user has since turned the toggles back off.
     params = FakeParams({"MazdaTorqueDefaultsApplied": True})

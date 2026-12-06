@@ -29,6 +29,9 @@ def seed_mazda_torque_defaults(CP: structs.CarParams, params: Params | None = No
 
   if CP.brand != "mazda" or not (CP.flags & MazdaFlags.EPS_HW):
     return
+  # the angle EPS keeps the hardware flag but steers by angle: nothing here applies to it
+  if CP.steerControlType != structs.CarParams.SteerControlType.torque:
+    return
   if params.get("MazdaTorqueTuneSeeded") != MAZDA_STEER_TO_ZERO_TORQUE_TUNE:
     params.put("TorqueControlTune", MAZDA_STEER_TO_ZERO_TORQUE_TUNE, block=True)  # controlsd reads it at startup
     params.put("MazdaTorqueTuneSeeded", MAZDA_STEER_TO_ZERO_TORQUE_TUNE, block=True)
