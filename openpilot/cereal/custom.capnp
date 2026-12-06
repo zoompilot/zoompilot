@@ -641,8 +641,9 @@ struct CarStateZP @0xc879af11c43cb400 {
   angleEps @5 :AngleEps;
 
   struct AngleEps {
-    # why the car side is not sending a steering angle while lateral is active (angle.Cause);
-    # none while steering or while lateral is inactive
+    # why the car side is not sending a steering angle while lateral is active (the controller's
+    # AngleSender.cause): none while steering or while lateral is inactive; in between it holds
+    # the reason the last DRIVE ended until DRIVE resumes
     cause @0 :Cause;
     # the EPS's own reason code from its latest feedback frame (the EPS protocol's REASON),
     # raw, so codes added by a later EPS revision are logged before this side names them
@@ -671,6 +672,12 @@ struct CarStateZP @0xc879af11c43cb400 {
       pandaRefused @11;
       notRunning @12;
       other @13;
+      callGap @14;
+      stateFault @15;
+      calUnknown @16;
+      tracking @17;
+      buildOld @18;
+      buildNew @19;
     }
   }
 

@@ -30,6 +30,16 @@ def angle_module():
   return pytest.importorskip("opendbc.car.mazda.angle", reason="opendbc without the angle EPS")
 
 
+def mazda_angle_interface():
+  from opendbc.car.mazda.interface import CarInterface
+  from opendbc.car.mazda.values import CAR
+  fw = [structs.CarParams.CarFw(ecu="eps", fwVersion=b'KSD5+3210X+C+00' + b'\x00' * 9, address=0x730, subAddress=0)]
+  fingerprint = {i: {} for i in range(8)}
+  CP = CarInterface.get_params(CAR.MAZDA_CX5_2022, fingerprint, fw, False, False, False)
+  CP_SP = CarInterface.get_params_sp(CP, CAR.MAZDA_CX5_2022, fingerprint, fw, False, False, False)
+  return CarInterface(CP, CP_SP)
+
+
 def car_state_sp():
   return messaging.new_message('carStateSP').carStateSP
 
@@ -39,9 +49,15 @@ class TestCauseNames:
     """A cause the car side has and the schema does not name would be logged as other."""
     angle = angle_module()
     for cause in angle.Cause:
-      assert angle_eps_cause_name(cause) != "other", cause
-      assert angle_eps_cause_name(int(cause)) == angle_eps_cause_name(cause)  # carstate keeps an int today
+      name = angle_eps_cause_name(cause)
+      assert name != "other" and name in SCHEMA_CAUSES, cause
     assert angle_eps_cause_name(angle.Cause.NONE) == "none"
+    # and no two causes share a schema name
+    assert len({angle_eps_cause_name(c) for c in angle.Cause}) == len(angle.Cause)
+
+  def test_no_sender_or_a_plain_value(self):
+    assert angle_eps_cause_name(None) == "none" and angle_eps_cause_name(0) == "none"
+    assert angle_eps_cause_name(3) == "other"
 
   def test_names_not_values(self):
     """Mapped by name: a cause added on the car side before the schema has it is other, never
@@ -58,42 +74,39 @@ class TestCauseNames:
 class TestFill:
   def test_car_without_angle_eps_is_untouched(self):
     cs_sp = car_state_sp()
-    fill_angle_eps(cs_sp.zoompilot.angleEps, SimpleNamespace(lkas_arming=True))
+    fill_angle_eps(cs_sp.zoompilot.angleEps, SimpleNamespace(lkas_arming=True), SimpleNamespace())
     a = cs_sp.zoompilot.angleEps
     assert (a.cause, a.feedbackCause, a.epsReason, a.authorityLimited) == ("none", "none", 0, False)
 
   def test_from_the_mazda_carstate(self):
     angle = angle_module()
     fb = SimpleNamespace(cause=angle.Cause.REF_CHECK, reason=int(angle.Reason.NO_REQUEST))
-    car_state = SimpleNamespace(angle_eps=True, angle_cause=int(angle.Cause.SPEED_MISMATCH), angle_fb=fb,
-                                angle_auth_clipped=True)
+    car_state = SimpleNamespace(angle_eps=True, angle_fb=fb, angle_auth_clipped=True)
+    controller = SimpleNamespace(angle_sender=SimpleNamespace(cause=angle.Cause.SPEED_MISMATCH))
     cs_sp = car_state_sp()
-    fill_angle_eps(cs_sp.zoompilot.angleEps, car_state)
+    fill_angle_eps(cs_sp.zoompilot.angleEps, car_state, controller)
     a = cs_sp.zoompilot.angleEps
     assert a.cause == "speedMismatch" and a.feedbackCause == "refCheck"
     assert a.epsReason == angle.Reason.NO_REQUEST and a.authorityLimited
 
   def test_no_feedback_yet(self):
     cs_sp = car_state_sp()
-    fill_angle_eps(cs_sp.zoompilot.angleEps, SimpleNamespace(angle_eps=True, angle_cause=0,
-                                                             angle_fb=SimpleNamespace(cause=0, reason=None)))
+    fill_angle_eps(cs_sp.zoompilot.angleEps, SimpleNamespace(angle_eps=True, angle_fb=SimpleNamespace(cause=0, reason=None)),
+                   SimpleNamespace(angle_sender=None))
     assert cs_sp.zoompilot.angleEps.epsReason == 0
 
   def test_real_carstate_fields(self):
-    """The attributes read here are the ones the Mazda carstate has."""
-    angle_module()
-    from opendbc.car.mazda.carstate import CarState
-    from opendbc.car.mazda.interface import CarInterface
-    from opendbc.car.mazda.values import CAR
-    fw = [structs.CarParams.CarFw(ecu="eps", fwVersion=b'KSD5+3210X+C+00' + b'\x00' * 9, address=0x730, subAddress=0)]
-    CP = CarInterface.get_params(CAR.MAZDA_CX5_2022, {i: {} for i in range(8)}, fw, False, False, False)
-    CP_SP = CarInterface.get_params_sp(CP, CAR.MAZDA_CX5_2022, {i: {} for i in range(8)}, fw, False, False, False)
-    CS = CarState(CP, CP_SP)
-    assert CS.angle_eps
+    """The attributes read here are the ones the Mazda carstate and carcontroller have."""
+    angle = angle_module()
+    CI = mazda_angle_interface()
+    assert CI.CS.angle_eps
     cs_sp = car_state_sp()
-    fill_angle_eps(cs_sp.zoompilot.angleEps, CS)
+    fill_angle_eps(cs_sp.zoompilot.angleEps, CI.CS, CI.CC)
     a = cs_sp.zoompilot.angleEps
     assert a.cause == "none" and a.feedbackCause == "build"  # no IDENT page seen yet
+    CI.CC.angle_sender.cause = angle.Cause.TRACKING
+    fill_angle_eps(cs_sp.zoompilot.angleEps, CI.CS, CI.CC)
+    assert cs_sp.zoompilot.angleEps.cause == "tracking"
 
 
 def update(car_events, cs_sp, frames=1):
@@ -143,3 +156,4 @@ class TestRestartEvent:
 
   def test_has_an_alert(self):
     assert EventNameZP.angleEpsRestartRequired in EVENTS_ZP
+

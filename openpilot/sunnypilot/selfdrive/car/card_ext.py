@@ -19,24 +19,20 @@ def angle_eps_cause_name(cause) -> str:
   different cause that happens to share its value."""
   name = getattr(cause, "name", None)
   if name is None:
-    # carstate keeps a plain int today (carcontroller: int(sender.cause)); the only car with
-    # an angle EPS of this kind is the Mazda, whose enum names it
-    try:
-      from opendbc.car.mazda.angle import Cause
-      name = Cause(int(cause)).name
-    except (ImportError, ValueError):
-      return "none" if not cause else "other"
+    return "none" if not cause else "other"
   head, *rest = name.lower().split("_")
   camel = head + "".join(part.title() for part in rest)
   return camel if camel in ANGLE_EPS_CAUSES else "other"
 
 
-def fill_angle_eps(angle_eps, car_state) -> None:
+def fill_angle_eps(angle_eps, car_state, controller) -> None:
   """CarStateZP.angleEps from a carstate that has an angle EPS (angle_eps true); untouched otherwise.
-  Read by attribute, as lkasArming is: nothing brand-specific is imported here."""
+  The sender's cause is the controller's (angle_sender.cause), the EPS's own the carstate's
+  feedback. Read by attribute, as lkasArming is: nothing brand-specific is imported here."""
   if not getattr(car_state, "angle_eps", False):
     return
-  angle_eps.cause = angle_eps_cause_name(getattr(car_state, "angle_cause", 0))
+  sender = getattr(controller, "angle_sender", None)
+  angle_eps.cause = angle_eps_cause_name(getattr(sender, "cause", None))
   fb = getattr(car_state, "angle_fb", None)
   angle_eps.feedbackCause = angle_eps_cause_name(getattr(fb, "cause", 0))
   reason = getattr(fb, "reason", None)
@@ -78,7 +74,7 @@ class CardExt:
     # the EPS re-arming after the car's lane keep came back on, on the brands that track it
     CS_SP.zoompilot.lkasArming = bool(getattr(self.car_state, "lkas_arming", False))
     # an angle EPS's state, on the brands whose carstate has one
-    fill_angle_eps(CS_SP.zoompilot.angleEps, self.car_state)
+    fill_angle_eps(CS_SP.zoompilot.angleEps, self.car_state, self.controller)
 
   @property
   def stock_ecu_state(self) -> StockEcuState:
