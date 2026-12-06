@@ -254,21 +254,26 @@ rejections, now handled by the rejection report below.
 
 `steerFaultTemporary` on this EPS is `steer_refused_alert`: `LKAS_BLOCK` with `TRACK_STATE`
 clear, so the EPS in state 4 or 5 or faulted rather than in a standby, held
-`STEER_REFUSED_ALERT_T` (1.0 s), at `STEER_REFUSED_ALERT_MIN_SPEED` (12 mph) or above, with a
-nonzero request reaching the EPS (its 0x241 echo) within `STEER_REQUEST_RECENT_T` (2.0 s). It
-clears when the refusal ends. Standby never alerts: it is a stop, a launch, a driver override or
-the lane-keep re-arm, and the driver has either caused it or is about to see it lift.
+`STEER_REFUSED_ALERT_T` (1.0 s), at `STEER_REFUSED_ALERT_MIN_SPEED` (12 mph) or above when it
+arms, with torque asked for since the refusal began: the EPS echoing a nonzero request, or the
+panda's rejection report counting a refused one. It holds until the refusal ends. Standby never
+alerts: it is a stop, a launch, a driver override or the lane-keep re-arm, and the driver has
+either caused it or is about to see it lift.
 
-The recent-request term is what makes a refusal ours to report. When the panda refuses our frames
-the EPS reads the camera's own zero requests; within 2 s of our last nonzero one the alert still
-arms (routes 00000116, 00000148). When openpilot is not steering at all nothing arms.
+The ownership term is what makes a refusal ours to report. When the panda refuses our frames the
+EPS reads zeros, but the rejection report says we tried (routes 00000116, 00000148). When lateral
+switches off at speed the EPS shows the same `04` block with only zeros behind it, which is not a
+dropout. The first version asked only for a nonzero request in the 2 s before, and on its first
+drive (00000171 seg 13, 2026-12-06) it showed the banner for 7.4 s while the driver took over and
+slowed into a car park; the same shape had armed it on 00000183 segs 3 and 8.
 
 Replayed over the cached corpus (3877 segments, 63.3 h, the cache of
-`tools/mazda_long/replay_undelivered_alert.py`) it arms 7 times, every one a real dropout beside a camera fault or a rejection burst (00000116,
-00000013, 00000148, 00000102, 00000183 segs 3 and 8, drive_02). The old latch-and-origin-speed
-rule armed 3 times, on 13, 148 and 102, and the new rule reaches those earlier (9.2 against 16.1 s,
-50.3 against 52.2 s, 58.0 against 58.7 s). The old rule needed an origin-speed gate to skip
-standbys carried from a stop; `TRACK_STATE` read as the state machine defines it already does.
+`tools/mazda_long/replay_undelivered_alert.py`, rejections counted while lateral was active) it
+arms 5 times, each a real dropout beside a camera fault or a rejection burst (00000013, 00000102,
+00000116, 00000148, drive_02). The old latch-and-origin-speed rule armed 3 times, on 13, 148 and
+102, and the new rule reaches those earlier (9.2 against 16.1 s, 50.3 against 52.2 s, 58.0
+against 58.7 s). The old rule needed an origin-speed gate to skip standbys carried from a stop;
+`TRACK_STATE` read as the state machine defines it already does.
 
 Upstream turns `steerFaultTemporary` into a soft disable hands-off. On this EPS `car_specific.py`
 swaps the event for its `steerTempUnavailableSilent` form, so the driver gets the small banner and
@@ -701,7 +706,6 @@ cases in `test_mazda_dash_warning.py`.
 | `EPS_CEILING_LOOKUP` | delivered ceiling, every gen1 EPS: 1117 to 30 km/h, 995 at 40, 622 from 50 | model 4.0 counts rms on 507k frames | firmware, corpus |
 | `STEER_REFUSED_ALERT_T` | 1.0 s | non-delivery runs above 10 mph max 0.35 s on routes that never faulted, 3.7 s on the two that did | corpus |
 | `STEER_REFUSED_ALERT_MIN_SPEED` | 12 mph (5.36 m/s) | Honda's per-car minimums span 2 to 15 mph; route 148's fault began at 5.9 | 00000148 |
-| `STEER_REQUEST_RECENT_T` | 2.0 s | our frames refused, the EPS reads the camera's zeros: 00000116, 00000148 | corpus |
 | `LOW_SPEED_KP_SCALE_BP` / `_V` | x0.6 at 2 m/s, x0.4 at 3, x1 from 7.5 | ends the crawl limit cycle on the fitted stick-slip plant, robust to friction +-30%, 3x inertia | 16a to 16e, 2026-12-06 |
 | `steerActuatorDelay` | 0.14 s | lagd starts at 0.34; CX-5 drives learn 0.30 to 0.34 | 30 CX-5 routes, 10-10 to 10-30 |
 | `steerRatio` (CX-5 2022) | 18.1 | paramsd learner, 2.9M samples | corpus |
