@@ -5,6 +5,7 @@ zoompilot vUNRELEASED
   * Pulls away sooner when the car ahead leaves a stop.
   * Each driving personality has its own acceleration and following distance.
   * Standard accelerates quicker on a clear road, when Set Speed Assist is off.
+  * Smoother acceleration toward your set speed.
   * Sleep warning also shows while openpilot is disengaged.
   * Repeated sleep warnings lock openpilot out until the car is restarted.
   * Slows down harder when the driver does not respond.
@@ -19,9 +20,13 @@ zoompilot vUNRELEASED
   * Neural network steering: no more sudden full steering at walking speed.
   * Volkswagen MQB, PQ and MLB: Intelligent Cruise Button Management.
 * zoompilot
-  * Mazda 2022+ steering: no more wobble at walking speed.
-  * Mazda 2022+ steering: lets go before the car drops it when you steer against it.
-  * Mazda 2022+ steering: full assist returns sooner after a stop or a takeover.
+  * Mazda 2022+ steering, rebuilt on the car's decoded EPS firmware:
+    * More steering strength: 4.5% more up to 20 mph, 6.7% more above 34 mph.
+    * Sharp turns under 20 mph reach full steering 3x faster.
+    * Steering comes back about a second sooner after a stop or when you let go of the wheel.
+    * Steering lets go smoothly when you steer against it, instead of cutting out.
+    * Reduced steering faults when pulling away.
+    * "Steering Assist Temporarily Unavailable" only appears when steering is really lost.
   * Lane change: new option to require a nudge below a speed you choose.
   * Lane change: settings have their own menu.
   * Lane change smoothing: slower levels no longer drift over lane lines.
