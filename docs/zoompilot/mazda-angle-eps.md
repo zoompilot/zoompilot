@@ -23,10 +23,14 @@ Untouched, and why:
 
 - `torqued` / `torqued_ext`: Mazda is not in upstream's `ALLOWED_CARS`, and the cleanup removes
   Enforce Torque Control on a non-torque car, so `useParams` stays off and nothing reads the
-  learner's output. It still runs on a torque `lateralTuning`; the fix for that is in opendbc (do
-  not configure the torque tune for the angle EPS).
-- `lagd`: brand-agnostic, learns the delay from desired against actual curvature. Its prior is
-  `steerActuatorDelay`, which opendbc still sets to the torque path's 0.14 s (see To do).
+  learner's output. From opendbc spec 2.4 the angle EPS has no torque `lateralTuning` either.
+- `lagd`: brand-agnostic. It correlates desired lateral accel (desiredCurvature v^2) with the
+  yaw rate's (yaw rate v) above 50 mph, skips latActive off, steeringPressed and
+  `lateralControlState.<which>.saturated` (angleState here), and starts from
+  `steerActuatorDelay + 0.2` (0.35 s with opendbc's 0.15). Nothing in it assumes torque. One
+  carry-over: `retrieve_initial_lag` keys the stored estimate on `carFingerprint` only, so a car
+  that drove on the torque EPS starts from that estimate after the flash (the owner's torque
+  median, 0.355 s, is close to the angle prior).
 - NNLC, torque tune v0/v1/v2, the steer-limit classifier, the settings UI: already gated on
   `steerControlType == torque`.
 - The steer-to-zero torque seed (`mazda_torque_seed.py`) now skips the angle EPS, so the same car
@@ -34,36 +38,61 @@ Untouched, and why:
 
 ## Saturation
 
-`latcontrol_angle` judges saturation by the angle error (2.5 deg for `steerLimitTimer`, 0.8 s on
-Mazda), not by carOutput, because Mazda is not in `use_steer_limited_by_safety`. That is the right
-signal here: the car side limits the target with the vehicle model like Tesla does, but the EPS
-can still fall short on its own (its authority table, AUTH_CLIP; its stock limit table), which
-carOutput cannot see. Upstream's `steerSaturated` text, "Turn Exceeds Steering Limit", is what
-AUTH_CLIP means, so no separate alert. Open: the simulated angle-loop lag (0.3 to 0.55 s,
-zoompilot-research `eps_angle/control/rev3`) may hold the error above 2.5 deg through ordinary
-curve entries; check `angleState.saturated` against `angleEps.authorityLimited` on the first logs.
+Mazda is in `latcontrol_angle`'s `use_steer_limited_by_safety`, beside Tesla and Hyundai: the car
+side limits the target itself (`apply_steer_angle_limits_vm`, the EPS's own clamp, the engage
+fade, STANDBY at the wheel), so carOutput differs from the plan by more than 2.5 deg exactly when
+openpilot's command was limited. Saturation now means "the command was limited for 0.8 s"
+(`steerLimitTimer`), not "the wheel is 2.5 deg from the plan for 0.8 s".
+
+What changes in `steerSaturated` ("Turn Exceeds Steering Limit"; selfdrived also needs an
+undershooting turn over 1 m/s^2 and no steeringPressed for 2 s):
+
+- no longer raised when the EPS runs behind a command that went out as asked: the angle loop's
+  lag in a curve entry, the EPS's own authority table (AUTH_CLIP), an output that is stuck. The
+  tuned loop runs 6 to 16 deg short of a 30 deg turn at 8 m/s for seconds (opendbc rev24 item 7a,
+  simulated); with the old rule that was a "Turn Exceeds Steering Limit" in an ordinary turn.
+- still raised when the rate limits, the EPS clamp or STANDBY hold the command back from a
+  turning plan (on opendbc's stop-and-go pull-away into a 90 deg plan, both rules saturate on the
+  same frame).
+- a stuck output is told by `angleEpsTracking` instead (below). AUTH_CLIP has no alert of its own
+  now: it is logged (`angleEps.authorityLimited`).
+
+`test_angle_saturation.py`.
 
 ## Events
 
-| car side | openpilot |
-|---|---|
-| `steerFaultTemporary` (no DRIVE for 1 s at 12 mph or more; the reference check) | upstream `steerTempUnavailable`, swapped for `steerTempUnavailableSilent` on this EPS family as for the torque path (`car_specific.py`) |
-| `steerFaultPermanent` (a build or layout this code does not speak, `CAL_INVALID`, `LKAS_FAULT`) | upstream `steerUnavailable` |
-| AUTH_CLIP for 0.5 s, angle error over 2.5 deg | upstream `steerSaturated` |
-| the reference check refusing DRIVE for 5 s in a row | `angleEpsRestartRequired` (zoompilot): "Steering Unavailable / Restart the car to steer again" |
+The angle EPS also carries `STEER_TO_ZERO_EPS`, so the fork's swap of `steerTempUnavailable` for
+`steerTempUnavailableSilent` (`car_specific.py`) applies to it: a steerFaultTemporary is a small
+"Steering Assist Temporarily Unavailable" banner with one chime, a WARNING (shown only while
+engaged), no soft disable and no no-entry. controlsd still drops latActive on it.
 
-The last one is the only new event. A latched reference beyond the gate clears only with a new
-reference, which takes a restart; a transient trip clears within a fraction of a second once the
-wheel moves, hence the 5 s.
+| cause (`angle.Cause`) | car side | what the driver sees |
+|---|---|---|
+| noTelemetry, epsFault, angleInvalid, speedInvalid, speedUnknown, speedMismatch, build (no IDENT yet) | steerFaultTemporary after 1 s at 12 mph or more, outside the stock gate | silent banner |
+| refPending | the same after 5 s | silent banner |
+| refCheck | steerFaultTemporary at once, any speed | silent banner; after 5 s `angleEpsRestartRequired` "Steering Unavailable / Restart the car to steer again" |
+| buildOld | steerFaultPermanent | `steerUnavailable` (disable, no entry) with `angleEpsBuildOld` over its text: "EPS Firmware Older Than openpilot / Flash the matching EPS build" |
+| buildNew | steerFaultPermanent | the same, `angleEpsBuildNew`: "openpilot Older Than EPS Firmware / Update openpilot" |
+| calUnknown | steerFaultPermanent | the same, `angleEpsCalUnknown`: "Unknown EPS Calibration / Flash a supported EPS calibration" |
+| tracking | none (STANDBY, 1 s block, retries about every 3.5 s) | `angleEpsTracking` "Take Control / Steering Is Not Following", held 5 s from each trip, so a stuck output is one alert and one chime |
+| pandaRefused, notRunning, targetClamp | none (retries) | three within 10 s: `angleEpsNotSteering` "Take Control / EPS Is Not Accepting Steering", held until 10 s pass without one |
+| stateFault | steerFaultTemporary only if it outlasts 1 s | `angleEpsStateFault` "EPS Reset Its Steering / Steering resumes on its own", once per occurrence |
+| callGap | as stateFault | logged only |
+| any, below 12 mph or in the stock gate (a stop, the 3 s re-arm after it, a driver override) | no fault | nothing |
+
+The fork's events key on the sender's or the feedback's causes, none of which the stock gate
+produces: `TestStopAndGo` runs opendbc's stop-and-go (the real interface, the stand-in EPS with
+the stock gate, controlsd's latActive gating) through card's fill, CarEvents and
+CarSpecificEventsSP, and checks that no event of any kind is raised from the first DRIVE on.
 
 ## Logging
 
 `carStateSP.zoompilot.angleEps`, written by card (`card_ext.fill_angle_eps`) from the Mazda
-carstate's attributes, as `lkasArming` is:
+carstate's and carcontroller's attributes, as `lkasArming` is:
 
 | field | meaning |
 |---|---|
-| `cause` | why the controller is not sending DRIVE while lateral is active (`angle.Cause`); none while steering or inactive |
+| `cause` | why the controller is not sending DRIVE while lateral is active (`CI.CC.angle_sender.cause`); none while steering or inactive, otherwise the reason the last DRIVE ended until DRIVE resumes |
 | `feedbackCause` | why DRIVE would not be available on the feedback's side alone, whatever latActive is |
 | `epsReason` | the EPS's raw REASON from its latest 0x6B2 |
 | `authorityLimited` | AUTH_CLIP held for about 0.5 s |
