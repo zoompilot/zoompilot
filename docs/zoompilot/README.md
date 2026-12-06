@@ -10,8 +10,8 @@ repo; a `tools/mazda_long/...` path in these notes is relative to that repo.
 - force-offroad-alpha-transition.md: flipping alpha long while moving through Force Offroad,
   the moving hand-back and takeover, the stock ECU transition contract
 - mazda-lateral.md: 2022 EPS detection and flag, 1200/10/10 envelope, speed-dependent
-  STEER_MAX, LKAS_BLOCK and the non-delivery latch, camera ERR_BIT_1 history and the
-  first-activation hold, the camera's own TJA/CTS state, the bus-2 camera press and the TJA
+  STEER_MAX, the EPS's LKAS state machine (start-up hold, refusal alert), the low-speed gain,
+  camera ERR_BIT_1 history, the camera's own TJA/CTS state, the bus-2 camera press and the TJA
   button as the MADS switch
 - mazda-fingerprinting.md: VIN decode table and the EPS-swap fallback
 - mads.md: the two lateral machines, engaging with the brake held in pause mode

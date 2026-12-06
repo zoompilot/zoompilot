@@ -19,6 +19,9 @@ zoompilot vUNRELEASED
   * Neural network steering: no more sudden full steering at walking speed.
   * Volkswagen MQB, PQ and MLB: Intelligent Cruise Button Management.
 * zoompilot
+  * Mazda 2022+ steering: no more wobble at walking speed.
+  * Mazda 2022+ steering: lets go before the car drops it when you steer against it.
+  * Mazda 2022+ steering: full assist returns sooner after a stop or a takeover.
   * Lane change: new option to require a nudge below a speed you choose.
   * Lane change: settings have their own menu.
   * Lane change smoothing: slower levels no longer drift over lane lines.
