@@ -616,6 +616,7 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     stockLkasArming @10;
     stockCruiseFailed @11;
     speedAssistSwitched @12;
+    angleEpsRestartRequired @13;
   }
 }
 
@@ -635,6 +636,43 @@ struct CarStateZP @0xc879af11c43cb400 {
   # other process reads it here instead of CarParamsSP.pcmCruiseSpeed. unset is a log from
   # before the field: readers fall back to that boot flag.
   icbmActivation @4 :IcbmActivation;
+  # An EPS that steers by angle behind a mode handshake (the Mazda angle EPS, opendbc
+  # car/mazda/angle.py), on the brands whose carstate has one. Default on every other car.
+  angleEps @5 :AngleEps;
+
+  struct AngleEps {
+    # why the car side is not sending a steering angle while lateral is active (angle.Cause);
+    # none while steering or while lateral is inactive
+    cause @0 :Cause;
+    # the EPS's own reason code from its latest feedback frame (the EPS protocol's REASON),
+    # raw, so codes added by a later EPS revision are logged before this side names them
+    epsReason @1 :UInt8;
+    # the EPS's authority table has limited its output for about 0.5 s (AUTH_CLIP)
+    authorityLimited @2 :Bool;
+    # why DRIVE would not be available on the feedback's side alone (AngleFeedback.cause),
+    # whether lateral is active or not: cause goes to none as soon as a steer fault drops
+    # latActive, this one stays (noTelemetry while the EPS is in its stock mode)
+    feedbackCause @3 :Cause;
+
+    # opendbc angle.Cause, mapped by name (card_ext.py); a cause this schema does not name yet
+    # (a later EPS revision) is logged as other; the EPS's own code is in epsReason either way
+    enum Cause {
+      none @0;
+      noTelemetry @1;
+      build @2;
+      epsFault @3;
+      angleInvalid @4;
+      speedInvalid @5;
+      speedUnknown @6;
+      speedMismatch @7;
+      refPending @8;
+      refCheck @9;
+      targetClamp @10;
+      pandaRefused @11;
+      notRunning @12;
+      other @13;
+    }
+  }
 
   enum IcbmActivation {
     unset @0;

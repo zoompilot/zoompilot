@@ -6,8 +6,42 @@ See the LICENSE.md file in the root directory for more details.
 """
 from opendbc.car import structs
 from opendbc.sunnypilot.car.stock_ecu import StockEcuState
+from openpilot.cereal import custom
 from openpilot.common.params import Params
 from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import StockEcuHandBackServer
+
+ANGLE_EPS_CAUSES = set(custom.CarStateZP.AngleEps.Cause.schema.enumerants)
+
+
+def angle_eps_cause_name(cause) -> str:
+  """opendbc's angle.Cause (an IntEnum, SNAKE_CASE) as the schema's enumerant: mapped by name, so
+  a cause added on the car side before the schema names it is logged as other, never as a
+  different cause that happens to share its value."""
+  name = getattr(cause, "name", None)
+  if name is None:
+    # carstate keeps a plain int today (carcontroller: int(sender.cause)); the only car with
+    # an angle EPS of this kind is the Mazda, whose enum names it
+    try:
+      from opendbc.car.mazda.angle import Cause
+      name = Cause(int(cause)).name
+    except (ImportError, ValueError):
+      return "none" if not cause else "other"
+  head, *rest = name.lower().split("_")
+  camel = head + "".join(part.title() for part in rest)
+  return camel if camel in ANGLE_EPS_CAUSES else "other"
+
+
+def fill_angle_eps(angle_eps, car_state) -> None:
+  """CarStateZP.angleEps from a carstate that has an angle EPS (angle_eps true); untouched otherwise.
+  Read by attribute, as lkasArming is: nothing brand-specific is imported here."""
+  if not getattr(car_state, "angle_eps", False):
+    return
+  angle_eps.cause = angle_eps_cause_name(getattr(car_state, "angle_cause", 0))
+  fb = getattr(car_state, "angle_fb", None)
+  angle_eps.feedbackCause = angle_eps_cause_name(getattr(fb, "cause", 0))
+  reason = getattr(fb, "reason", None)
+  angle_eps.epsReason = int(reason) if reason is not None else 0
+  angle_eps.authorityLimited = bool(getattr(car_state, "angle_auth_clipped", False))
 
 
 class CardExt:
@@ -43,6 +77,8 @@ class CardExt:
     CS_SP.zoompilot.distanceFarther = bool(getattr(self.car_state, "distance_more_button", 0))
     # the EPS re-arming after the car's lane keep came back on, on the brands that track it
     CS_SP.zoompilot.lkasArming = bool(getattr(self.car_state, "lkas_arming", False))
+    # an angle EPS's state, on the brands whose carstate has one
+    fill_angle_eps(CS_SP.zoompilot.angleEps, self.car_state)
 
   @property
   def stock_ecu_state(self) -> StockEcuState:
