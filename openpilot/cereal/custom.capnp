@@ -617,6 +617,12 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     stockCruiseFailed @11;
     speedAssistSwitched @12;
     angleEpsRestartRequired @13;
+    angleEpsTracking @14;
+    angleEpsNotSteering @15;
+    angleEpsStateFault @16;
+    angleEpsBuildOld @17;
+    angleEpsBuildNew @18;
+    angleEpsCalUnknown @19;
   }
 }
 
