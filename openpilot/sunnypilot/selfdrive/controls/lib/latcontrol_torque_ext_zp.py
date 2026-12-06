@@ -6,7 +6,16 @@ See the LICENSE.md file in the root directory for more details.
 """
 import numpy as np
 
-from opendbc.sunnypilot.car.lateral_tune import get_steer_rail_schedule, get_tune_scale
+from opendbc.sunnypilot.car.lateral_tune import get_low_speed_kp_scale, get_steer_rail_schedule, get_tune_scale
+
+
+def scale_gain_schedule(schedule, scale):
+  """A PIDController gain table (speeds, gains) times a (speeds, factors) schedule. The product of
+  two piecewise-linear schedules is sampled every 0.25 m/s across the scale's span."""
+  speeds, gains = schedule
+  lo, hi = scale[0][0], scale[0][-1]
+  bp = sorted({float(x) for x in speeds} | {float(x) for x in np.arange(lo, hi + 1e-9, 0.25)})
+  return bp, [float(np.interp(x, speeds, gains) * np.interp(x, scale[0], scale[1])) for x in bp]
 
 
 class LatControlTorqueExtZP:
@@ -36,6 +45,13 @@ class LatControlTorqueExtZP:
     # everywhere). Applied to the host as steer_max, so every tune's own update_limits() and
     # saturation test land on the rail with no tune changes. See docs/zoompilot/lateral-tune.md.
     self.steer_rail_schedule = get_steer_rail_schedule(CP)
+    # The car's low-speed scale on every tune's proportional gain, the torque-space override PID's too.
+    # Runs inside the host's __init__ after it built its PID: a tune that sets _k_p after creating the
+    # extension would lose it (test_latcontrol_torque_low_speed_kp.py checks every tune).
+    kp_scale = get_low_speed_kp_scale(CP)
+    if kp_scale is not None:
+      for pid in (self.lac_torque.pid, self._pid):
+        pid._k_p = scale_gain_schedule(pid._k_p, kp_scale)
     # this frame's command, for controls_lateral_zp: update() only runs on active frames, so the
     # per-frame update_override_torque_params call clears the mark and update() sets it
     self._commanded = False

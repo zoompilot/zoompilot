@@ -2,7 +2,7 @@
 
 This is the measurement record behind the steering side of the Mazda port: the 2022 CX-5 EPS
 detection, the 1320/10/10 request envelope, delivered-torque control, the EPS firmware model,
-the LKAS_BLOCK non-delivery latch and the history of the camera's ERR_BIT_1 fault. The code is in
+the EPS's LKAS state machine and what carstate reads from it, low-speed gain, and the history of the camera's ERR_BIT_1 fault. The code is in
 `opendbc/car/mazda/{values,interface,carcontroller,carstate}.py` and the panda envelope in
 `opendbc/safety/modes/mazda.h`. Route ids are the dongle-side segment names in
 `tools/mazda_long/test_data/`. 0x241 is STEER_RATE, the EPS's own 12 ms (83 Hz) report, which carries
@@ -100,8 +100,12 @@ winddown is 35 a frame there too.
 The headroom is not the override. Its line is drawn from the 1200 rail, so under the 620 highway
 ceiling a driver needs 54 counts before it cuts anything, against a p99 push of 34. Overrides were
 pure muscle above 13 m/s. `STEER_OVERRIDE_BP` scales the command by the opposing driver torque
-instead (15 counts keeps all of it, 50 none), the same share at every speed, before the headroom
-limit runs.
+instead (15 counts keeps all of it, 27 none), the same share at every speed, before the headroom
+limit runs. The upper end is the EPS's own: it leaves its torque state for 3 s, then fades back in
+over 2 s, once its filtered driver torque passes 768 internal units against its own LKAS torque for
+1.5 s, and 0x240 reports that sensor at 10/256, so 30 counts here. With the old 50, 10 of the 36
+block onsets in the 16a to 16e drives (2026-12-06) were that exit, all with lateral active and the
+driver opposing at 29 to 36 counts: the command was still pushing when the EPS gave up.
 
 The command may not exceed `STEER_MAX + (STEER_DRIVER_ALLOWANCE + driver_torque) *
 STEER_DRIVER_MULTIPLIER`, with `STEER_DRIVER_MULTIPLIER` = 15 on this EPS (upstream's value is 1).
@@ -194,141 +198,108 @@ What it settles:
   but the torque state).
 - There is no angle path: the 0x243 angle field feeds a disabled learner.
 
-## LKAS_BLOCK and the non-delivery latch
+## LKAS_BLOCK and the EPS state machine
 
-### LKAS_BLOCK is not all-or-nothing on this EPS
+Until 2026-12 this section described a non-delivery latch and a first-activation hold drawn from
+the logs. The firmware (KSD5-3210X-C-00, zoompilot-research `modules/eps/ksd5/notes/10_lkas_45000.md`)
+replaced both with its own rules, and the emulator (`sh2a-eps-emu`, branch `mazda-cx5-flash`)
+confirms the two that matter.
 
-On the pre-2022 EPS LKAS_BLOCK means low speed or hands off, and `steerFaultTemporary` follows it
-once LKAS has been allowed. On the 2022 EPS the block is graded: above about 4 m/s a blocked EPS
-still delivers a third to a half of the request (median LKAS_EFFECTIVE / LKAS_REQUEST 0.35 to
-0.45), and under about 4 m/s applying nothing is simply what the car does while it is being
-rolled around. LKAS_BLOCK alone cannot tell those apart; LKAS_EFFECTIVE can. Zero delivery
-separates cleanly from normal operation: across 96k unblocked frames with |request| > 200 the
-longest run of LKAS_EFFECTIVE == 0 is 2 frames, while blocked runs reach 183 frames.
+### What the EPS does
 
-### The latch
+Its LKAS state machine applies torque only in state 6. `LKAS_BLOCK` (byte 6 bit 2) is every other
+state, `LKAS_TRACK_STATE` (bit 4) is the standby states, everything but 4, 5 and 6, and
+`LKAS_FAULT` (bit 5) is the latched fault, state 7.
 
-The camera latches CAM_LKAS.ERR_BIT_1 ("LKAS Fault: Restart the Car", `steerFaultPermanent`)
-when it watches a request go nowhere for long enough. Both captured faults sat at the top of the
-non-delivery distribution: routes 00000139 seg 14 and 00000148 seg 10 rank 1 and 2 of 92 segments
-by non-delivery budget (1755 and 3552 count-seconds, against zero for 78 of them), so that is the
-right quantity to bound even though the camera's exact predicate is still unknown.
+- It drops to standby below 0.5 km/h and re-arms only after 3.0 s continuously above 1 km/h. That
+  is the launch block: it releases about a second after the car passes 3 m/s.
+- Driver override: its LPF'd driver torque (k = 412) above 768, against the sign of its own LKAS
+  torque, for 375 ticks (1.5 s) drops it to standby; then the 3 s gate and a 2 s fade-in.
+- Hands-off (byte 6 bit 3) is a flag only. Torque continues.
+- Fade: 0 to 1 over 2 s on each entry to state 6, a 2 s decay otherwise. What it applies while
+  blocked is fade x map(request), which is the "partial delivery while blocked" of the old notes.
+- Start-up check: once the car first moves (above 1 speed unit), the request must read exactly
+  zero for 60 ticks (0.24 s), or it latches U053B, state 7, for the ignition cycle. The check must
+  pass before states 4 and 6 are reachable at all.
+- `LKAS_FAULT` sources, all of them: 0x243 absent 0.6 s, its counter repeated or checksum bad 10
+  times, its LDW field 1 or 2 for 1 s, a request step over 2200, the start-up check, and 0x242
+  faults. Delivering nothing is not one. The camera latches ERR_BIT_1 on `LKAS_FAULT` held 5 s.
 
-`update_steer_undelivered` counts frames where the EPS reports LKAS_EFFECTIVE == 0 against a
-request above `STEER_UNDELIVERED_MIN` (200 counts, well clear of the 4-count resolution).
-After `STEER_UNDELIVERED_FRAMES` (20 frames, 200 ms, an order of magnitude clear of both the
-2-frame benign tail and the 183-frame blocked runs) the carcontroller zeroes the command so the
-camera stops accumulating whatever it accumulates. `apply_torque_last` follows the zero, so
-delivery coming back ramps from zero at `STEER_DELTA_UP` (about 1 s to full) instead of stepping
-into a request the EPS has not seen. That is the cost of the latch, and it is paid in the speed
-range where the EPS was applying nothing anyway. Derivation:
-`tools/mazda_long/analyze_lkas_nondelivery.py`.
+Emulator, drive 00000279 seg 0, first 60 s: a request of 300 sent before the EPS first engaged
+latched `LKAS_FAULT` (byte 6 `24`) at 19.0 s, as the car first rolled, and it never steered. A
+request of 600 on every one of the 1328 blocked frames after it engaged left every state
+transition where the unmodified replay had it, with no fault.
 
-The latch releases on LKAS_BLOCK clearing rather than on delivery returning, because once the
-command is zero there is no request left to observe delivery of; keying the exit off our own
-output would ramp back into the block and limit-cycle. The block bit is the EPS's own statement
-that it is accepting LKAS again, and the entry condition already established that this particular
-block is total.
+### The start-up hold
 
-`steeringPressed` does not gate entry. On route 00000148 seg 10 the driver steered with the
-request through a whole 203-frame blocked run, so same-direction driver torque never unwound the
-command (it walked to saturation) and the run spent the budget the latch was written to protect.
-A driver fighting the request unwinds it below `STEER_UNDELIVERED_MIN` through
-`apply_driver_steer_torque_limits`, so that case already cannot latch.
+carstate's `steer_startup_hold` is set until the EPS has reported `LKAS_BLOCK` clear once since
+carstate started, and the controller sends exactly zero while it is. The start-up check passes
+before the EPS can first leave standby, so the hold withholds nothing it would have applied: over
+257 first segments that start blocked, not one frame was delivered before the first clear. It
+is the firmware's own reading of the three crawl faults (0000001a, 000001bb seg 1, 000001e8 seg
+0) that the old first-activation hold was drawn around: a ramping request into the first standby
+of the cycle, which is exactly the check. A device restart inside an ignition cycle with the EPS
+already steering sees the block clear on its first frame and holds nothing.
 
-### Scope: defense in depth, not the primary protection
+### No latch
 
-In both captures the EPS was applying nothing because it had been starved of 0x243 entirely: the
-panda rejected every frame for 1.7 s (route 148, the rate-down mismatch and driver-torque
-staleness above) or lateral was never armed panda-side (routes 116/117, the radar-silent guard
-ordering in mazda-longitudinal.md). The controller, blind to that, ramped to the rail and held it
-into a dead EPS. The starvation is the cause, and as of 2026-09-06 it is known to be sufficient
-on its own: the EPS raises `LKAS_FAULT` about 0.6 s into the break and the camera faults 5.3 s
-later whatever is requested afterwards (see below). The latch does not prevent that; it bounds
-what the EPS is asked for while blocked. The stream itself is now kept alive by the panda's own
-rejection report, read in carstate and acted on in the controller.
-
-### Tried and rejected: a per-ignition cumulative budget
-
-An earlier reading of route 139 blamed a per-ignition cumulative budget and normal MADS wind-up.
-That is falsified in both directions: route 00000031 reached 6705 non-delivery frames with no
-fault, and 148 faulted on roughly a third of 139's spend. Do not restore it.
+Nothing in the firmware faults on a request it is not applying, so the command rides through a
+block unchanged and the fade-out is not cut short. The old latch zeroed it after 200 ms of zero
+delivery and ramped back from zero at `STEER_DELTA_UP` when the block lifted, about a second of
+lost torque after every launch block, override and re-arm, protecting against nothing. The two
+camera faults it was drawn from (routes 00000139 and 00000148) were 0x243 starvation by panda
+rejections, now handled by the rejection report below.
 
 ### Telling the driver
 
-Telling the driver is a slower decision than protecting the camera. The latch fires in 200 ms
-because every frame past it spends the camera's budget, but a banner and a chime that fast turn
-every rolling manoeuvre into noise. On the 2022 EPS `steerFaultTemporary` is
-`steer_undelivered_alert`, which arms only when the latch has held for a further
-`STEER_UNDELIVERED_ALERT_FRAMES` (80 frames, one second all-in) and the car is at or above
-`STEER_UNDELIVERED_ALERT_MIN_SPEED` (12 mph) and the EPS is not flagging the block as its own
-low-speed standby (`LKAS_TRACK_STATE`, below). Upstream turns `steerFaultTemporary` into
-"Steering Assist Temporarily Unavailable" as a warning while the driver is on the wheel and a
-soft disable hands-off: "TAKE CONTROL IMMEDIATELY", the loud chime, and under MADS the loss of
-lateral 3 s later. On this EPS the sunnypilot car-specific hook (`car_specific.py`) swaps the
-event for its `steerTempUnavailableSilent` form before the state machine sees it, so the driver
-gets the small banner and one prompt chime and keeps whatever control state they were in. The
-latch has already zeroed the command, so a soft disable would protect nothing the latch does not;
-on the launches that armed it the block released within 0.7 s, well inside the 3 s soft-disable
-timer, so all the escalation ever did was shout. The trade is that with ACC engaged the car
-keeps its longitudinal through a road-speed steering dropout on the strength of the banner; on
-the corpus that case is the three real blocks below, two of them followed by the camera's own
-permanent fault. The banner clears with the latch when the block ends.
+`steerFaultTemporary` on this EPS is `steer_refused_alert`: `LKAS_BLOCK` with `TRACK_STATE`
+clear, so the EPS in state 4 or 5 or faulted rather than in a standby, held
+`STEER_REFUSED_ALERT_T` (1.0 s), at `STEER_REFUSED_ALERT_MIN_SPEED` (12 mph) or above when it
+arms, with torque asked for since the refusal began: the EPS echoing a nonzero request, or the
+panda's rejection report counting a refused one. It holds until the refusal ends. Standby never
+alerts: it is a stop, a launch, a driver override or the lane-keep re-arm, and the driver has
+either caused it or is about to see it lift.
 
-Below manoeuvring speed nothing is reported: an EPS applying nothing there is normal (77% of all
-LKAS_BLOCK duty sits under 2 m/s, and 91.5% of the standstill and creep block under 1 m/s), the
-driver's hands are on the wheel, and there is no lane keeping to have lost. This follows Honda,
-which suppresses the same `steerFaultTemporary` for an expected LOW_SPEED_LOCKOUT below its own
-minimum. `minSteerSpeed` cannot carry the threshold because this EPS has no lockout and it stays
-0, so the speed lives in `CarControllerParams`. 12 mph sits inside the 2 to 15 mph range Honda's
-per-car minimums span, and it is under the 4.6 m/s where route 148's block began.
+The ownership term is what makes a refusal ours to report. When the panda refuses our frames the
+EPS reads zeros, but the rejection report says we tried (routes 00000116, 00000148). When lateral
+switches off at speed the EPS shows the same `04` block with only zeros behind it, which is not a
+dropout. The first version asked only for a nonzero request in the 2 s before, and on its first
+drive (00000171 seg 13, 2026-12-06) it showed the banner for 7.4 s while the driver took over and
+slowed into a car park; the same shape had armed it on 00000183 segs 3 and 8.
 
-The speed gate alone is not enough, and it was first drawn as if it were. A block the EPS carries
-from standstill does not release on speed: over 605 launches in the corpus it releases about a
-second after the car passes 3 m/s (median 1.09 s, p90 1.71 s), so the release speed is roughly
-3 m/s plus a second of whatever the launch is pulling. 12% of launches release above 12 mph
-overall, 22% at 1.5 to 2 m/s2 and 57% at 2 to 3 m/s2. Routes 0000014f (segs 14, 16) and 00000150
-(seg 9) each armed the alert that way at 5.4 to 5.9 m/s on an ordinary launch, 0.4 to 0.7 s
-before the block released at 6.3 to 6.5 m/s, with the driver on the gas and not one rejected
-0x243 frame. The earlier "release band max 5.39 m/s" was a 38-episode subset.
+Replayed over the cached corpus (3877 segments, 63.3 h, the cache of
+`tools/mazda_long/replay_undelivered_alert.py`, rejections counted while lateral was active) it
+arms 5 times, each a real dropout beside a camera fault or a rejection burst (00000013, 00000102,
+00000116, 00000148, drive_02). The old latch-and-origin-speed rule armed 3 times, on 13, 148 and
+102, and the new rule reaches those earlier (9.2 against 16.1 s, 50.3 against 52.2 s, 58.0
+against 58.7 s). The old rule needed an origin-speed gate to skip standbys carried from a stop;
+`TRACK_STATE` read as the state machine defines it already does.
 
-The EPS's own `LKAS_TRACK_STATE` separates most of them. It is set through a block that began
-at standstill (the low-speed standby; `TRACK_STATE = 1` implies `LKAS_BLOCK = 1` over 16k frames
-with no exception) and clear for a block that began at speed, which is an EPS that dropped LKAS
-mid-delivery: route 148's fault block (began at 4.6 m/s, `TRACK_STATE = 0` throughout), route
-139's (set on its first frame only), the permanent fault on 00000013 seg 0 and an EPS dropout at
-17 m/s on 00000102 seg 0. The alert therefore requires `TRACK_STATE` clear, read at arming like
-the speed. The latch itself is unchanged: the command is still zeroed through a launch block,
-only the banner is withheld.
+Upstream turns `steerFaultTemporary` into a soft disable hands-off. On this EPS `car_specific.py`
+swaps the event for its `steerTempUnavailableSilent` form, so the driver gets the small banner and
+one prompt chime and keeps whatever control state they were in. Below 12 mph nothing is reported,
+as Honda does under its LOW_SPEED_LOCKOUT; `minSteerSpeed` stays 0 because this EPS has no
+lockout, so the speed lives in `CarControllerParams`.
 
-`TRACK_STATE` is not enough on its own, and the first replay that said it was (51 firings over
-3980 segments, 48 launches all with the bit set throughout) was wrong. Replaying the shipped
-state machine itself over every captured drive (`tools/mazda_long/replay_undelivered_alert.py`,
-4005 CX-5 2022 segments, 64 h, the mirror checked frame for frame against `carstate.py`) gives
-12 armings with the `TRACK_STATE` gate: the 3 real blocks above and 9 more that are not. Those
-nine all began at 0.0 to 0.1 m/s and lasted 13 to 44 s while the car crawled at up to 5.5 to
-7.2 m/s, a standby the EPS carried from a stop through slow traffic, and in each the bit
-cleared with the block still on. None has a rejected 0x243 frame or a camera fault anywhere near
-it. What separates them from the three real blocks without exception is where the block began:
-the real ones at 4.6, 17.3 and 20.3 m/s, the standbys at a stop. Of the 1915 `LKAS_BLOCK`
-episodes in the corpus, 1660 begin below 0.5 m/s (a stop, read through wheel-speed
-quantisation), 57 between 0.5 and 3 m/s (none of which ever latched) and every latched block
-that began above 3 m/s and reached the alert was a fault. The alert therefore also requires the
-block to have begun at or above `STEER_UNDELIVERED_ALERT_ORIGIN_SPEED` (1 m/s), the speed read
-on the block's first frame and held until it releases. With it, the corpus arms 3 times in 64 h,
-each one a real dropout, and the same 3 whether the hold is 1, 2 or 3 s or the `TRACK_STATE`
-gate is kept or dropped (it is kept). Longer holds or higher speed gates alone do not get there:
-3 s still lets one crawl through and 20 mph loses route 148. The cost is a block that began at a
-stop and then really did die mid-drive, which stays a silent latch until the camera's ERR_BIT_1
-reports it.
+## Crawl: the low-speed gain
 
-Above that speed a total block is already abnormal, so the hold only has to clear the transients:
-over the corpus, non-delivery runs above 10 mph reach 30 frames (0.35 s) on every route that never
-faulted, against 315 frames (3.71 s) on the two that did. One second all-in sits about 3x clear
-of the benign tail and about 4x inside the fault, the same separation the 20-frame latch is drawn
-from. The speed is read once, when the alert arms, so a car accelerating out of a block that
-never lets go still gets told (route 00000148 crossed 5.9 to 7.6 m/s with zero delivery), while
-one hovering at the threshold does not flicker.
+Upstream's torque controller holds a constant ~85 to 105 delivered counts per degree of wheel error
+at every speed (`KP_INTERP` falls as the lateral acceleration per degree rises). At a crawl this
+wheel does not move below about 450 counts and then slips at 25 to 73 deg/s, and the EPS's slew
+(933 counts/s) takes 0.5 to 1 s to back the torque off, so the command limit-cycles: the low-speed
+wobble of the 16a to 16e drives. A stick-slip plant fitted to those drives (inertia, viscous,
+Coulomb and stiction friction, centring spring, per speed band) driven by the real controller,
+carcontroller and EPS model reproduces it: holding a straight wheel at 3 to 4 m/s, 9 to 10 torque
+reversals and 12 to 19 deg rms error.
+
+`LOW_SPEED_KP_SCALE_BP` / `_V` scale the torque controller's kp: x0.6 at 2 m/s, x0.4 at 3, back
+to x1 at 7.5. `LatControlTorqueExtZP` applies it to whichever tune runs, and to the torque-space
+override PID. On the plant it ends the cycling at every speed (0 reversals, 3 to 8 deg error in
+place of 12 to 24, a 3 m/s 45 deg turn's late error 20 deg in place of 65), and holds with
+friction +-30%, 3x inertia or half the centring spring. A flat x0.4 below 3 m/s left the wheel
+stuck 12 deg short at 1 m/s, hence the climb back at 2. Halving the fitted viscous damping still
+cycles; adding damping on rate helps only partly and is not shipped. The integrator stays frozen
+below 5 m/s, as upstream has it.
 
 ## The car's own lane keep switched off (built 2026-10-03, on-car pending)
 
@@ -374,13 +345,13 @@ engagements above 15 m/s had one, and delivery took a 0.05 s median.
 Carstate's `lkas_arming` is set on the edge and ends when the block reads clear at
 `LKAS_REARM_T` (3.0 s) or later, or when the EPS delivers anything sooner. A clear block before
 3 s is only the gap before the block rises (00000105: clear while off, set 0.02 s after the
-edge). Delivery alone would be a poor end, because the EPS rounds requests under
-`STEER_UNDELIVERED_MIN` to nothing on a straight road. Card publishes the flag as
+edge). Delivery alone would be a poor end, because the EPS rounds small requests to nothing on a
+straight road. Card publishes the flag as
 `CarStateZP.lkasArming`. While MADS is enabled it raises `stockLkasArming`, which on mici is
 "Lateral Disabled / Waiting for steering", and `madsLateralHeld` stays set until it clears. Lateral itself resumes at the edge, because the EPS only lifts the block with our frames
 reaching it. While openpilot was not steering, the block stayed up (0x04) until it did, or until
-the camera read LANE_LINES 2. Through the re-arm the 2022 latch zeroes the request and stays
-silent (TRACK_STATE). The older EPS reports LKAS_BLOCK at road speed as `steerFaultTemporary`,
+the camera read LANE_LINES 2. Through the re-arm the 2022 EPS is in standby (TRACK_STATE) and the
+refusal alert stays silent. The older EPS reports LKAS_BLOCK at road speed as `steerFaultTemporary`,
 a soft disable that would cost MADS the lateral it is handing back, so `steerFaultTemporary` is
 held false for `LKAS_REARM_FAULT_T` (4 s) from the edge. After that, a block is a fault again.
 The older EPS's re-arm is not in the corpus.
@@ -424,8 +395,7 @@ below is for.
 
 What raises it, on the eleven onsets captured: a break in the 0x243 stream of about 0.6 s (ten,
 counting three comma restarts), and twice a ramping request into a zero-delivery standby at a crawl
-from a stop, which 406 near-identical stretches in the corpus did not reproduce (the
-first-activation hold below). The breaks were all panda rejection bursts (routes 00000116/00000117:
+from a stop: the EPS's start-up check (the start-up hold above). The breaks were all panda rejection bursts (routes 00000116/00000117:
 MADS armed before the panda's radar-silent guard; 00000139 and 00000148: the 25-versus-12 rate-down
 and driver-torque staleness; drive_02 and 00000013 in March and July: commands past the 800-count
 limit of the time). Each cause was fixed in turn, but the mechanism behind all of them is the
@@ -452,19 +422,6 @@ car's own detector) and more frequent with `80bb222e8b` (2026-08-29, `STEER_DELT
 with the panda left at 25: routes 00000139, 00000148), matched panda-side on 2026-09-01. Not yet
 run: the EPS/FSC DTC read (`tools/scripts/car/read_dtc_status.py`, parked, before clearing).
 Full investigation: zoompilot-research notes/mazda-camera-fault-2026-09-06.md.
-
-### The first-activation hold
-
-The crawl onsets (0000001a, 000001bb seg 1, and 000001e8 seg 0 on 2026-09-08 at 0.41 m/s: no
-0x243 gap over 22 ms, no rejection) are each the EPS's first LKAS activation of the ignition
-cycle, in standby (`14`), delivering nothing, with the driver holding 9+ counts against the
-request; the bit follows 0.25 to 0.30 s after the first nonzero frame. No other of 106 cached
-first activations combines those, and the same combination later in a drive never faults. The
-0x243 status bytes are identical in faulting and clean windows. carstate (steer-to-zero EPS) holds
-`steer_first_engage_hold` until the first nonzero `LKAS_EFFECTIVE` of the cycle while BLOCK and
-TRACK are set below `STEER_UNDELIVERED_ALERT_ORIGIN_SPEED` (1.0 m/s), and the controller zeroes
-the command. Over 84 seg-0 logs it spans all three request-to-fault windows and no delivered
-frame. Full investigation: zoompilot-research notes/mazda-lkas-startup-2026-09-09.md.
 
 ## The camera's own TJA/CTS state
 
@@ -743,15 +700,13 @@ cases in `test_mazda_dash_warning.py`.
 | `max_rt_delta` (panda) | 320 | 32 x max_rate_up, upstream's ratio | derived |
 | `STEER_DRIVER_MULTIPLIER` | 15 | tuned for the 2022 EPS (upstream 1) | on-car tuning |
 | `STEER_DRIVER_ALLOWANCE` | 15 | upstream | upstream |
-| `STEER_OVERRIDE_BP` / `_V` | 15 to 50 counts against the command keeps 100% to 0% of it | the headroom above is on the 1200 rail and cut 0% of pressed frames above 13 m/s (620 ceiling) vs 6% below 5; this cuts 11-15% at every speed, 0.01% of unpressed frames | 408 segments, 2026-10-30 |
+| `STEER_OVERRIDE_BP` / `_V` | 15 to 27 counts against the command keeps 100% to 0% of it | all of it given up before the EPS's own override exit at 30 counts (768 internal) held 1.5 s; the 50 of 2026-10-30 left 10 of 36 block onsets to that exit | firmware, 16a to 16e |
 | `STEER_DRIVER_SAMPLES` | 10 | must span the panda's 6-sample window plus one control cycle | 00000148 replay |
 | `STEER_DRIVER_MARGIN` | 2 counts | 0 frames over the panda ceiling at 30 or 50 ms staleness, 36,195 frames | 00000139, 00000148 |
 | `EPS_CEILING_LOOKUP` | delivered ceiling, every gen1 EPS: 1117 to 30 km/h, 995 at 40, 622 from 50 | model 4.0 counts rms on 507k frames | firmware, corpus |
-| `STEER_UNDELIVERED_MIN` | 200 counts | a request the EPS clearly should deliver; the firmware has no dead band, small zero runs are the fade-in | corpus, firmware |
-| `STEER_UNDELIVERED_FRAMES` | 20 (200 ms) | benign zero-delivery runs max 2 frames, blocked runs 183 | 96k unblocked frames |
-| `STEER_UNDELIVERED_ALERT_FRAMES` | 80 (0.8 s on top of the latch) | benign runs above 10 mph max 30 frames, faults 315 | corpus |
-| `STEER_UNDELIVERED_ALERT_MIN_SPEED` | 12 mph (5.36 m/s) | block release median 3.13, p90 4.97, max 5.39 m/s (38 episodes); fault began at 5.9 | 00000148 |
-| `STEER_UNDELIVERED_ALERT_ORIGIN_SPEED` | 1.0 m/s | 1660 of 1915 blocks begin below 0.5 m/s; every latched block that began above and armed was a fault, slowest 4.6 | corpus, replay_undelivered_alert.py |
+| `STEER_REFUSED_ALERT_T` | 1.0 s | non-delivery runs above 10 mph max 0.35 s on routes that never faulted, 3.7 s on the two that did | corpus |
+| `STEER_REFUSED_ALERT_MIN_SPEED` | 12 mph (5.36 m/s) | Honda's per-car minimums span 2 to 15 mph; route 148's fault began at 5.9 | 00000148 |
+| `LOW_SPEED_KP_SCALE_BP` / `_V` | x0.6 at 2 m/s, x0.4 at 3, x1 from 7.5 | ends the crawl limit cycle on the fitted stick-slip plant, robust to friction +-30%, 3x inertia | 16a to 16e, 2026-12-06 |
 | `steerActuatorDelay` | 0.14 s | lagd starts at 0.34; CX-5 drives learn 0.30 to 0.34 | 30 CX-5 routes, 10-10 to 10-30 |
 | `steerRatio` (CX-5 2022) | 18.1 | paramsd learner, 2.9M samples | corpus |
 | `LKAS_LIMITS.DISABLE_SPEED` / `ENABLE_SPEED` | 45 / 52 kph | pre-2022 EPS lockout hysteresis | upstream |
@@ -767,18 +722,18 @@ cases in `test_mazda_dash_warning.py`.
   winddown (route 00000148).
 - Scaling `STEER_MAX` down at speed to model the EPS ceiling: rescales every sub-saturation
   command and invalidates the LAF seeds; the ceiling is a separate clamp instead.
-- Gating non-delivery on the LKAS_BLOCK bit alone: throws away the third to a half the EPS still
-  delivers above 4 m/s.
-- Releasing the latch on delivery returning: limit-cycles, because a zeroed command has no
-  delivery to observe.
-- Gating latch entry on `steeringPressed`: route 00000148 seg 10 spent 203 frames blocked with
-  the driver steering along with the request.
-- A per-ignition cumulative non-delivery budget: falsified by route 00000031 (6705 frames, no
-  fault) and route 148 (faulted on a third of 139's spend).
-- Alerting the moment the latch fires: every rolling manoeuvre becomes a chime.
-- Withholding requests at a crawl until LKAS_BLOCK clears: over 757 startup blocks it withheld
-  32,263 frames the EPS did deliver. Keying the first-activation hold on driver torque instead
-  covered only the last 50-60 ms of route 000001e8, whose opposition built inside the window.
+- The non-delivery latch (2026-08 to 2026-12): zeroed the command after 200 ms of zero delivery and
+  ramped back from zero when the block lifted. Nothing in the firmware faults on an undelivered
+  request (emulator, 1328 blocked frames at 600), so it only cost torque after every block.
+- Alerting on every block or every non-delivery: the EPS's standby (TRACK_STATE) is a stop, a
+  launch, an override or a re-arm.
+- Withholding requests at a crawl until LKAS_BLOCK clears, every time: over 757 startup blocks it
+  withheld 32,263 frames the EPS did deliver. Only the first clear of the cycle is held, which the
+  start-up check makes free.
+- A low-speed kp scale of x0.5 or x0.6 at 3 m/s: x0.5 cycles with friction x1.3, x0.6 hunts.
+  Damping on steering rate in place of the scale: helps only partly.
+- Dropping the fade-in boost: the target is reached in 1.2 to 2.5 s instead of 0.5 to 1.1, for a
+  few degrees less overshoot.
 - The physical TJA button as the MADS lateral switch without owning the camera's state
   (`MazdaTjaButton`, first attempt, 2026-09-03 to 09-08): the same CRZ_BTNS frame reached the
   camera, so every press toggled our MADS and the camera's TJA together and their parity was
