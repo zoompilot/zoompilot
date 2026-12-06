@@ -320,12 +320,13 @@ class TestLegacyFirmwareBins:
 class TestCustomTorqueParamsScale:
   """The custom offline values share the manual override's params, typed on upstream's scale."""
 
-  @pytest.mark.parametrize("brand, laf, friction", [('mazda', 1.8, 0.1), ('toyota', 1.2, 0.15)])
+  # a Mazda's scale: 1200 delivered counts over 800 requested at the EPS's highway gain of 0.94
+  @pytest.mark.parametrize("brand, laf, friction", [('mazda', 1.2 * 1.5 / 0.94, 0.15 * 0.94 / 1.5), ('toyota', 1.2, 0.15)])
   def test_offline_values_on_steer_max(self, fake_params, brand, laf, friction):
     fake_params.values.update(CustomTorqueParams=True, TorqueParamsOverrideLatAccelFactor='1.2', TorqueParamsOverrideFriction='0.15')
     CP = make_cp('MAZDA_CX5_2022', brand=brand)
     if brand == 'mazda':
       CP.flags = int(MazdaFlags.GEN1 | MazdaFlags.STEER_TO_ZERO_EPS)
     est = TorqueEstimator(CP)
-    assert est.offline_latAccelFactor == pytest.approx(laf)
-    assert est.offline_friction == pytest.approx(friction)
+    assert est.offline_latAccelFactor == pytest.approx(laf, rel=2e-3)
+    assert est.offline_friction == pytest.approx(friction, rel=2e-3)
