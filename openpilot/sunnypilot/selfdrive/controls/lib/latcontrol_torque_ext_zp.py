@@ -46,11 +46,12 @@ class LatControlTorqueExtZP:
     # saturation test land on the rail with no tune changes. See docs/zoompilot/lateral-tune.md.
     self.steer_rail_schedule = get_steer_rail_schedule(CP)
     # The car's low-speed scale on every tune's proportional gain, the torque-space override PID's too.
+    # Runs inside the host's __init__ after it built its PID: a tune that sets _k_p after creating the
+    # extension would lose it (test_latcontrol_torque_low_speed_kp.py checks every tune).
     kp_scale = get_low_speed_kp_scale(CP)
     if kp_scale is not None:
-      for pid in (getattr(getattr(self, 'lac_torque', None), 'pid', None), getattr(self, '_pid', None)):
-        if pid is not None:
-          pid._k_p = scale_gain_schedule(pid._k_p, kp_scale)
+      for pid in (self.lac_torque.pid, self._pid):
+        pid._k_p = scale_gain_schedule(pid._k_p, kp_scale)
     # this frame's command, for controls_lateral_zp: update() only runs on active frames, so the
     # per-frame update_override_torque_params call clears the mark and update() sets it
     self._commanded = False
