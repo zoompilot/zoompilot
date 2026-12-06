@@ -61,29 +61,43 @@ undershooting turn over 1 m/s^2 and no steeringPressed for 2 s):
 
 ## Events
 
-The angle EPS also carries `STEER_TO_ZERO_EPS`, so the fork's swap of `steerTempUnavailable` for
-`steerTempUnavailableSilent` (`car_specific.py`) applies to it: a steerFaultTemporary is a small
-"Steering Assist Temporarily Unavailable" banner with one chime, a WARNING (shown only while
-engaged), no soft disable and no no-entry. controlsd still drops latActive on it.
+The fork's swap of `steerTempUnavailable` for `steerTempUnavailableSilent` (`car_specific.py`,
+`steer_fault_silent`) is keyed on the steering type, not on `STEER_TO_ZERO_EPS` (which the angle
+EPS also carries):
+
+- torque EPS: as before, silent on `STEER_TO_ZERO_EPS`, upstream's alert otherwise;
+- angle EPS: silent only while `angleEps.faultSelfClearing` is true, that is while the car side's
+  `CarState.angle_fault_self_clearing` says the fault rests on a call gap or a state fault alone,
+  for under 5 s of not-ready. Every other angle fault can last indefinitely and gets upstream's
+  `steerTempUnavailable` (soft disable, no entry), also where upstream itself would have gone
+  silent (a fault that rose at a standstill or within 1.5 s of a press, which upstream then keeps
+  silent for as long as it lasts: the reference check from a stop).
+
+The silent banner is a small "Steering Assist Temporarily Unavailable" with one chime, a WARNING
+(shown only while engaged), no soft disable and no no-entry. controlsd drops latActive on either.
 
 | cause (`angle.Cause`) | car side | what the driver sees |
 |---|---|---|
-| noTelemetry, epsFault, angleInvalid, speedInvalid, speedUnknown, speedMismatch, build (no IDENT yet) | steerFaultTemporary after 1 s at 12 mph or more, outside the stock gate | silent banner |
-| refPending | the same after 5 s | silent banner |
-| refCheck | steerFaultTemporary at once, any speed | silent banner; after 5 s `angleEpsRestartRequired` "Steering Unavailable / Restart the car to steer again" |
+| noTelemetry, epsFault, angleInvalid, speedInvalid, speedUnknown, speedMismatch, build (no IDENT yet) | steerFaultTemporary after 1 s at 12 mph or more, outside the stock gate | `steerTempUnavailable` |
+| refPending | the same after 5 s | `steerTempUnavailable` |
+| refCheck | steerFaultTemporary at once, any speed | `steerTempUnavailable`; after 5 s `angleEpsRestartRequired` "Steering Unavailable / Restart the car to steer again" |
 | buildOld | steerFaultPermanent | `steerUnavailable` (disable, no entry) with `angleEpsBuildOld` over its text: "EPS Firmware Older Than openpilot / Flash the matching EPS build" |
 | buildNew | steerFaultPermanent | the same, `angleEpsBuildNew`: "openpilot Older Than EPS Firmware / Update openpilot" |
 | calUnknown | steerFaultPermanent | the same, `angleEpsCalUnknown`: "Unknown EPS Calibration / Flash a supported EPS calibration" |
+| calInvalid | steerFaultPermanent (the EPS refuses its own calibration block, never clears) | the same, `angleEpsCalInvalid`: "EPS Rejected Its Calibration / Reflash the EPS calibration" |
+| protocol | steerFaultPermanent (a call-gap frame with a counter or ARMED set) | the same, `angleEpsProtocol`: "EPS Firmware Not Recognized / Flash the matching EPS build" |
 | tracking | none (STANDBY, 1 s block, retries about every 3.5 s) | `angleEpsTracking` "Take Control / Steering Is Not Following", held 5 s from each trip, so a stuck output is one alert and one chime |
 | pandaRefused, notRunning, targetClamp | none (retries) | three within 10 s: `angleEpsNotSteering` "Take Control / EPS Is Not Accepting Steering", held until 10 s pass without one |
-| stateFault | steerFaultTemporary only if it outlasts 1 s | `angleEpsStateFault` "EPS Reset Its Steering / Steering resumes on its own", once per occurrence |
-| callGap | as stateFault | logged only |
-| any, below 12 mph or in the stock gate (a stop, the 3 s re-arm after it, a driver override) | no fault | nothing |
+| stateFault | steerFaultTemporary only if it outlasts 1 s | `angleEpsStateFault` "EPS Reset Its Steering / Steering resumes on its own", once per occurrence; a fault from it is the silent banner for its first 5 s, then `steerTempUnavailable` |
+| callGap | as stateFault | logged only; a fault from a storm of them is the silent banner for its first 5 s, then `steerTempUnavailable` |
+| any, below 12 mph or in the stock gate (a stop, the engage wait after it: 3 s stock, shorter with the angle calibration's seed; a driver override) | no fault | nothing |
 
 The fork's events key on the sender's or the feedback's causes, none of which the stock gate
 produces: `TestStopAndGo` runs opendbc's stop-and-go (the real interface, the stand-in EPS with
 the stock gate, controlsd's latActive gating) through card's fill, CarEvents and
-CarSpecificEventsSP, and checks that no event of any kind is raised from the first DRIVE on.
+CarSpecificEventsSP, and checks that no event of any kind is raised from the first DRIVE on, with
+the stock 3 s wait and with the seeded 125- and 25-tick waits. `TestSilentBanner` runs the same
+harness with a silent EPS, a latched reference offset and a call-gap storm.
 
 ## Logging
 
@@ -96,12 +110,14 @@ carstate's and carcontroller's attributes, as `lkasArming` is:
 | `feedbackCause` | why DRIVE would not be available on the feedback's side alone, whatever latActive is |
 | `epsReason` | the EPS's raw REASON from its latest 0x6B2 |
 | `authorityLimited` | AUTH_CLIP held for about 0.5 s |
+| `faultSelfClearing` | the angle path's steerFaultTemporary rests on a self-clearing cause alone (`CarState.angle_fault_self_clearing`) |
+| `seeds` | the EPS's engage-seed count, page TBAR's SEEDS low byte (`AngleFeedback.seeds`); 0 until the first TBAR page. Each change is also a `mazdaAngleEpsSeed` carlog line, forwarded to cloudlog by card |
 
 Causes map by name, so a cause opendbc adds before the schema names it is logged as `other`, and
 the raw `epsReason` carries any new EPS reason code from spec 2.4 on as it is.
 
 ## To do
 
-- opendbc pin bump to the angle branch; nothing here works on the current pin (the tests that need
-  it skip).
+- The opendbc pin points at the angle branch's commit, which is not on zoompilot/opendbc yet: push
+  opendbc first.
 - No process replay route and no car-model test route exists with the angle EPS.
