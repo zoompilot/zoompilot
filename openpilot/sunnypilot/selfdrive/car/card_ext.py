@@ -38,6 +38,10 @@ def fill_angle_eps(angle_eps, car_state, controller) -> None:
   reason = getattr(fb, "reason", None)
   angle_eps.epsReason = int(reason) if reason is not None else 0
   angle_eps.authorityLimited = bool(getattr(car_state, "angle_auth_clipped", False))
+  # whether the angle path's steerFaultTemporary may go behind the silent banner (car_specific)
+  angle_eps.faultSelfClearing = bool(getattr(car_state, "angle_fault_self_clearing", False))
+  seeds = getattr(fb, "seeds", None)
+  angle_eps.seeds = int(seeds) & 0xFF if seeds is not None else 0
 
 
 class CardExt:

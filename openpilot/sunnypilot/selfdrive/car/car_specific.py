@@ -41,6 +41,8 @@ ANGLE_EPS_PERMANENT_EVENTS = {
   AngleEpsCause.buildOld: EventNameZP.angleEpsBuildOld,
   AngleEpsCause.buildNew: EventNameZP.angleEpsBuildNew,
   AngleEpsCause.calUnknown: EventNameZP.angleEpsCalUnknown,
+  AngleEpsCause.calInvalid: EventNameZP.angleEpsCalInvalid,
+  AngleEpsCause.protocol: EventNameZP.angleEpsProtocol,
 }
 
 
@@ -94,13 +96,20 @@ class CarSpecificEventsSP:
             events.remove(EventName.resumeRequired)
 
     elif self.CP.brand == 'mazda':
-      if self.CP.flags & MazdaFlags.STEER_TO_ZERO_EPS and events.has(EventName.steerTempUnavailable):
-        # steerFaultTemporary on this EPS is the non-delivery latch reporting a sustained
+      if events.has(EventName.steerTempUnavailable) and self.steer_fault_silent(CS_SP):
+        # steerFaultTemporary on the torque EPS is the non-delivery latch reporting a sustained
         # road-speed block. The latch has already zeroed the command, so there is nothing
         # for a soft disable to protect; it only costs MADS its lateral after 3 s and
         # shouts at the driver. Keep the banner, drop the escalation.
         events.remove(EventName.steerTempUnavailable)
         events.add(EventName.steerTempUnavailableSilent)
+      elif (self.CP.steerControlType == structs.CarParams.SteerControlType.angle and
+            events.has(EventName.steerTempUnavailableSilent) and not self.steer_fault_silent(CS_SP)):
+        # Upstream goes silent for a fault that rose at a standstill or near a press, and stays silent
+        # while it lasts. The angle EPS's faults are not the driver's, and all but a self-clearing one
+        # can last indefinitely (the reference check from a stop): the full alert, as at speed.
+        events.remove(EventName.steerTempUnavailableSilent)
+        events.add(EventName.steerTempUnavailable)
       if self.CP.steerControlType == structs.CarParams.SteerControlType.angle:
         self.update_angle_eps(CS_SP, events_sp)
       if mads_enabled_toggle and CS.invalidLkasSetting:
@@ -117,13 +126,25 @@ class CarSpecificEventsSP:
     self.update_stock_ecu(CS, CS_SP, events_sp)
     return events_sp
 
+  def steer_fault_silent(self, CS_SP) -> bool:
+    """Whether a Mazda's steerFaultTemporary may go behind the silent banner. The torque EPS with the
+    steer-to-zero firmware: always (its non-delivery latch). The angle EPS: only while the car side says
+    the fault rests on a cause the EPS clears by itself within 5 s (CarStateZP.angleEps.faultSelfClearing).
+    Every other angle fault can last indefinitely and gets upstream's steerTempUnavailable, even where
+    upstream itself would have gone silent."""
+    if self.CP.steerControlType == structs.CarParams.SteerControlType.torque:
+      return bool(self.CP.flags & MazdaFlags.STEER_TO_ZERO_EPS)
+    return CS_SP.zoompilot.angleEps.faultSelfClearing
+
   def update_angle_eps(self, CS_SP, events_sp: EventsSP) -> None:
     """The Mazda angle EPS (opendbc car/mazda/angle.py). What its carstate turns into steer faults
-    reaches the driver through upstream's events: steerFaultTemporary (steerTempUnavailable, here
-    the silent one), steerFaultPermanent (steerUnavailable). These say what those cannot:
+    reaches the driver through upstream's events: steerFaultTemporary (steerTempUnavailable; the silent
+    one only for a self-clearing cause, steer_fault_silent), steerFaultPermanent (steerUnavailable).
+    These say what those cannot:
     - the reference check refusing DRIVE for 5 s: only a new reference (a restart) clears it;
-    - an EPS build or calibration this side does not speak: steerUnavailable's "restart" will not
-      help, the driver has to update one side;
+    - an EPS build or calibration this side does not speak, a calibration the EPS refuses, or a
+      feedback frame that breaks the protocol: steerUnavailable's "restart" will not help, the
+      driver has to update or reflash one side;
     - the tracking monitor dropping DRIVE (the EPS's output not following its target): the sender
       retries every ~3.5 s and raises no fault, so a stuck output is otherwise never shown;
     - DRIVE ending on the sender's side again and again (panda refused, EPS not steering, target

@@ -623,6 +623,8 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     angleEpsBuildOld @17;
     angleEpsBuildNew @18;
     angleEpsCalUnknown @19;
+    angleEpsCalInvalid @20;
+    angleEpsProtocol @21;
   }
 }
 
@@ -660,6 +662,13 @@ struct CarStateZP @0xc879af11c43cb400 {
     # whether lateral is active or not: cause goes to none as soon as a steer fault drops
     # latActive, this one stays (noTelemetry while the EPS is in its stock mode)
     feedbackCause @3 :Cause;
+    # the car side's steerFaultTemporary from the angle path rests only on a cause the EPS clears by
+    # itself (opendbc CarState.angle_fault_self_clearing: a call gap or a state fault, under 5 s):
+    # the only angle fault the silent banner may carry
+    faultSelfClearing @4 :Bool;
+    # the EPS's engage-seed count (page TBAR's SEEDS, low byte, AngleFeedback.seeds); 0 until the
+    # first TBAR page of the drive
+    seeds @5 :UInt8;
 
     # opendbc angle.Cause, mapped by name (card_ext.py); a cause this schema does not name yet
     # (a later EPS revision) is logged as other; the EPS's own code is in epsReason either way
@@ -684,6 +693,8 @@ struct CarStateZP @0xc879af11c43cb400 {
       tracking @17;
       buildOld @18;
       buildNew @19;
+      calInvalid @20;
+      protocol @21;
     }
   }
 

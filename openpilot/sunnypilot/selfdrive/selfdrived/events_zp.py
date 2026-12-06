@@ -292,6 +292,16 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   EventNameZP.angleEpsCalUnknown: {
     ET.PERMANENT: NormalPermanentAlert("Unknown EPS Calibration", "Flash a supported EPS calibration", priority=Priority.MID),
   },
+  # The EPS refuses its own calibration block (reason 10 with FAULT): it never clears, a restart
+  # does not help, only a reflash of the calibration.
+  EventNameZP.angleEpsCalInvalid: {
+    ET.PERMANENT: NormalPermanentAlert("EPS Rejected Its Calibration", "Reflash the EPS calibration", priority=Priority.MID),
+  },
+  # A feedback frame that breaks the EPS protocol (a call-gap frame with a counter or ARMED set): not
+  # the EPS build this openpilot speaks.
+  EventNameZP.angleEpsProtocol: {
+    ET.PERMANENT: NormalPermanentAlert("EPS Firmware Not Recognized", "Flash the matching EPS build", priority=Priority.MID),
+  },
 
   # Set Speed Assist switched, from the distance button or the UI (selfdrived_zp)
   EventNameZP.speedAssistSwitched: {
