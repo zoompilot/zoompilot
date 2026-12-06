@@ -46,6 +46,13 @@ class ControlsLateralZP:
 
   def initialize_lateral_control(self, lac, CI, dt):
     """One controller per model size, built once; every drive starts on the small model's."""
+    # the torque tunes are for torque-steered cars only: an angle or curvature car keeps the
+    # controller controlsd chose by steerControlType, whatever its lateralTuning union holds
+    # (the Mazda angle EPS carries a torque tune; test_angle_lateral_selection.py)
+    if self.CP.steerControlType != structs.CarParams.SteerControlType.torque:
+      self._lac_by_size = {False: lac, True: lac}
+      self._lacs = (lac,)
+      return lac
     # the enforce-off v0 forcing and the unset-param defaults both live in the resolver,
     # shared with the settings UIs so they gate on the tune that will actually run
     versions = resolved_tune_versions(self.params, self.CP.lateralTuning.which() == 'torque')
@@ -136,7 +143,8 @@ class ControlsLateralZP:
 
   def dispatch_speed_bins(self, sm: messaging.SubMaster) -> None:
     """Speed-dependent torque: apply per-bin learned values to the lateral controllers."""
-    if (self.CP.lateralTuning.which() == 'torque'
+    if (self.CP.steerControlType == structs.CarParams.SteerControlType.torque
+        and self.CP.lateralTuning.which() == 'torque'
         and sm.updated.get('lateralTorqueParameters', False)
         and sm.all_checks(['lateralTorqueParameters'])):
       tp = sm['lateralTorqueParameters']
