@@ -5,7 +5,14 @@ This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 from openpilot.selfdrive.ui.mici.layouts.settings.developer import DeveloperLayoutMici
+from openpilot.selfdrive.ui.mici.widgets.button import BigButton
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.system.ui.lib.application import gui_app
+
+
+def _is_mazda() -> bool:
+  cp = ui_state.CP
+  return cp is not None and cp.brand == "mazda"
 
 
 class DeveloperLayoutMiciSP(DeveloperLayoutMici):
@@ -15,3 +22,15 @@ class DeveloperLayoutMiciSP(DeveloperLayoutMici):
     self._adb_toggle.set_enabled(lambda: ui_state.is_offroad() and not ui_state.adb_blocked)
     # the alpha switch lives in the alpha longitudinal panel
     self._scroller.items.remove(self._alpha_long_toggle)
+
+    # Mazda EPS back up / flash / restore (sunnypilot/system/eps_flash); epsflashd runs offroad only
+    self._eps_flash_btn = BigButton("EPS firmware", "back up, flash, restore")
+    self._eps_flash_btn.set_click_callback(self._open_eps_flash)
+    self._eps_flash_btn.set_visible(_is_mazda)
+    self._eps_flash_btn.set_enabled(ui_state.is_offroad)
+    self._scroller.add_widget(self._eps_flash_btn)
+
+  @staticmethod
+  def _open_eps_flash():
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.eps_flash import EpsFlashLayoutMici
+    gui_app.push_widget(EpsFlashLayoutMici())
