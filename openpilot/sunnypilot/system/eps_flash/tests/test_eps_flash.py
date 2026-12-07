@@ -920,10 +920,36 @@ class TestPassiveRead:
     _no_programming(monkeypatch)
     monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: dict(ident))
     monkeypatch.setattr(S, "load_releases", lambda path=S.RELEASES: [ANGLE_RELEASE])
-    got = S.identify_known(None)
+    got = S.identify_known(SimpleNamespace(store=SimpleNamespace(journal=lambda: None)))
     assert got["recognized"] is recognized and got["verified"] is False
     st = {"identity": got, "gates_erase": [], "gates_backup": [], "offers": {"restore": True}}
     assert view.firmware(st) == ("angle" if recognized else "unknown")
+
+  DONE_FLASH = {"direction": "flash", "phase": "done", "target_f188": "KSD5+3210X+C+00",
+                "target_sha256": ANGLE_RELEASE["result_sha256"]}
+
+  @pytest.mark.parametrize("journal,recognized", [
+    (DONE_FLASH, True),                                                     # a tester's car after its install
+    ({**DONE_FLASH, "direction": "update"}, True),
+    ({**DONE_FLASH, "phase": "erased"}, False),                             # never finished
+    ({**DONE_FLASH, "direction": "restore"}, False),
+    ({**DONE_FLASH, "target_sha256": "00" * 32}, False),                    # not a released image
+    ({**DONE_FLASH, "target_f188": "KSD5+3210X+Z+00"}, False),              # the unit reports another F188
+    (None, False),
+  ])
+  def test_a_silent_unit_is_recognized_by_its_own_finished_flash(self, monkeypatch, journal, recognized):
+    # the EPS sends 0x6B3 only while openpilot steers it by angle: parked it is silent
+    _no_programming(monkeypatch)
+    monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: {"where": "app", "f188": "KSD5+3210X+C+00",
+                                                                  "modified": True})
+    monkeypatch.setattr(S, "load_releases", lambda path=S.RELEASES: [ANGLE_RELEASE])
+    got = S.identify_known(SimpleNamespace(store=SimpleNamespace(journal=lambda: journal)))
+    assert got["recognized"] is recognized and got["verified"] is False
+    st = {"identity": got, "gates_erase": [], "gates_backup": [], "offers": {"restore": True}}
+    assert view.firmware(st) == ("angle" if recognized else "unknown")
+    if recognized:
+      assert got["recognized_by"] == "journal" and got["build"] == ANGLE_RELEASE["build"]
+      assert view.status(st) == ("Angle firmware", "build 0A")
 
   def test_the_page_read_never_enters_programming(self, tmp_path, monkeypatch):
     _no_programming(monkeypatch)

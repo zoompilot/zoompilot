@@ -428,16 +428,28 @@ def identify_known(ctx: Ctx, listen_s: float = 1.0) -> dict:
   """What the page reads: identify() only, no programming session, no key, no driver. A modified application is
   "recognized" when its F188 and the build and calibration it broadcasts (0x6B3 IDENT) match a released image.
   That is a claim the unit makes, not a check of its flash: every action that writes checks all nine entries
-  itself before it erases (identify_full, the kit's pre-flight)."""
+  itself before it erases (identify_full, the kit's pre-flight).
+  The EPS sends 0x6B3 only while openpilot steers it in angle mode, so parked it is silent (a tester's car,
+  2026-12-07: "Unknown firmware" after a good install, and no Restore offered). Without IDENT, a modified application
+  is recognized by this unit's own journal: the last flash or update finished (its whole-flash check passed) with a
+  released image whose F188 the unit reports now."""
   ident = identify(ctx, listen_s)
   if ident["where"] == "app" and ident.get("modified"):
     ident["verified"] = False
     ident["recognized"] = False
-    for r in load_releases():
+    releases = load_releases()
+    for r in releases:
       if (r.get("result_f188") == ident.get("f188") and r.get("build") == ident.get("build")
           and r.get("cal_id") == ident.get("cal_id")):
-        ident.update(recognized=True, image=r.get("name"), result_sha256=r.get("result_sha256"))
+        ident.update(recognized=True, recognized_by="ident", image=r.get("name"), result_sha256=r.get("result_sha256"))
         break
+    else:
+      j = ctx.store.journal() or {}
+      r = next((r for r in releases if r.get("result_sha256") == j.get("target_sha256")), None)
+      if (r is not None and j.get("phase") == "done" and j.get("direction") in ("flash", "update")
+          and j.get("target_f188") == ident.get("f188") == r.get("result_f188")):
+        ident.update(recognized=True, recognized_by="journal", image=r.get("name"), result_sha256=r.get("result_sha256"),
+                     build=r.get("build"), cal_id=r.get("cal_id"))
   return ident
 
 
