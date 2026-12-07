@@ -89,11 +89,11 @@ class DeveloperLayoutMici(NavScroller):
     self._navigation_toggle = BigParamControl("navigation (alpha)", "NavigationEnabled",
                                               description="Turn-by-turn navigation with a route map. Set a destination from comma connect.")
     self._tss3_oracle_auto_toggle = BigParamControl(
-      "auto-arm TSS3 oracle", "Tss3OracleAutoArm",
-      description="TSS3 Toyota platforms. Preserves normal sleep behavior while OFF, then starts the volatile RAM-oracle bringup on " +
-                  "native Panda ignition detection. " +
-                  "No EPS flash writes and no automatic Brake/FRC resets on a healthy run."
+      "auto-arm TSS3 oracle\n(temporarily disabled)", "Tss3OracleAutoArm",
+      description="Temporarily disabled because hybrid EPS sleep/wake state cannot be detected reliably. " +
+                  "Use TSS3 oracle bringup manually while the car is fully OFF and in Park."
     )
+    self._tss3_oracle_auto_toggle.set_checked(False)
 
     self._tss3_oracle_button = BigButton(
       "TSS3 oracle bringup", "ARM",
@@ -136,7 +136,6 @@ class DeveloperLayoutMici(NavScroller):
       ("LongitudinalManeuverMode", self._long_maneuver_toggle),
       ("LateralManeuverMode", self._lat_maneuver_toggle),
       ("AlphaLongitudinalEnabled", self._alpha_long_toggle),
-      ("Tss3OracleAutoArm", self._tss3_oracle_auto_toggle),
       ("DiagnosticArchiveEnabled", self._diagnostic_archive_toggle),
       ("ShowDebugInfo", self._debug_mode_toggle),
       ("NavigationEnabled", self._navigation_toggle),
@@ -198,9 +197,8 @@ class DeveloperLayoutMici(NavScroller):
       fingerprint, is_release=ui_state.is_release, tool_available=tool_available(),
     )
     self._tss3_oracle_auto_toggle.set_visible(not ui_state.is_release and tss3)
-    self._tss3_oracle_auto_toggle.set_enabled(
-      lambda: ui_state.is_offroad() and not ui_state.engaged and tool_available()
-    )
+    self._tss3_oracle_auto_toggle.set_enabled(False)
+    self._tss3_oracle_auto_toggle.set_checked(False)
     self._tss3_oracle_button.set_visible(oracle_visible)
     self._tss3_oracle_button.set_enabled(lambda: tss3 and ui_state.is_offroad() and not ui_state.engaged)
     self._tss3_oracle_button.set_value(oracle_label)

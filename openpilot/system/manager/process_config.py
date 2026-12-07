@@ -105,7 +105,9 @@ def uploader_ready(started: bool, params: Params, CP: car.CarParams) -> bool:
   return always_run(started, params, CP)
 
 def tss3_oracle_auto(started: bool, params: Params, CP: car.CarParams) -> bool:
-  return params.get_bool("Tss3OracleAutoArm")
+  # Automatic bringup is temporarily disabled: hybrid EPS sleep/wake state is
+  # not reliable enough to guarantee the EPS returns to application mode.
+  return False
 
 def diagnostic_archive(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("DiagnosticArchiveEnabled")

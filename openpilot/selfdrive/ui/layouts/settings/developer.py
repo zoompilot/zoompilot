@@ -33,8 +33,8 @@ DESCRIPTIONS = {
     "Changing this setting will restart sunnypilot if the car is powered on."
   ),
   'tss3_oracle_auto': tr_noop(
-    "TSS3 Toyota platforms. Preserves normal sleep behavior while off, then starts volatile RAM-oracle bringup on native Panda " +
-    "ignition detection. No EPS flash writes and no automatic Brake/FRC resets on a healthy run."
+    "Temporarily disabled because hybrid EPS sleep/wake state cannot be detected reliably. " +
+    "Use TSS3 Oracle Bringup manually while the car is fully off and in Park."
   ),
   'tss3_oracle_manual': tr_noop(
     "TSS3 Toyota platforms. Arm while fully off and in Park, then press the brake and POWER normally. " +
@@ -103,11 +103,11 @@ class DeveloperLayout(Widget):
       enabled=lambda: not ui_state.engaged,
     )
     self._tss3_oracle_auto_toggle = toggle_item(
-      lambda: tr("Auto-arm TSS3 Oracle"),
+      lambda: tr("Auto-arm TSS3 Oracle (Temporarily Disabled)"),
       description=lambda: tr(DESCRIPTIONS["tss3_oracle_auto"]),
-      initial_state=self._params.get_bool("Tss3OracleAutoArm"),
+      initial_state=False,
       callback=self._on_tss3_oracle_auto_arm,
-      enabled=lambda: ui_state.is_offroad() and not ui_state.engaged and tool_available(),
+      enabled=False,
     )
 
     self._tss3_oracle_button = button_item(
@@ -192,6 +192,7 @@ class DeveloperLayout(Widget):
       fingerprint, is_release=self._is_release, tool_available=tool_available(),
     )
     self._tss3_oracle_auto_toggle.set_visible(not self._is_release and tss3)
+    self._tss3_oracle_auto_toggle.action_item.set_state(False)
     self._tss3_oracle_button.set_visible(oracle_visible)
     self._tss3_oracle_button.action_item.set_enabled(lambda: tss3 and ui_state.is_offroad() and not ui_state.engaged)
 
@@ -205,14 +206,14 @@ class DeveloperLayout(Widget):
       ("LongitudinalManeuverMode", self._long_maneuver_toggle),
       ("LateralManeuverMode", self._lat_maneuver_toggle),
       ("AlphaLongitudinalEnabled", self._alpha_long_toggle),
-      ("Tss3OracleAutoArm", self._tss3_oracle_auto_toggle),
       ("DiagnosticArchiveEnabled", self._diagnostic_archive_toggle),
       ("ShowDebugInfo", self._ui_debug_toggle),
     ):
       item.action_item.set_state(self._params.get_bool(key))
 
   def _on_tss3_oracle_auto_arm(self, state: bool):
-    self._params.put_bool("Tss3OracleAutoArm", state, block=True)
+    # Keep legacy saved state from re-arming automatic bringup.
+    self._params.put_bool("Tss3OracleAutoArm", False, block=True)
 
   def _on_diagnostic_archive(self, state: bool):
     self._params.put_bool("DiagnosticArchiveEnabled", state, block=True)

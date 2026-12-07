@@ -44,6 +44,9 @@ constexpr uint64_t TSS3_STATE_POLL_NS = 10ULL * 1000ULL * 1000ULL;
 constexpr uint64_t TSS3_PARAM_POLL_NS = 250ULL * 1000ULL * 1000ULL;
 constexpr char TSS3_NATIVE_CATCH_PATH[] = "/tmp/tss3-oracle-native-catch.json";
 constexpr char TSS3_NATIVE_NOTIFY_PATH[] = "/tmp/tss3-oracle-native-catch.sock";
+// Automatic bringup is temporarily disabled: hybrid EPS sleep/wake state is
+// not reliable enough to guarantee the EPS returns to application mode.
+constexpr bool TSS3_AUTO_BRINGUP_ENABLED = false;
 // Mirrors ToyotaSafetyFlags.TSS3 in opendbc/car/toyota/values.py. Any Toyota
 // platform OpenDBC marks TSS3 sets this safety param bit, so the catcher
 // follows the platform list instead of matching one car.
@@ -159,6 +162,7 @@ private:
   enum class State { DISARMED, ARMED, PREWARM, WAIT_SLEEP, CATCHING, PROGRAMMING_SENT, CAUGHT, WAIT_OFF };
 
   bool tss3_auto_enabled() {
+    if (!TSS3_AUTO_BRINGUP_ENABLED) return false;
     if (!params_.getBool("Tss3OracleAutoArm")) return false;
     const std::string cp_bytes = params_.get("CarParamsPersistent");
     if (cp_bytes.empty()) return false;
