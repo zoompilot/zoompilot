@@ -13,7 +13,7 @@ step, the current one with its percent, the next. One primary action per state, 
 unfinished flash. The page reads the EPS by itself when it opens and the daemon reads it again after every
 operation, so there is no read button. Detail (blocks, CRCs, erase counts, paths) is in the log.
 """
-from openpilot.sunnypilot.system.eps_flash.session import ERASE_NEEDS_ENGINE, STOCK_F188
+from openpilot.sunnypilot.system.eps_flash.session import STOCK_F188
 
 TITLES = {
   "backup": "back up",
@@ -33,11 +33,16 @@ SLIDER = {"install": "slide to install", "update": "slide to update", "restore_s
 LINE_MAX = 26      # characters on one line of a mici card at its font; longer text drops words, never shrinks
 
 # an unmet gate as what to do (gate texts from epsflashd.gate_problems); first match wins
+# The engine: a backup runs with it running (or a charger), an install with it off and a charger on.
 GATE_WORDS = (("key refused", "car off 10 min"), ("car not read", "start car once"),
               ("onroad", "going offroad"), ("controls running", "going offroad"), ("ignition off", "ignition on"),
-              ("no battery voltage", "wait"), ("battery", "engine on" if ERASE_NEEDS_ENGINE else "charge battery"),
+              ("engine running:", "engine off, charger on"), ("no engine signal", "wait"),
+              ("engine off: start", "start engine"), ("no battery voltage", "wait"),
+              ("charger on)", "charger on"), ("battery", "start engine"),
               ("not a Mazda", "not a Mazda"), ("no panda", "wait"), ("no deviceState", "wait"),
               ("flash safety mode", "wait"))
+VOLT_WORDS = ("charger on", "start engine")      # shown with the voltage the gate saw
+BACKUP_TIME = "takes about 35 min"       # the tester's backup, 2026-12-07: 21:12 to 21:46
 
 RUNNING = {"identify": "Reading EPS", "backup": "Backing up", "install": "Installing", "update": "Updating",
            "finish": "Installing",
@@ -53,7 +58,7 @@ START_GRACE_S = 6.0  # no status at all this long after the page opened: the fla
 
 # why an operation (or a read) stopped, as (title, line)
 REASONS = {"key": ("Key refused", "car off 10 min, then retry"),
-           "programming": ("EPS said not now", "try engine off + charger"),
+           "programming": ("EPS said not now", "engine off, charger on"),
            "panda": ("Panda not ready", "restart the comma"),
            "vin": ("Car not read yet", "start car once")}
 MARK = {"done": "ok", "fail": "failed", "todo": ""}
@@ -74,8 +79,10 @@ def gate_phrase(gates: list[str] | None, volts: float | None = None) -> str:
     if w and w not in words:
       words.append(w)
   words = words[:2]
-  if volts is not None and any(w in ("engine on", "charge battery") for w in words):
-    words = [f"{volts:.1f} V, {w}" if w in ("engine on", "charge battery") else w for w in words]
+  if volts is not None:
+    k = next((k for k, w in enumerate(words) if w in VOLT_WORDS), None)
+    if k is not None:
+      words[k] = f"{volts:.1f} V, {words[k]}"
   return short(", ".join(words))
 
 
@@ -135,8 +142,13 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
     pct = int(st.get("pct") or 0)
     if action == "identify":
       return title, ""
-    return (title, f"{pct}%") if action == "backup" else (title, f"{pct}%, don't turn off")
+    if action == "backup":
+      eta = st.get("eta_s")
+      return title, f"{pct}%, {max(1, round(eta / 60))} min left" if isinstance(eta, (int, float)) else f"{pct}%"
+    return title, f"{pct}%, don't turn off"
   if state in ("failed", "fatal") and reason in REASONS and not (state == "fatal" and action != "identify"):
+    if reason == "programming" and (st.get("result") or {}).get("hint") == "cycle":
+      return REASONS[reason][0], "ignition off/on, no engine"
     return REASONS[reason]
   if action == "identify" and state in ("failed", "fatal") and not _ident(st):
     return "Can't read EPS", short((st.get("result") or {}).get("msg") or "")
@@ -151,6 +163,9 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
   if action == "restore_stock" and state == "done" and _ident(st).get("modified"):
     return "Kept old firmware", "a block refused its erase"     # repair could only complete the old release
   if action != "identify" and state == "done" and action in DONE:
+    if action == "backup":
+      # the next step is the install: say what it needs (engine off, a charger) before the reminder
+      return DONE["backup"][0], gate_phrase(st.get("gates_erase"), st.get("battery_v")) or DONE["backup"][1]
     return DONE[action]
   fw = firmware(st)
   gate = gate_phrase(_primary_gates(st), st.get("battery_v"))
@@ -168,6 +183,8 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
     # the backup lives only on the device until someone copies it off; say so until the install
     if not gate and st.get("backup") and (st.get("offers") or {}).get("flash"):
       return "Stock firmware", "copy backup off device"
+    if not gate and (st.get("offers") or {}).get("backup") and not (st.get("offers") or {}).get("flash"):
+      return "Stock firmware", BACKUP_TIME
     return "Stock firmware", gate
   if fw == "unknown":
     return "Unknown firmware", "not supported"

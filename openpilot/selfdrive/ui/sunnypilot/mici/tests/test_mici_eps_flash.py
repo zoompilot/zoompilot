@@ -280,3 +280,32 @@ def test_the_entry_opens_offroad_or_parked(gui, params):
     with mock.patch.object(developer.ui_state, "is_offroad", return_value=offroad), \
          mock.patch.object(developer.ui_state, "sm", sm):
       assert developer._eps_page_allowed() is want
+
+
+def test_a_running_job_restarts_the_screen_timeout(gui, params):
+  # a backup takes 30-60 min: while it runs, the timeout counts from now, not from when the page opened
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts import eps_flash
+  from openpilot.selfdrive.ui.ui_state import device
+  from openpilot.system.ui.lib.application import gui_app
+  import time
+  if not gui_app._nav_stack:
+    gui_app.push_widget(eps_flash.GreyBigButton("", ""))
+  st = {"identity": {"where": "app", "f188": "KSD5-3210X-C-00"}, "busy": True, "state": "running", "action": "backup",
+        "pct": 40, "eta_s": 1500}
+  layout = eps_flash.EpsFlashLayoutMici(status_source=lambda: st, send=lambda _: None)
+  gui_app.push_widget(layout)
+  try:
+    layout._status = st
+    device._interaction_time = time.monotonic() - 1      # as if the page had been open past the timeout
+    layout._beat = 0.0
+    layout._tick()
+    assert device._interaction_time > time.monotonic() + eps_flash.SCREEN_TIMEOUT_S - 5
+    # idle: the tick leaves the timer alone
+    layout._status = {**st, "busy": False, "state": "done"}
+    device._interaction_time = time.monotonic() + 10
+    layout._beat = 0.0
+    layout._tick()
+    assert device._interaction_time < time.monotonic() + 11
+  finally:
+    gui_app.pop_widget()
+  layout._tick()

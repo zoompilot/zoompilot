@@ -32,7 +32,7 @@ COMMAND, STATUS = "EpsFlashCommand", "EpsFlashStatus"
 ANGLE_MODE = "MazdaEpsAngleMode"
 PAGE = "EpsFlashPage"
 HEARTBEAT_S = 0.5
-SCREEN_TIMEOUT_S = 30 * 60     # no kick back to home while the page is open
+SCREEN_TIMEOUT_S = 30 * 60     # no kick back to home while the page is open; restarted while a job runs
 REFRESH_S = 0.5
 _ids = itertools.count(int(time.monotonic() * 1000))
 
@@ -148,6 +148,9 @@ class EpsFlashLayoutMici(NavScroller):
     if now - self._beat >= HEARTBEAT_S:
       self._beat = now
       ui_state.params.put(PAGE, now)
+      if view.busy(self._status):
+        # a backup can outlast the timeout: count it from the end of the job, not the opening of the page
+        device.set_override_interactive_timeout(SCREEN_TIMEOUT_S)
 
   def _command(self, cmd: str):
     self._send({"cmd": cmd, "id": next(_ids)})

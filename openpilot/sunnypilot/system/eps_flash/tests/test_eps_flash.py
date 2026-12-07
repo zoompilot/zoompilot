@@ -284,16 +284,38 @@ class TestGates:
     ({"panda": {**OK_PANDA, "safety": 0}}, "flash safety mode"),
     ({"panda": {**OK_PANDA, "param": 0}}, "flash safety mode"),
     ({"volts": []}, "no battery voltage"),
-    ({"volts": [13600, 12490, 13600]}, "battery 12.49 V, need 12.5 V"),
+    ({"volts": [13600, 11490, 13600]}, "battery 11.49 V, need 11.5 V"),
   ])
   def test_each_gate(self, kw, text):
     g = gates(**kw)
     assert len(g) == 1 and text in g[0], g
 
-  def test_engine_off_battery_backs_up_but_never_erases(self):
-    engine_off = [12120, 12300, 12450]          # pre-crank pandaStates median 12.12 V
-    assert gates(volts=engine_off, min_mv=S.VOLTAGE_BACKUP_MV) == []
-    assert "battery" in gates(volts=engine_off, min_mv=S.VOLTAGE_ERASE_MV)[0]
+  def test_erase_floor_is_the_owner_decision(self):
+    # 11.5 V (2026-12-07): a rested battery may try an erase with the engine off; below the floor never
+    assert S.VOLTAGE_ERASE_MV == 11500 and S.CHARGER_MV == 12500
+    rested = [12120, 11990, 12300]
+    assert gates(volts=rested, engine=False, engine_need="off") == []
+    assert gates(volts=[11600, 11490], engine=False, engine_need="off") == \
+      ["battery 11.49 V, need 11.5 V (charger on)"]
+
+  def test_erase_needs_the_engine_off(self):
+    assert gates(engine=False, engine_need="off") == []
+    assert gates(engine=True, engine_need="off") == ["engine running: switch the engine off"]
+    assert gates(engine=None, engine_need="off") == ["no engine signal yet"]
+    # ignition off says ignition, not engine
+    assert gates(engine=None, engine_need="off", panda={**OK_PANDA, "ignition": False}) == ["ignition off"]
+    assert gates(engine=False, engine_need="off", volts=[11300]) == ["battery 11.30 V, need 11.5 V (charger on)"]
+
+  def test_backup_needs_the_engine_or_a_charger(self):
+    b = {"min_mv": S.VOLTAGE_BACKUP_MV, "engine_need": "on_or_charger"}
+    assert gates(engine=True, volts=[13600], **b) == []
+    assert gates(engine=False, volts=[13000], **b) == []                 # a charger
+    assert gates(engine=False, volts=[12300], **b) == ["engine off: start the engine (or a charger)"]
+    assert gates(engine=None, volts=[12300], **b) == ["engine off: start the engine (or a charger)"]
+    assert gates(engine=False, volts=[11800], **b) == ["engine off: start the engine (or a charger)",
+                                                       "battery 11.80 V, need 12.0 V (engine running or a charger)"]
+    # the floor check during a backup is voltage only
+    assert gates(engine=False, volts=[11800], min_mv=S.VOLTAGE_BACKUP_FLOOR_MV, voltage_only=True) == []
 
   def test_elm327_only_required_once_the_session_is_set(self):
     assert gates(panda={**OK_PANDA, "safety": 0}, need_elm327=False) == []
@@ -438,7 +460,7 @@ def names(bt):
 
 
 GATES_OK = {"gates_erase": [], "gates_backup": []}
-ENGINE_OFF = ["battery 12.12 V, need 12.5 V (engine running or a charger)"]
+ENGINE_OFF = ["battery 11.42 V, need 11.5 V (charger on)"]
 
 
 class TestView:
@@ -451,7 +473,7 @@ class TestView:
   def test_stock_without_backup_offers_back_up_only(self):
     st = {"identity": APP_STOCK, **GATES_OK, "offers": {"backup": True, "flash": False}}
     assert view.buttons(st) == [("backup", True)]
-    assert view.status(st) == ("Stock firmware", "")
+    assert view.status(st) == ("Stock firmware", "takes about 35 min")
 
   def test_stock_with_backup_offers_install_only(self):
     st = {"identity": APP_STOCK, **GATES_OK, "backup": {"ts": "t"}, "offers": {"backup": True, "flash": True}}
@@ -462,15 +484,35 @@ class TestView:
   def test_an_unmet_gate_is_the_subtitle_and_greys_without_a_hint(self):
     st = {"identity": APP_STOCK, "gates_erase": ENGINE_OFF, "gates_backup": [], "backup": {"ts": "t"},
           "offers": {"backup": True, "flash": True}}
-    assert view.status(st) == ("Stock firmware", "engine on")
+    assert view.status(st) == ("Stock firmware", "charger on")
     assert view.buttons(st) == [("install", False)]
     st["battery_v"] = 12.12
-    assert view.status(st) == ("Stock firmware", "12.1 V, engine on")
+    assert view.status(st) == ("Stock firmware", "12.1 V, charger on")
     st["gates_erase"] = ["onroad: going offroad", "ignition off", ENGINE_OFF[0]]
     assert view.status(st) == ("Stock firmware", "going offroad, ignition on")
 
-  def test_the_engine_gate_is_one_constant(self):
-    assert S.VOLTAGE_ERASE_MV == (12500 if S.ERASE_NEEDS_ENGINE else S.VOLTAGE_BACKUP_MV)
+  def test_engine_wording(self):
+    base = {"identity": APP_STOCK, "gates_backup": [], "backup": {"ts": "t"}, "offers": {"backup": True, "flash": True}}
+    running = ["engine running: switch the engine off"]
+    assert view.status({**base, "gates_erase": running, "battery_v": 13.6}) == ("Stock firmware", "engine off, charger on")
+    assert view.status({**base, "gates_erase": ["no engine signal yet"]}) == ("Stock firmware", "wait")
+    nob = {**base, "backup": None, "offers": {"backup": True, "flash": False}, "gates_erase": running, "battery_v": 11.8}
+    assert view.status({**nob, "gates_backup": ["engine off: start the engine (or a charger)"]}) == \
+      ("Stock firmware", "11.8 V, start engine")
+    assert view.status({**nob, "gates_backup": ["battery 11.80 V, need 12.0 V (engine running or a charger)"]}) == \
+      ("Stock firmware", "11.8 V, start engine")
+    assert view.buttons({**nob, "gates_backup": ["engine off: start the engine (or a charger)"]}) == [("backup", False)]
+
+  def test_backup_shows_minutes_left_then_the_install_needs(self):
+    st = {"identity": APP_STOCK, "busy": True, "state": "running", "action": "backup", "pct": 34, "eta_s": 1490}
+    assert view.status(st) == ("Backing up", "34%, 25 min left")
+    assert view.status({**st, "eta_s": None}) == ("Backing up", "34%")
+    done = {"identity": APP_STOCK, "state": "done", "action": "backup", "gates_backup": [], "backup": {"ts": "t"},
+            "offers": {"backup": True, "flash": True}, "battery_v": 13.7,
+            "gates_erase": ["engine running: switch the engine off"]}
+    assert view.status(done) == ("Backed up", "engine off, charger on")
+    assert view.status({**done, "battery_v": 12.1, "gates_erase": ENGINE_OFF}) == ("Backed up", "12.1 V, charger on")
+    assert view.status({**done, "gates_erase": []}) == ("Backed up", "copy backup off device")
 
   def test_angle_firmware_offers_restore(self):
     st = {"identity": {**APP_M1, "verified": True, "build": 0x0A}, **GATES_OK, "offers": {"restore": True}}
@@ -640,10 +682,10 @@ def car_params_bytes(brand="mazda", vin=VIN) -> bytes:
 
 
 class FakeSM:
-  def __init__(self, started=False, panda=OK_PANDA, running=()):
-    self.started, self.p, self.running = started, panda, running
+  def __init__(self, started=False, panda=OK_PANDA, running=(), rpm=0.75):
+    self.started, self.p, self.running, self.rpm = started, panda, running, rpm
     self.recv_frame = {"deviceState": 1, "pandaStates": 1, "managerState": 1}
-    self.updated = {"pandaStates": True}
+    self.updated = {"pandaStates": True, "can": rpm is not None}
 
   def update(self, t):
     pass
@@ -651,6 +693,11 @@ class FakeSM:
   def __getitem__(self, k):
     if k == "deviceState":
       return SimpleNamespace(started=self.started)
+    if k == "can":
+      raw = int(self.rpm / 0.25)
+      other = 0x0C80 if self.rpm < 300 else 0      # another bus reads the opposite engine state: ignored
+      return [SimpleNamespace(address=0x202, src=0, dat=bytes([raw >> 8, raw & 0xFF]) + bytes(6)),
+              SimpleNamespace(address=0x202, src=2, dat=bytes([other >> 8, other & 0xFF]) + bytes(6))]
     if k == "pandaStates":
       p = self.p
       return [SimpleNamespace(ignitionLine=p["ignition"], ignitionCan=False, safetyModel=p["safety"],
@@ -986,7 +1033,32 @@ class TestKeyRefusal:
     d.handle({"cmd": "install"})
     wait(d)
     assert d.result["reason"] == "programming" and d.key_refused() is None
-    assert view.status(d.snapshot()) == ("EPS said not now", "try engine off + charger")
+    assert view.status(d.snapshot()) == ("EPS said not now", "engine off, charger on")
+
+  def test_a_refusal_logs_its_context_and_names_the_ignition_cycle(self, tmp_path, monkeypatch):
+    d, _ = daemon(tmp_path, monkeypatch, rpm=800.0)
+    monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: dict(APP_STOCK))
+    monkeypatch.setattr(S, "refusal_context", lambda ctx: {"eps_session": "default", "eps_volts": 12.0})
+
+    def refused(ctx, step, resume=False):
+      raise U.NegativeResponse(0x10, 0x22)
+    monkeypatch.setattr(S, "run_flash", refused)
+    monkeypatch.setattr(epsflashd, "resolve", lambda action, j, i: "flash")
+    d.update()                       # the engine runs this ignition cycle
+    d.sm.rpm = 0.75
+    d.update()                       # then is switched off, the ignition stays on
+    assert d.engine() is False and d.engine_ran
+    d.handle({"cmd": "install"})
+    wait(d)
+    ctx = d.result["context"]
+    assert ctx["engine_ran_this_cycle"] and ctx["engine"] is False and ctx["eps_volts"] == 12.0
+    assert ctx["ignition_on_s"] is not None and ctx["battery_min_v"] == 13.6
+    assert any("refusal context" in line for line in d.status.snapshot()["lines"])
+    assert view.status(d.snapshot()) == ("EPS said not now", "ignition off/on, no engine")
+    # an ignition cycle forgets the engine
+    d.sm.p = {**OK_PANDA, "ignition": False}
+    d.update()
+    assert not d.engine_ran
 
 
 def test_no_backup_or_erase_before_the_car_was_read(tmp_path):
@@ -1070,3 +1142,105 @@ def test_backup_reminder_until_install():
   st = {"identity": APP_STOCK, "gates_erase": [], "gates_backup": [], "backup": {"ts": "t"},
         "offers": {"backup": True, "flash": True}}
   assert view.status(st) == ("Stock firmware", "copy backup off device")
+
+
+class TestEngine:
+  def test_engine_state_from_engine_data_on_bus_0(self, tmp_path, monkeypatch):
+    d, _ = daemon(tmp_path, monkeypatch, rpm=0.75)
+    assert d.engine() is None                      # nothing read yet
+    d.update()
+    assert d.engine() is False
+    assert d.snapshot()["engine"] is False
+    assert d.gates(S.VOLTAGE_ERASE_MV, keyed=True) == []
+    d.sm.rpm = 720.0
+    d.update()
+    assert d.engine() is True
+    assert d.snapshot()["gates_erase"] == ["engine running: switch the engine off"]
+    assert d.snapshot()["gates_backup"] == []
+
+  def test_a_stale_engine_reading_blocks_the_erase(self, tmp_path, monkeypatch):
+    d, _ = daemon(tmp_path, monkeypatch, rpm=0.75)
+    d.update()
+    d.rpm = (d.rpm[0] - epsflashd.ENGINE_FRESH_S - 0.1, d.rpm[1])
+    assert d.engine() is None
+    assert d.gates(S.VOLTAGE_ERASE_MV) == ["no engine signal yet"]
+
+  def test_the_session_erase_check_asks_for_the_engine_off(self, tmp_path, monkeypatch):
+    # session.py re-checks with ctx.gates(VOLTAGE_ERASE_MV) right before the erase: that is the engine-off check
+    d, _ = daemon(tmp_path, monkeypatch, rpm=900.0)
+    d.update()
+    assert "engine running: switch the engine off" in d.gates(S.VOLTAGE_ERASE_MV)
+    assert d.gates(S.VOLTAGE_BACKUP_MV) == []
+    assert d.gates(S.VOLTAGE_BACKUP_FLOOR_MV, voltage_only=True) == []
+
+
+class FakeUds:
+  """Scripted answers by request; an int is an NRC."""
+  def __init__(self, answers):
+    self.answers, self.sent, self.keepalive_on = {k: list(v) for k, v in answers.items()}, [], False
+
+  def request(self, req, p2_s=None, quiet=False, retries=0):
+    self.sent.append(bytes(req))
+    a = self.answers[bytes(req)].pop(0)
+    if isinstance(a, int):
+      raise U.NegativeResponse(req[0], a)
+    return a
+
+
+def flasher_with(uds):
+  f = U.EpsFlasher.__new__(U.EpsFlasher)
+  f.uds, f.on_event, f.log = uds, (lambda *a, **k: None), U.Log(None)
+  f.tr = SimpleNamespace(sleep=lambda s: None, now=lambda: 0.0)
+  return f
+
+
+PROG_OK = bytes([0x50, 0x02, 0x00, 0x19, 0x01, 0xF4])
+
+
+class TestProgrammingRetries:
+  def test_a_direct_accept_needs_no_retry(self):
+    u = FakeUds({b"\x10\x02": [PROG_OK]})
+    flasher_with(u).enter_programming()
+    assert u.sent == [b"\x10\x02"] and u.keepalive_on
+
+  def test_refused_then_accepted_through_the_extended_session(self):
+    u = FakeUds({b"\x10\x02": [0x22, PROG_OK], b"\x10\x03": [bytes([0x50, 0x03, 0, 0x19, 1, 0xF4])]})
+    flasher_with(u).enter_programming()
+    assert u.sent == [b"\x10\x02", b"\x10\x03", b"\x10\x02"] and u.keepalive_on
+
+  def test_refused_every_time_sends_only_session_requests_and_keeps_the_first_reason(self):
+    u = FakeUds({b"\x10\x02": [0x22, 0x22, 0x12], b"\x10\x03": [bytes([0x50, 0x03, 0, 0, 0, 0])],
+                 b"\x10\x01": [bytes([0x50, 0x01, 0, 0, 0, 0])] * 2})
+    with pytest.raises(U.NegativeResponse) as e:
+      flasher_with(u).enter_programming()
+    assert S.programming_refused(str(e.value))
+    assert u.sent == [b"\x10\x02", b"\x10\x03", b"\x10\x02", b"\x10\x01", b"\x10\x02", b"\x10\x01"]
+    assert all(r[0] == 0x10 for r in u.sent) and not u.keepalive_on      # never a key, never a download
+
+  def test_another_refusal_is_not_retried(self):
+    u = FakeUds({b"\x10\x02": [0x33]})
+    with pytest.raises(U.NegativeResponse):
+      flasher_with(u).enter_programming()
+    assert u.sent == [b"\x10\x02"]
+
+
+class TestRefusalContext:
+  def _ctx(self, monkeypatch, answers):
+    u = FakeUds(answers)
+    monkeypatch.setattr(U, "Uds", lambda tr, log, **k: u)
+    return SimpleNamespace(tr=None), u
+
+  def test_reads_what_the_eps_measures_in_the_default_session(self, monkeypatch):
+    ctx, u = self._ctx(monkeypatch, {b"\x22\xD1\x11": [b"\x62\xD1\x11\x7A"], b"\x22\xF4\x0C": [b"\x62\xF4\x0C\x00\x03"],
+                                     b"\x22\xF4\x0D": [b"\x62\xF4\x0D\x00"]})
+    assert S.refusal_context(ctx) == {"eps_session": "default", "eps_volts": 12.2, "eps_rpm": 0.75, "eps_kph": 0}
+    assert all(r[0] == 0x22 for r in u.sent)
+
+  def test_falls_back_to_the_extended_session_and_leaves_it(self, monkeypatch):
+    ctx, u = self._ctx(monkeypatch, {
+      b"\x22\xD1\x11": [0x31, b"\x62\xD1\x11\x8B"], b"\x22\xF4\x0C": [0x31, b"\x62\xF4\x0C\x0C\x80"],
+      b"\x22\xF4\x0D": [0x31, b"\x62\xF4\x0D\x00"], b"\x10\x03": [b"\x50\x03\x00\x19\x01\xF4"],
+      b"\x10\x01": [b"\x50\x01\x00\x19\x01\xF4"]})
+    out = S.refusal_context(ctx)
+    assert out["eps_session"] == "extended" and out["eps_volts"] == 13.9 and out["eps_rpm"] == 800.0
+    assert u.sent[-1] == b"\x10\x01" and b"\x10\x02" not in u.sent and not any(r[0] == 0x27 for r in u.sent)

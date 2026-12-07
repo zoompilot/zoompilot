@@ -18,6 +18,7 @@ Gates, checked before every action and again before the erase is confirmed:
 - offroad (deviceState.started false) and controls stopped (no card, controlsd or selfdrived in managerState);
 - ignition on (pandaStates[0] ignitionLine or ignitionCan, which pandad reports raw, also in Force Offroad);
 - the car battery (pandaStates[0].voltage, minimum over the last 10 s) above the action's threshold (session.py);
+- the engine (ENGINE_DATA 0x202 on bus 0, listen only): off for an erase; running, or a charger, for a backup;
 - a Mazda (CarParamsPersistent);
 - once the session is set: the panda in ELM327 safety, so that pandad passes our sendcan;
 - for a backup or an erase: the car's VIN known (CarParamsPersistent), so the backup is filed under this car;
@@ -46,12 +47,18 @@ ELM327 = car.CarParams.SafetyModel.elm327
 VOLTAGE_WINDOW_S = 10.0
 KEY_REST_S = 600.0          # ignition off this long clears a key refusal (the EPS's attempt counter resets with it)
 KEY_REFUSAL_MAX_AGE_S = 12 * 3600.0
+# ENGINE_DATA on bus 0 at 100 Hz, RPM big-endian 16 bit at 0.25 rpm/bit. 40 route starts of this car (2026-12-07):
+# engine off reads 0.75 rpm, a running engine 500 rpm and up within 1.2 s of cranking.
+ENGINE_ID, ENGINE_BUS = 0x202, 0
+ENGINE_RUNNING_RPM = 300.0
+ENGINE_FRESH_S = 1.0
 
 
 def gate_problems(device_started: bool | None, panda: dict | None, running: set[str], volts: list[float], min_mv: int,
                   brand: str | None, need_elm327: bool, voltage_only: bool = False, vin_known: bool = True,
-                  key_refused: bool = False) -> list[str]:
-  """Pure: unmet conditions, in the words the page shows."""
+                  key_refused: bool = False, engine: bool | None = None, engine_need: str | None = None) -> list[str]:
+  """Pure: unmet conditions, in the words the page shows. engine: True running, False off, None not seen.
+  engine_need: "off" (an erase), "on_or_charger" (a backup) or None (no engine condition)."""
   bad = []
   if not voltage_only:
     if device_started is None:
@@ -73,10 +80,19 @@ def gate_problems(device_started: bool | None, panda: dict | None, running: set[
       bad.append("ignition off")
     if need_elm327 and panda is not None and (panda["safety"] != ELM327 or panda["param"] != 1):
       bad.append("panda not in the flash safety mode yet")
+    ign = panda is not None and panda["ignition"]
+    if engine_need == "off" and S.ERASE_NEEDS_ENGINE_OFF and ign:
+      if engine is None:
+        bad.append("no engine signal yet")
+      elif engine:
+        bad.append("engine running: switch the engine off")
+    if engine_need == "on_or_charger" and ign and not engine and (not volts or min(volts) < S.CHARGER_MV):
+      bad.append("engine off: start the engine (or a charger)")
   if not volts:
     bad.append("no battery voltage yet")
   elif min(volts) < min_mv:
-    bad.append(f"battery {min(volts) / 1000:.2f} V, need {min_mv / 1000:.1f} V (engine running or a charger)")
+    how = "charger on" if engine_need == "off" else "engine running or a charger"
+    bad.append(f"battery {min(volts) / 1000:.2f} V, need {min_mv / 1000:.1f} V ({how})")
   return bad
 
 
@@ -115,7 +131,7 @@ def resolve(action: str, journal: dict | None, identity: dict | None) -> str | N
 class Daemon:
   def __init__(self, params=None, sm=None, transport_factory=None, store_root=S.ROOT, patch_dirs=S.PATCH_DIRS):
     self.params = params or Params()
-    self.sm = sm or messaging.SubMaster(["deviceState", "pandaStates", "managerState"])
+    self.sm = sm or messaging.SubMaster(["deviceState", "pandaStates", "managerState", "can"])
     self.transport_factory = transport_factory or self._cereal_transport
     self.store_root, self.patch_dirs = store_root, patch_dirs
     self.volts: deque = deque()
@@ -128,6 +144,9 @@ class Daemon:
     self.action: str | None = None
     self.ign_off_since: float | None = None
     self.error: str | None = None
+    self.rpm: tuple[float, float] | None = None     # (monotonic, rpm) of the last ENGINE_DATA
+    self.ign_on_since: float | None = None
+    self.engine_ran = False                         # the engine ran since the ignition came on
 
   @staticmethod
   def _cereal_transport():
@@ -167,16 +186,25 @@ class Daemon:
   def key_refused(self) -> dict | None:
     return self.store().key_refusal()
 
+  def engine(self) -> bool | None:
+    """True running, False off, None when ENGINE_DATA has not been seen in the last ENGINE_FRESH_S."""
+    if self.rpm is None or time.monotonic() - self.rpm[0] > ENGINE_FRESH_S:
+      return None
+    return self.rpm[1] > ENGINE_RUNNING_RPM
+
   def running(self) -> set[str]:
     if self.sm.recv_frame.get("managerState", 0) == 0:
       return set()
     return {p.name for p in self.sm["managerState"].processes if p.running}
 
   def gates(self, min_mv: int, voltage_only: bool = False, keyed: bool = False) -> list[str]:
+    # the session asks by threshold: the erase threshold is an erase (engine off), any other a backup
     started = self.sm["deviceState"].started if self.sm.recv_frame.get("deviceState", 0) else None
+    need = None if voltage_only else "off" if min_mv == S.VOLTAGE_ERASE_MV else "on_or_charger"
     return gate_problems(started, self.panda(), self.running(), [v for _, v in self.volts], min_mv, self.brand(),
                          need_elm327=self.params.get_bool(SESSION), voltage_only=voltage_only,
-                         vin_known=self.vin_known(), key_refused=keyed and self.key_refused() is not None)
+                         vin_known=self.vin_known(), key_refused=keyed and self.key_refused() is not None,
+                         engine=self.engine(), engine_need=need)
 
   def update(self):
     self.sm.update(0)
@@ -186,11 +214,18 @@ class Daemon:
       self.volts.append((now, p["voltage"]))
     while self.volts and now - self.volts[0][0] > VOLTAGE_WINDOW_S:
       self.volts.popleft()
+    if self.sm.updated.get("can", False):
+      for c in self.sm["can"]:
+        if c.address == ENGINE_ID and c.src == ENGINE_BUS and len(c.dat) >= 2:
+          self.rpm = (now, ((c.dat[0] << 8) | c.dat[1]) * 0.25)
     # a refused key is forgotten once the car has been off long enough (or the refusal is old)
     if p is not None and not p["ignition"]:
       self.ign_off_since = now if self.ign_off_since is None else self.ign_off_since
+      self.ign_on_since, self.engine_ran = None, False
     elif p is not None:
       self.ign_off_since = None
+      self.ign_on_since = now if self.ign_on_since is None else self.ign_on_since
+      self.engine_ran = self.engine_ran or bool(self.engine())
     refusal = self.key_refused()
     if refusal is not None:
       rested = self.ign_off_since is not None and now - self.ign_off_since >= KEY_REST_S
@@ -282,7 +317,15 @@ class Daemon:
         store.set_key_refusal({"nrc": nrc, "wall": time.time(), "action": action, "msg": out["msg"]})  # noqa: TID251
         self.status.plain("The EPS refused the key. Switch the car off for 10 minutes before trying again.")
       elif S.programming_refused(out["msg"]):
-        self.status.plain("The EPS refused to start programming. Try with the engine off and a battery charger.")
+        out["context"] = self._refusal_context(ctx)
+        self.status.line("refusal context: " + json.dumps(out["context"], default=str))
+        if self.engine_ran:
+          out["hint"] = "cycle"
+          self.status.plain("The EPS refused to start programming. The engine ran since the ignition came on: " +
+                            "ignition off, then on without starting the engine, and try again.")
+        else:
+          out["hint"] = "charger"
+          self.status.plain("The EPS refused to start programming. Engine off, battery charger on, then try again.")
       out["reason"] = "key" if nrc is not None else "programming" if S.programming_refused(out["msg"]) else \
         "panda" if "ELM327" in out["msg"] else "vin" if "VIN" in out["msg"] else None
     # read the EPS after every operation (and on "identify"): passive, what the page shows is what the unit holds now
@@ -298,6 +341,23 @@ class Daemon:
     self.status.set(state="done" if out["ok"] else "fatal" if out.get("fatal") else "failed", result=out, step="")
     self.status.close()
     self.result = out
+
+  def _refusal_context(self, ctx) -> dict:
+    """What we saw, and what the EPS reports, when it refused programming (logged; the page's hint uses engine_ran)."""
+    now = time.monotonic()
+    v = [x for _, x in self.volts]
+    out = {"engine": self.engine(), "rpm": self.rpm[1] if self.rpm else None,
+           "battery_min_v": round(min(v) / 1000, 2) if v else None,
+           "battery_now_v": round(v[-1] / 1000, 2) if v else None,
+           "ignition_on_s": round(now - self.ign_on_since) if self.ign_on_since is not None else None,
+           "engine_ran_this_cycle": self.engine_ran}
+    if ctx is not None:
+      try:
+        out.update(S.refusal_context(ctx))
+      except Exception as e:
+        cloudlog.exception("epsflashd refusal context")
+        out["eps_read_error"] = f"{type(e).__name__}: {e}"
+    return out
 
   def handle(self, cmd: dict):
     c = cmd.get("cmd")
@@ -323,6 +383,7 @@ class Daemon:
     d["key_refused"] = self.key_refused() is not None
     v = [x for _, x in self.volts]
     d["battery_v"] = round(min(v) / 1000, 2) if v else None
+    d["engine"] = self.engine()
     d["identity"] = self.identity
     j = store.journal()
     # a flash or restore that never reached "done" (cut, power loss, reboot): until the EPS is read, the page

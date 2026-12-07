@@ -59,14 +59,18 @@ MAX_CYCLES = 90
 # Car battery as pandaStates.voltage reads it, minimum over the last 10 s. This car's segment starts in
 # device_data (40 segments, 32 starting with the engine off, read 2026-12-06): engine off, ignition on reads
 # 11.84-12.45 V before cranking (median 12.12 V), cranking dips to 8.8-10.2 V, and with the engine running the
-# segment medians are 12.56-13.79 V (Mazda's variable-voltage alternator). 12.5 V therefore refuses a rested
-# battery with the engine off and passes a running engine or a charger; a battery still carrying surface charge
-# right after a drive can also pass. A read-only backup runs on the battery but stops below the floor.
-# The one switch for "the engine must run while erasing" (owner decision pending): False lets an erase run on a
-# battery that passes the backup threshold.
-ERASE_NEEDS_ENGINE = True
+# segment medians are 12.56-13.79 V (Mazda's variable-voltage alternator).
+# Engine state (epsflashd, ENGINE_DATA 0x202): an erase needs the engine off, because a tester's EPS refused the
+# programming session (NRC 0x22 to 10 02) with the engine running, and ours accepted it parked with the engine off.
+# A read-only backup needs the engine running or a charger (CHARGER_MV with the engine off; it takes 30-60 min and a
+# rested battery sags below the floor), and stops below the floor.
+# Erase floor 11.5 V: owner decision 2026-12-07, so a rested battery can try. A charger is still advised (the page
+# says so); the tester's EPS refused programming at 11.99 V with the engine off, cause not known yet. A dip during
+# the write leaves the unit in its boot, recovered by Finish install (emulated, never on a chip).
+ERASE_NEEDS_ENGINE_OFF = True
 VOLTAGE_BACKUP_MV = 12000
-VOLTAGE_ERASE_MV = 12500 if ERASE_NEEDS_ENGINE else VOLTAGE_BACKUP_MV
+VOLTAGE_ERASE_MV = 11500
+CHARGER_MV = 12500
 VOLTAGE_BACKUP_FLOOR_MV = 11500
 
 
@@ -363,6 +367,63 @@ def identify(ctx: Ctx, listen_s: float = 0.0) -> dict:
   return out
 
 
+# Read back after the EPS refuses a programming session (NRC 0x22 to 10 02), to name the condition it disliked: what
+# it measures and believes. Reads only, no key (owner OK 2026-12-07). Formats from our car's DID scan (2026-10-21,
+# extended session): D111 0x8B = 13.9 V at 0.1 V/bit; F40C 0x0C80 = 800 rpm (OBD PID 0C, rpm/4); F40D km/h.
+REFUSAL_DIDS = (("eps_volts", 0xD111), ("eps_rpm", 0xF40C), ("eps_kph", 0xF40D))
+
+
+def _decode_did(name: str, data: bytes):
+  if name == "eps_volts":
+    return round(data[0] / 10, 1)
+  if name == "eps_rpm" and len(data) >= 2:
+    return int.from_bytes(data[:2], "big") / 4
+  if name == "eps_kph":
+    return data[0]
+  return data.hex()
+
+
+def refusal_context(ctx: Ctx) -> dict:
+  """What the EPS reports after refusing programming: in the default session, and if a read is refused there, in the
+  extended one (10 03, then back with 10 01). The refused 10 02 leaves the application running."""
+  uds = U.Uds(ctx.tr, U.Log(lambda line: None))
+
+  def read_all() -> dict:
+    got: dict = {}
+    for name, did in REFUSAL_DIDS:
+      req = bytes([0x22, did >> 8, did & 0xFF])
+      try:
+        r = uds.request(req, p2_s=0.3, retries=1)
+      except U.NegativeResponse as e:
+        got[name] = f"NRC 0x{e.nrc:02X}"
+        continue
+      except (U.Timeout, U.FlashError):
+        got[name] = "no answer"
+        continue
+      got[name] = _decode_did(name, r[3:]) if r[:3] == bytes([0x62]) + req[1:] and len(r) > 3 else "bad reply"
+    return got
+
+  out = {"eps_session": "default", **read_all()}
+  if all(not isinstance(out[n], str) for n, _ in REFUSAL_DIDS):
+    return out
+  try:
+    r = uds.request(b"\x10\x03", p2_s=1.0, retries=1)
+  except (U.Timeout, U.FlashError) as e:
+    out["extended"] = f"refused: {e}"
+    return out
+  if r[:2] != b"\x50\x03":
+    out["extended"] = "bad reply"
+    return out
+  try:
+    out = {**out, **read_all(), "eps_session": "extended"}
+  finally:
+    try:
+      uds.request(b"\x10\x01", p2_s=1.0, retries=1)
+    except (U.Timeout, U.FlashError):
+      pass
+  return out
+
+
 def identify_known(ctx: Ctx, listen_s: float = 1.0) -> dict:
   """What the page reads: identify() only, no programming session, no key, no driver. A modified application is
   "recognized" when its F188 and the build and calibration it broadcasts (0x6B3 IDENT) match a released image.
@@ -531,6 +592,7 @@ def run_backup(ctx: Ctx) -> dict:
   passes = {}
   whole = 2 * (C.CODE[1] + C.DATA[1])
   base = 0
+  t_all = time.monotonic()
   for kind, (start, n) in (("code", C.CODE), ("data", C.DATA)):
     for i in (1, 2):
       sk = f"code{i}" if kind == "code" else "data"
@@ -539,7 +601,11 @@ def run_backup(ctx: Ctx) -> dict:
       t0 = time.monotonic()
       try:
         def prog(d, t, k=kind, i=i, b0=base, sk=sk):
-          st.set(progress={"done": d, "total": t, "what": f"{k} {i}/2"}, pct=min(99, 100 * (b0 + d) // whole))
+          done = b0 + d
+          # minutes left at the rate so far; none until 1% is read
+          el = time.monotonic() - t_all
+          eta = round(el * (whole - done) / done) if done * 100 >= whole and el > 0 else None
+          st.set(progress={"done": d, "total": t, "what": f"{k} {i}/2"}, pct=min(99, 100 * done // whole), eta_s=eta)
           st.step(sk, "run", 100 * d // max(1, t) if k == "code" else (100 * (i - 1) * t + 100 * d) // (2 * max(1, t)))
         b = reader.read(start, n, progress=prog)
       except C.Cancelled:

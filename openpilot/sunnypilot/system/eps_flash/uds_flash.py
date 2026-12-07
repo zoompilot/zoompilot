@@ -454,10 +454,44 @@ class EpsFlasher:
             return 'app', f188.rstrip(b'\0').decode()
         self._fail('unknown F188 %r' % f188)
 
+    # A tester's EPS answered NRC 0x22 (conditionsNotCorrect) to a direct 10 02 (2026-12-07). Retries (owner OK):
+    # through the extended session, then once more from the default session after a pause. A retry only asks for
+    # the session; nothing else is sent unless one is accepted.
+    PROG_RETRIES = (('extended', 0.2), ('default after a pause', 2.0))
+
     def enter_programming(self):
-        r = self.uds.request(b'\x10\x02', p2_s=5.0)   # app resets; the boot answers 50 02 after start-up
+        try:
+            r = self.uds.request(b'\x10\x02', p2_s=5.0)   # app resets; the boot answers 50 02 after start-up
+        except NegativeResponse as e:
+            if e.nrc != 0x22:
+                raise
+            r = self._retry_programming(e)
         expect(r, [0x50, 0x02, 0x00, 0x19, 0x01, 0xF4], '10 02')
         self.uds.keepalive_on = True
+
+    def _retry_programming(self, first):
+        last = first
+        for how, wait_s in self.PROG_RETRIES:
+            self.say(f'10 02 refused (NRC 0x{last.nrc:02X}): retry {how}')
+            try:
+                if how == 'extended':
+                    x = self.uds.request(b'\x10\x03', p2_s=1.0)
+                    if x[:2] != b'\x50\x03':
+                        continue
+                else:
+                    self.uds.request(b'\x10\x01', p2_s=1.0)
+                self.tr.sleep(wait_s)
+                return self.uds.request(b'\x10\x02', p2_s=5.0)
+            except NegativeResponse as e:
+                if e.nrc not in (0x22, 0x7E, 0x12):
+                    raise
+                last = e
+        try:
+            self.uds.request(b'\x10\x01', p2_s=1.0)     # leave any extended session: the application runs on
+        except FlashError:
+            pass
+        self.say('10 02 refused on every retry')
+        raise first     # the first refusal names the case for the page (NRC 0x22 to 10 02)
 
     def check_boot(self):
         if self.read_did(0xF188) != BOOT_F188:
