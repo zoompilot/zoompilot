@@ -27,11 +27,11 @@ BACKUP = {"backup": {"ts": "20261206-120000", "code_is": "stock", "code_ok": Tru
 
 STATES = {
   "idle": {},
-  "engine_off": {"identity": APP_STOCK, "gates_erase": ["battery 12.12 V, need 12.8 V (engine running or a charger)"],
+  "engine_off": {"identity": APP_STOCK, "gates_erase": ["battery 12.12 V, need 12.5 V (engine running or a charger)"],
                  "gates_backup": [], "battery_v": 12.12, "offers": {"backup": True}},
-  "stock_no_backup": {"identity": APP_STOCK, **GATES_OK, "offers": {"backup": True}},
+  "stock_no_backup": {"identity": APP_STOCK, **GATES_OK, "offers": {"backup": True, "why": {"flash": "back up first"}}},
   "stock_backed_up": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "offers": {"backup": True, "flash": True}},
-  "backing_up": {"busy": True, "state": "running", "action": "backup", "step": "code pass 1",
+  "backing_up": {"busy": True, "state": "running", "action": "backup", "step": "code pass 1", "log": "/data/x.log",
                  "progress": {"what": "code pass 1", "done": 120 * 1024, "total": 384 * 1024},
                  "lines": ["12:00:01 CCP connected, version 2.1"]},
   "await_confirm": {"busy": True, "state": "await_confirm", "action": "flash",
@@ -42,12 +42,15 @@ STATES = {
                "blocks": {"0x30000": {"state": "written", "crc": "15DF", "want": "15DF", "cycles": 1},
                           "0x40000": {"state": "writing", "cycles": 1}, "0x50000": {"state": "erased", "cycles": 1}},
                "lines": ["12:10:00 block 0x30000: ECU CRC-16 15DF, expected 15DF"]},
-  "flashed": {"state": "done", "identity": APP_M1, **GATES_OK, **BACKUP, "offers": {"backup": True, "restore": True},
+  "flashed": {"state": "done", "action": "flash", "log": "/data/x.log", "identity": APP_M1, **GATES_OK, **BACKUP, "offers": {"backup": True, "restore": True},
               "result": {"ok": True, "msg": "flash done: KSD5+3210X+C+00"}},
   "cut_in_boot": {"state": "fatal", "identity": BOOT, **GATES_OK, **BACKUP, "lock": True, "interrupted": True,
                   "journal": {"direction": "flash", "phase": "aborted after erase"},
                   "offers": {"resume": True, "restore": True},
                   "result": {"ok": False, "fatal": True, "msg": "FATAL: stopped after an erase: ..."}},
+  "stopped": {"state": "failed", "action": "flash", "identity": APP_STOCK, **GATES_OK, **BACKUP, "log": "/data/x.log",
+              "offers": {"backup": True, "flash": True},
+              "result": {"ok": False, "msg": "stopped, nothing erased: 0x20000-0x2FFFF holds unexpected content"}},
   "interrupted_at_start": {"identity": None, "interrupted": True, "lock": True, **GATES_OK, **BACKUP,
                            "journal": {"direction": "flash", "phase": "erased"}, "offers": {"resume": True, "restore": True}},
   "lock_first": {"state": "fatal", "identity": BOOT, "lock": True, "interrupted": True, **GATES_OK, **BACKUP,
@@ -70,8 +73,10 @@ def test_each_state_renders_its_cards_and_buttons(gui, params, name):
   layout = EpsFlashLayoutMici(status_source=lambda: st, send=sent.append)
   layout._last = -1e9
   render(layout)
-  shown = [a for a, b in layout._buttons.items() if b.is_visible]
-  assert shown == view.buttons(st)
+  want = view.buttons(st)
+  assert [a for a, b in layout._buttons.items() if b.is_visible] == sorted((a for a, _, _ in want), key=list(view.ACTIONS).index)
+  for a, enabled, line in want:
+    assert layout._buttons[a].enabled == enabled and layout._buttons[a].value == line
   cards = [(c.text, c.value) for c in layout._cards if c.is_visible]
   assert cards == view.cards(st)
   assert sent == []

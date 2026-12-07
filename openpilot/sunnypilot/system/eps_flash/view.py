@@ -4,181 +4,177 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-What the developer page shows for an EpsFlashStatus snapshot (epsflashd.Daemon.snapshot): the cards'
-text and which buttons appear. No UI imports, so it is tested without a window.
+What the developer page shows for an EpsFlashStatus snapshot (epsflashd.Daemon.snapshot). No UI imports, so
+it is tested without a window.
+
+The page answers "what is happening and what do I do", in the fewest words: one status card (a short title,
+at most one short line), one blocks card while blocks are written, the buttons. Numbers only where they
+matter (block x/3, percent, CRC as ok / bad). Everything else is in the session's log file, which "view log"
+opens. A button greyed for a reason the driver would not expect carries that reason as its one line.
 """
 
-ACTIONS = ("identify", "backup", "flash", "restore", "resume", "resume_restore", "release", "repair")
 TITLES = {
   "identify": "read EPS",
-  "backup": "back up EPS",
-  "flash": "flash angle image",
-  "restore": "restore own dump",
+  "backup": "back up",
+  "flash": "flash",
+  "restore": "restore",
   "resume": "resume",
-  "resume_restore": "restore own dump",
-  "release": "release unchanged",
-  "repair": "repair from own dump",
+  "resume_restore": "restore",
+  "release": "release",
+  "repair": "repair",
   "confirm": "erase now",
-  "decline": "do not erase",
+  "decline": "cancel",
   "cancel": "stop",
+  "log": "view log",
 }
+ACTIONS = tuple(TITLES)
 
-# Shown before the action starts. Every action that can erase asks again after its pre-flight, with the blocks.
+# The slider page before an action: a short question and at most one line.
 CONFIRM = {
-  "backup": ("back up the EPS",
-             ["Reads the EPS code and data flash twice over CCP. Nothing is written.",
-              "About 30 minutes. Park, ignition on. Engine running or a charger is best.",
-              "The dumps stay in /data/eps_flash. Copy them off the device."]),
-  "flash": ("flash the angle image",
-            ["Erases and rewrites three blocks of the EPS. No power steering until it ends.",
-             "Park, engine running or a charger on. Do not switch the ignition off.",
-             "Proven in the emulator only. Never run on this car before."]),
-  "restore": ("restore the stock image",
-              ["Writes this unit's own dump back over the angle image.",
-               "Park, engine running or a charger on. Do not switch the ignition off."]),
-  "resume": ("resume the interrupted flash",
-             ["The EPS is in its boot. This erases and rewrites the blocks again.",
-              "Park, engine running or a charger on."]),
-  "resume_restore": ("restore from the boot",
-                     ["The EPS is in its boot. This writes this unit's own dump back.",
-                      "Park, engine running or a charger on."]),
-  "release": ("release the unchanged EPS",
-              ["The driver refused the first erase: nothing was erased.",
-               "This checks all nine entries against the source, then leaves the boot without an erase."]),
-  "repair": ("repair from the own dump",
-             ["The driver refused a later erase: some blocks are erased.",
-              "This checks all nine entries against this unit's dump and rewrites only the blocks that differ.",
-              "Park, engine running or a charger on."]),
+  "backup": ("Back up EPS?", "about 30 min, read only"),
+  "flash": ("Erase and flash EPS?", "no steering until done"),
+  "restore": ("Erase and restore EPS?", "writes this car's backup"),
+  "resume": ("Erase and resume?", "no steering until done"),
+  "resume_restore": ("Erase and restore EPS?", "writes this car's backup"),
+  "release": ("Release EPS?", "nothing is erased"),
+  "repair": ("Erase and repair EPS?", "rewrites damaged blocks"),
 }
+ERASING = ("flash", "restore", "resume", "resume_restore", "repair")
+
+LINE_MAX = 26      # characters on one line of a mici card at its font; longer text drops words, never shrinks
+
+# an unmet gate, as what to do (gate texts from epsflashd.gate_problems)
+GATE_HINTS = (("onroad", "turn on Force Offroad"), ("controls running", "wait for controls to stop"),
+              ("ignition off", "switch the ignition on"), ("battery", "start the engine"),
+              ("not a Mazda", "not a Mazda"), ("no panda", "waiting for the panda"),
+              ("no deviceState", "waiting for the device"), ("no battery voltage", "waiting for the panda"),
+              ("flash safety mode", "waiting for the panda"))
+DONE = {"flash": "angle image on", "resume": "flash finished", "restore": "stock image back",
+        "resume_restore": "stock image back", "repair": "stock image back", "release": "EPS released",
+        "backup": "backup saved"}
 
 
-def _kb(n):
-  return f"{n / 1024:.0f} KB"
+def short(text: str | None, n: int = LINE_MAX) -> str:
+  """The first clause of a message, cut at a word boundary."""
+  t = (text or "").replace("FATAL: ", "").split(". ")[0].split(": ")[0].strip()
+  t = t.removeprefix("stopped, ").removeprefix("stopped ")
+  if len(t) <= n:
+    return t
+  return t[:n].rsplit(" ", 1)[0]
 
 
-def state_text(st: dict) -> tuple[str, str]:
+def _where(st: dict) -> str | None:
+  return (st.get("identity") or {}).get("where")
+
+
+def _in_boot(st: dict) -> bool:
+  return _where(st) == "boot" or (_where(st) is None and bool(st.get("interrupted")))
+
+
+def _pct(p: dict) -> int:
+  return 100 * p.get("done", 0) // max(1, p.get("total", 1))
+
+
+def _progress(st: dict) -> str:
+  bl = st.get("blocks") or {}
+  p = st.get("progress") or {}
+  what = p.get("what", "")
+  if what in bl:
+    order = sorted(bl)
+    return f"block {order.index(what) + 1}/{max(3, len(order))}, {_pct(p)}%"
+  if p:
+    return f"{what}, {_pct(p)}%"
+  return short(st.get("step"))
+
+
+def status(st: dict | None) -> tuple[str, str]:
+  """The one status card: (title, line)."""
+  st = st or {}
   state = st.get("state", "idle")
   res = st.get("result") or {}
   if state == "await_confirm":
     c = st.get("confirm") or {}
-    return "confirm the erase", f"{c.get('from', '')} to {c.get('to', '')}\nerase {', '.join(c.get('erase', []))}"
+    worst = max((c.get("cycles") or {}).values(), default=0)
+    return f"erase {len(c.get('erase') or [])} blocks?", f"erase #{worst + 1} of 90"
   if st.get("busy") or state == "running":
-    return (st.get("action") or "working"), st.get("step") or ""
-  if state == "done":
-    return "done", res.get("msg", "")
-  if state == "failed":
-    return "failed", res.get("msg", "")
+    action = st.get("action") or ""
+    title = {"backup": "backing up", "identify": "reading EPS", "release": "releasing", "repair": "repairing"}.get(
+      action, "restoring" if "restore" in action else "flashing")
+    return title, _progress(st)
   if state == "fatal":
-    return "FATAL: power-cycle", res.get("msg", "")
-  return "EPS firmware", "read the EPS to start"
-
-
-def identity_text(st: dict) -> str:
+    return "EPS in its boot", "ignition off 10 s, then on"
+  if state == "failed":
+    return "stopped", short(res.get("msg"))
+  if state == "done" and st.get("action") not in (None, "identify"):
+    return "done", DONE.get(st.get("action"), "")
   i = st.get("identity")
-  if not i:
-    return "not read yet"
-  where = {"app": "application", "boot": "IN ITS BOOT", "none": "no answer", "other": "unknown"}.get(i.get("where"), "?")
-  s = f"{i.get('f188') or '-'}\n{where}"
-  if i.get("verified") is not None:
-    s += "\nentries " + ("= " + i.get("image", "target") if i["verified"] else "DO NOT match a known image")
-  if i.get("build") is not None:
-    s += f"\nbuild 0x{i['build']:02X} cal 0x{i['cal_id']:04X}"
-  return s
+  if _in_boot(st):
+    return "EPS in its boot", "no steering assist"
+  if not i or i.get("where") in (None, "none", "other"):
+    return "EPS", "not read yet" if not i else "no answer"
+  if i.get("modified"):
+    return "angle image", "CRC ok" if i.get("verified") else "CRC bad"
+  gate = (st.get("gates_backup") or st.get("gates_erase") or [""])[0]
+  if gate:
+    return "stock EPS", next((h for k, h in GATE_HINTS if k in gate), short(gate))
+  return "stock EPS", "" if st.get("backup") else "back up first"
 
 
-def gates_text(st: dict) -> str:
-  g = st.get("gates_erase")
-  b = st.get("gates_backup")
-  v = st.get("battery_v")
-  if g is None:
-    return "-"
-  head = f"battery {v:.2f} V" if v is not None else "battery -"
-  if not g:
-    return head + "\nready to flash"
-  if not b:
-    return head + "\nready to back up\nflash: " + g[0]
-  return head + "\n" + b[0]
-
-
-def backup_text(st: dict) -> str:
-  b = st.get("backup")
-  if not b:
-    return "no backup yet"
-  s = f"{b['ts']}: {b.get('code_is', '?')}"
-  if not b.get("code_ok"):
-    s += "\ncode checks FAIL"
-  u = b.get("data_unstable_blocks") or []
-  s += f"\ndata flash {'ok' if not u else f'{len(u)} blocks unstable'}"
-  return s
-
-
-def progress_text(st: dict) -> str | None:
-  p = st.get("progress")
-  if not p or not (st.get("busy") or st.get("state") == "running"):
-    return None
-  pct = 100 * p["done"] / max(1, p["total"])
-  return f"{p.get('what', '')}: {_kb(p['done'])} of {_kb(p['total'])} ({pct:.0f}%)"
-
-
-def blocks_text(st: dict) -> str | None:
+def blocks(st: dict | None) -> str | None:
+  """While a flash runs, or after one stopped: one mark per block, CRC as ok / bad."""
+  st = st or {}
   bl = st.get("blocks") or {}
-  cyc = st.get("cycles") or {}
-  if not bl:
+  if not bl or not (st.get("busy") or st.get("state") in ("running", "fatal", "failed")):
     return None
-  out = []
+  marks = []
   for a in sorted(bl):
     b = bl[a]
-    s = f"{a} {b.get('state', '')}"
     if b.get("crc"):
-      s += f" CRC {b['crc']}" + (" ok" if b["crc"] == b.get("want") else f" want {b.get('want')}")
-    n = b.get("cycles", cyc.get(a))
-    if n is not None:
-      s += f" erase #{n}"
-    out.append(s)
-  return "\n".join(out)
-
-
-def lock_text(st: dict) -> str | None:
-  if not st.get("lock") and not st.get("interrupted"):
-    return None
-  j = st.get("journal") or {}
-  return f"angle mode locked\n{j.get('direction', '')}: {j.get('phase', 'unfinished')}"
+      marks.append("ok" if b["crc"] == b.get("want") else "bad")
+    else:
+      marks.append({"erasing": "erasing", "erased": "erased", "writing": "writing"}.get(b.get("state"), "-"))
+  return ", ".join(marks)
 
 
 def cards(st: dict | None) -> list[tuple[str, str]]:
-  st = st or {}
-  out = [state_text(st), ("EPS", identity_text(st)), ("car", gates_text(st)), ("backup", backup_text(st))]
-  for title, f in (("progress", progress_text), ("blocks", blocks_text), ("lockout", lock_text)):
-    t = f(st)
-    if t:
-      out.append((title, t))
-  lines = st.get("lines") or []
-  if lines:
-    out.append(("log", "\n".join(line[9:60] for line in lines[-4:])))
+  out = [status(st)]
+  b = blocks(st)
+  if b:
+    out.append(("blocks", b))
   return out
 
 
-def buttons(st: dict | None) -> list[str]:
-  """Buttons in order. While a session runs: confirm / decline at the erase question, stop for a backup."""
+def buttons(st: dict | None) -> list[tuple[str, bool, str]]:
+  """(action, enabled, line). A greyed button carries a line only when the lock is not what one would expect."""
   st = st or {}
   if st.get("state") == "await_confirm":
-    return ["confirm", "decline"]
+    return [("confirm", True, ""), ("decline", True, "")]
+  log = [("log", True, "")] if st.get("log") else []
   if st.get("busy"):
-    return ["cancel"] if st.get("action") == "backup" else []
+    return ([("cancel", True, "")] if st.get("action") == "backup" else []) + log
   o = st.get("offers") or {}
-  where = (st.get("identity") or {}).get("where")
-  out = ["identify"]
-  if where == "boot" or (where is None and st.get("interrupted")):
-    # after a cut: Resume and Restore only; after a refused erase: Release or Repair only
-    for a in ("release", "repair"):
-      if o.get(a):
-        out.append(a)
-    if o.get("resume"):
-      out.append("resume")
-    if o.get("restore"):
-      out.append("resume_restore")
-    return out
-  for a in ("backup", "flash", "restore"):
-    if o.get(a):
-      out.append(a)
-  return out
+  ready_erase = not (st.get("gates_erase") or [])
+  ready_backup = not (st.get("gates_backup") or [])
+  out = [("identify", True, "")]
+  if _in_boot(st):
+    # after a cut: Resume / Restore only; after a refused erase: Release or Repair only
+    for a in ("release", "repair", "resume", "resume_restore"):
+      if o.get("restore" if a == "resume_restore" else a):
+        out.append((a, ready_erase, ""))
+    return out + log
+  if _where(st) != "app":
+    return out + log
+  out.append(("backup", bool(o.get("backup")) and ready_backup, ""))
+  if (st.get("identity") or {}).get("modified"):
+    out.append(("restore", bool(o.get("restore")) and ready_erase, "" if o.get("restore") else "no backup"))
+  elif o.get("flash"):
+    out.append(("flash", ready_erase, ""))
+  else:
+    why = (o.get("why") or {}).get("flash", "")
+    out.append(("flash", False, "back up first" if "back up" in why else "not this EPS" if why else ""))
+  return out + log
+
+
+def log_lines(st: dict | None) -> list[str]:
+  """The last lines of the session log for the log page (time stamp dropped); the file has everything."""
+  return [line[9:] for line in ((st or {}).get("lines") or [])][-8:]

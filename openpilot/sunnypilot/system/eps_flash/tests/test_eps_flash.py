@@ -139,7 +139,7 @@ class TestOffers:
     st.set_journal({"direction": "flash", "phase": "aborted after erase", "lock_refusal": lock})
     o = S.offers(BOOT, st, [("p", P.make(stock, m1, "x"))], hardware=False)
     assert [k for k in ("backup", "flash", "restore", "resume", "release", "repair") if o[k]] == [offered]
-    assert view.buttons({"identity": BOOT, "offers": o}) == ["identify", offered]
+    assert names(view.buttons({"identity": BOOT, "offers": o})) == ["identify", offered]
 
   def test_boot_offers_resume_and_restore_only(self, tmp_path, stock, m1):
     st = store_with_backup(tmp_path, stock)
@@ -333,50 +333,80 @@ class TestCcp:
 
 # ------------------------------------------------------------------ view model
 
-class TestView:
-  def test_idle(self):
-    assert view.buttons(None) == ["identify"]
-    assert view.cards(None)[0] == ("EPS firmware", "read the EPS to start")
+def names(bt):
+  return [a for a, _, _ in bt]
 
-  def test_offers_drive_the_buttons(self):
-    st = {"identity": APP_STOCK, "offers": {"backup": True, "flash": True, "restore": False}}
-    assert view.buttons(st) == ["identify", "backup", "flash"]
+
+class TestView:
+  """One short title and at most one short line per state; numbers only where they matter."""
+
+  def test_idle(self):
+    assert names(view.buttons(None)) == ["identify"]
+    assert view.cards(None) == [("EPS", "not read yet")]
+
+  def test_stock_without_backup_greys_flash_with_the_reason(self):
+    st = {"identity": APP_STOCK, "gates_erase": [], "gates_backup": [],
+          "offers": {"backup": True, "flash": False, "why": {"flash": "back up first"}}}
+    assert view.buttons(st) == [("identify", True, ""), ("backup", True, ""), ("flash", False, "back up first")]
+    assert view.cards(st) == [("stock EPS", "back up first")]
+
+  def test_stock_with_backup_offers_flash(self):
+    st = {"identity": APP_STOCK, "gates_erase": [], "gates_backup": [], "backup": {"ts": "t"},
+          "offers": {"backup": True, "flash": True}}
+    assert view.buttons(st) == [("identify", True, ""), ("backup", True, ""), ("flash", True, "")]
+    assert view.cards(st) == [("stock EPS", "")]
+
+  def test_an_unmet_gate_is_the_one_line_and_greys_without_a_hint(self):
+    st = {"identity": APP_STOCK, "gates_erase": ["battery 12.12 V, need 12.5 V (engine running or a charger)"],
+          "gates_backup": [], "backup": {"ts": "t"}, "offers": {"backup": True, "flash": True}}
+    assert view.cards(st) == [("stock EPS", "start the engine")]
+    assert ("flash", False, "") in view.buttons(st)
 
   def test_boot_shows_resume_and_restore_only(self):
     st = {"identity": BOOT, "offers": {"backup": True, "flash": True, "restore": True, "resume": True}}
-    assert view.buttons(st) == ["identify", "resume", "resume_restore"]
+    assert names(view.buttons(st)) == ["identify", "resume", "resume_restore"]
+    assert view.cards(st) == [("EPS in its boot", "no steering assist")]
 
   def test_interrupted_at_start_without_a_read(self):
     st = {"identity": None, "interrupted": True, "offers": {"flash": True, "restore": True, "resume": True}}
-    assert view.buttons(st) == ["identify", "resume", "resume_restore"]
-    assert any(t == "lockout" for t, _ in view.cards(st))
+    assert names(view.buttons(st)) == ["identify", "resume", "resume_restore"]
 
-  def test_fatal_says_power_cycle(self):
-    st = {"state": "fatal", "result": {"ok": False, "fatal": True, "msg": "FATAL: ..."}}
-    assert view.cards(st)[0][0] == "FATAL: power-cycle"
+  def test_fatal_says_what_to_do(self):
+    st = {"state": "fatal", "result": {"ok": False, "fatal": True, "msg": "FATAL: stopped after an erase: x. y"}}
+    assert view.cards(st)[0] == ("EPS in its boot", "ignition off 10 s, then on")
 
   def test_confirm_and_busy(self):
-    assert view.buttons({"state": "await_confirm", "busy": True}) == ["confirm", "decline"]
-    assert view.buttons({"busy": True, "action": "flash"}) == []
-    assert view.buttons({"busy": True, "action": "backup"}) == ["cancel"]
+    assert names(view.buttons({"state": "await_confirm", "busy": True})) == ["confirm", "decline"]
+    assert names(view.buttons({"busy": True, "action": "flash"})) == []
+    assert names(view.buttons({"busy": True, "action": "backup", "log": "/x.log"})) == ["cancel", "log"]
+    st = {"state": "await_confirm", "confirm": {"erase": ["0x50000", "0x30000", "0x40000"], "cycles": {"0x50000": 1}}}
+    assert view.cards(st) == [("erase 3 blocks?", "erase #2 of 90")]
 
-  def test_every_erasing_action_has_a_confirmation_text(self):
-    for a in ("backup", "flash", "restore", "resume", "resume_restore"):
-      assert a in view.CONFIRM
+  def test_every_action_with_a_slider_has_a_short_question(self):
+    for a in ("backup", "flash", "restore", "resume", "resume_restore", "release", "repair"):
+      title, line = view.CONFIRM[a]
+      assert title.endswith("?") and len(title) <= view.LINE_MAX and len(line) <= view.LINE_MAX
+    assert view.CONFIRM["flash"][0] == "Erase and flash EPS?"
 
-  def test_progress_blocks_crc_and_log(self):
-    st = {"busy": True, "state": "running", "action": "flash", "step": "download 0x40000",
+  def test_progress_is_block_and_percent_and_crc_a_mark(self):
+    st = {"busy": True, "state": "running", "action": "flash", "step": "writing 0x40000",
           "progress": {"what": "0x40000", "done": 32768, "total": 65536},
-          "blocks": {"0x30000": {"state": "written", "crc": "15DF", "want": "15DF", "cycles": 2},
-                     "0x40000": {"state": "downloading", "cycles": 1},
-                     "0x50000": {"state": "erased", "crc": "0001", "want": "A6FF"}},
-          "lines": ["12:00:00 block 0x30000: ECU CRC-16 15DF, expected 15DF"]}
-    c = dict(view.cards(st))
-    assert c["flash"] == "download 0x40000"
-    assert c["progress"] == "0x40000: 32 KB of 64 KB (50%)"
-    assert "0x30000 written CRC 15DF ok erase #2" in c["blocks"]
-    assert "0x50000 erased CRC 0001 want A6FF" in c["blocks"]
-    assert c["log"].startswith("block 0x30000")
+          "blocks": {"0x30000": {"state": "written", "crc": "15DF", "want": "15DF"},
+                     "0x40000": {"state": "writing"},
+                     "0x50000": {"state": "erased", "crc": "0001", "want": "A6FF"}}}
+    assert view.cards(st) == [("flashing", "block 2/3, 50%"), ("blocks", "ok, writing, bad")]
+
+  def test_long_messages_drop_words_never_overflow(self):
+    t = view.short("stopped, nothing erased: 0x20000-0x2FFFF holds unexpected content (CRC 9A78, want EF4E)")
+    assert t == "nothing erased" and len(t) <= view.LINE_MAX
+    assert len(view.short("a" * 10 + " " + "b" * 40)) <= view.LINE_MAX
+
+  def test_every_state_fits_one_line(self):
+    states = [{}, {"state": "fatal"}, {"state": "failed", "result": {"msg": "x" * 80}},
+              {"identity": APP_M1}, {"identity": {**APP_M1, "verified": False}}, {"identity": BOOT}]
+    for st in states:
+      for title, line in view.cards(st):
+        assert len(title) <= view.LINE_MAX and len(line) <= view.LINE_MAX and "\n" not in line
 
 
 # ------------------------------------------------------------------ daemon
@@ -511,7 +541,7 @@ class TestDaemon:
     st.add_backup({"ts": "t", "code": "c1.bin", "code_sha256": P.sha256(stock), "code_ok": True})
     st.set_journal({"direction": "flash", "phase": "erased"})
     snap = d.snapshot()
-    assert snap["interrupted"] and view.buttons(snap) == ["identify", "resume", "resume_restore"]
+    assert snap["interrupted"] and names(view.buttons(snap)) == ["identify", "resume", "resume_restore"]
     assert not snap["offers"]["flash"]
 
   @pytest.mark.parametrize("phase,want", [("done", False), ("aborted before erase", False), ("started", True),

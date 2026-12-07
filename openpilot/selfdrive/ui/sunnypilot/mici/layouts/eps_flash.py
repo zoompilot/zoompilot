@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton
-from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationCircleButton
+from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationCircleButton, BigConfirmationDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.system.eps_flash import view
 from openpilot.system.ui.lib.application import gui_app
@@ -21,23 +21,33 @@ from openpilot.system.ui.widgets.scroller import NavScroller
 
 COMMAND, STATUS = "EpsFlashCommand", "EpsFlashStatus"
 REFRESH_S = 0.5
-MAX_CARDS = 9
-ERASING = ("flash", "restore", "resume", "resume_restore")
+MAX_CARDS = 2
 _ids = itertools.count(int(time.monotonic() * 1000))
 
 
+def _warning_icon():
+  return gui_app.texture("icons_mici/setup/warning.png", 64, 64)
+
+
 class ActionConfirmPage(NavScroller):
-  """What the action does, then a slider. Erasing actions get the red slider."""
+  """The question, its one line, then a slider. Erasing actions get the red slider."""
 
   def __init__(self, action: str, on_confirm: Callable[[], None]):
     super().__init__()
-    title, lines = view.CONFIRM[action]
-    icon = gui_app.texture("icons_mici/setup/warning.png", 64, 64)
+    title, line = view.CONFIRM[action]
     self._scroller.add_widgets([
-      GreyBigButton(title, "scroll to continue", icon),
-      *[GreyBigButton("", line) for line in lines],
-      BigConfirmationCircleButton(view.TITLES[action], icon, lambda: self.dismiss(on_confirm), red=action in ERASING),
+      GreyBigButton(title, line, _warning_icon()),
+      BigConfirmationCircleButton(view.TITLES[action], _warning_icon(), lambda: self.dismiss(on_confirm),
+                                  red=action in view.ERASING),
     ])
+
+
+class LogPage(NavScroller):
+  """The session's last log lines; the log file under /data/eps_flash has everything."""
+
+  def __init__(self, lines: list[str], path: str | None):
+    super().__init__()
+    self._scroller.add_widgets([GreyBigButton("", line) for line in lines] + ([GreyBigButton("log file", path)] if path else []))
 
 
 class EpsFlashLayoutMici(NavScroller):
@@ -50,11 +60,14 @@ class EpsFlashLayoutMici(NavScroller):
     self._last = 0.0
     self._cards = [GreyBigButton("", "") for _ in range(MAX_CARDS)]
     self._buttons: dict[str, BigButton] = {}
-    for a in (*view.ACTIONS, "confirm", "decline", "cancel"):
+    self._shown: dict[str, tuple[bool, str]] = {}
+    for a in view.ACTIONS:
       b = BigButton(view.TITLES[a])
       b.set_click_callback(lambda a=a: self._on_action(a))
+      b.set_visible(lambda a=a: a in self._shown)
+      b.set_enabled(lambda a=a: self._shown.get(a, (False, ""))[0])
       self._buttons[a] = b
-    self._scroller.add_widgets([*self._buttons.values(), *self._cards])
+    self._scroller.add_widgets([*self._cards, *self._buttons.values()])
     self._apply(None)
 
   def _command(self, cmd: str):
@@ -64,29 +77,27 @@ class EpsFlashLayoutMici(NavScroller):
     if a in view.CONFIRM:
       gui_app.push_widget(ActionConfirmPage(a, lambda: self._command(a)))
     elif a == "confirm":
-      # the erase itself: a second, red slider with the blocks it will erase
-      c = (self._status or {}).get("confirm") or {}
-      icon = gui_app.texture("icons_mici/setup/warning.png", 64, 64)
-      from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog
-      gui_app.push_widget(BigConfirmationDialog(f"erase {len(c.get('erase', []))} blocks", icon,
-                                                lambda: self._command("confirm"), red=True))
+      # the erase itself, after the pre-flight: a second, red slider
+      title, _ = view.status(self._status)
+      gui_app.push_widget(BigConfirmationDialog(title, _warning_icon(), lambda: self._command("confirm"), red=True))
+    elif a == "log":
+      st = self._status or {}
+      gui_app.push_widget(LogPage(view.log_lines(st), st.get("log")))
     else:
       self._command(a)
 
   def _apply(self, st: dict | None):
     cards = view.cards(st)
-    for w, (title, text) in itertools.zip_longest(self._cards, cards[:MAX_CARDS], fillvalue=None):
-      if w is None:
-        break
-      if title is None:
+    for k, w in enumerate(self._cards):
+      if k < len(cards):
+        w.set_visible(True)
+        w.set_text(cards[k][0])
+        w.set_value(cards[k][1])
+      else:
         w.set_visible(False)
-        continue
-      w.set_visible(True)
-      w.set_text(title)
-      w.set_value(text)
-    shown = set(view.buttons(st))
+    self._shown = {a: (enabled, line) for a, enabled, line in view.buttons(st)}
     for a, b in self._buttons.items():
-      b.set_visible(a in shown)
+      b.set_value(self._shown.get(a, (False, ""))[1])
 
   def _update_state(self):
     super()._update_state()
