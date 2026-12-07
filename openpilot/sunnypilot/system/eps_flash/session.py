@@ -1,0 +1,770 @@
+"""
+Copyright (c) 2026-, Zeph Leggett.
+
+This file is part of zoompilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+
+One EPS session (back up, flash, restore, resume), run by epsflashd in a worker thread and driven
+through any Transport (pandad on the device, the emulator's fake panda in the rehearsal).
+
+Everything the device keeps lives under ROOT (/data/eps_flash, outside the openpilot tree and never
+uploaded), one directory per unit:
+  backup.json        every backup: two code passes, two data passes, their sha256, what the code is
+  dumps/             the passes themselves (copy them off the device)
+  journal.json       the last flash or restore: direction, source and target sha, phase
+  erase_cycles.json  erase count per block (the flasher refuses past 90; the part guarantees 100)
+  logs/              one log per session, named by its start time
+
+What is offered (offers()):
+- Back up: the application answers (CCP is the application's).
+- Flash: only with a backup whose code is the stock image a patch applies to, an application that
+  reports the stock F188, and exactly one usable patch. Never on a unit whose dump is not stock.
+- Restore: the application reports a modified F188, or the unit sits in its boot; the image is the
+  unit's own first stock dump.
+- Resume: the unit sits in its boot (after any cut); continues the journal's direction.
+In the boot, only Resume and Restore are offered, unless the last stop was the driver refusing an erase
+(NRC 0x72, a lock bit): a resume would hit the same refusal, so then
+- Release (the FIRST erase, 0x50000, was refused: nothing erased): clears "Writ" without an erase once
+  every entry is proven equal to the source (uds_flash.release_writ_unchanged, review L5);
+- Repair (a LATER erase was refused): CRCs all nine entries against the unit's own dump, refuses if anything
+  outside 0x30000-0x5FFFF differs, and rewrites from the dump only the kit blocks that differ, 0x50000
+  always (the CANExplorer kit's restore-changed, flash_kit_cx5/kit/uds_flash_canexplorer.py).
+A unit reporting a modified F188 is never trusted on F188 alone: identify_full() CRCs all nine entries
+against the expected patch result, and a flash or restore only ends (lock cleared) when all nine equal its
+target. Any stop after an erase is fatal: power-cycle, then Resume; nothing is retried in place.
+"""
+import hashlib
+import json
+import os
+import threading
+import time
+
+from openpilot.sunnypilot.system.eps_flash import ccp as C
+from openpilot.sunnypilot.system.eps_flash import checksums
+from openpilot.sunnypilot.system.eps_flash import patch as P
+from openpilot.sunnypilot.system.eps_flash import uds_flash as U
+from openpilot.sunnypilot.system.eps_flash import vbf as V
+
+ROOT = "/data/eps_flash"
+DRIVERS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "drivers")
+PATCH_DIRS = (os.path.join(os.path.dirname(os.path.abspath(__file__)), "patches"), os.path.join(ROOT, "patches"))
+
+STOCK_SHA256 = "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c"   # KSD5-3210X-C-00 / KJ01-3210X-A-00
+STOCK_F188 = "KSD5-3210X-C-00"
+BOOT_F188 = "KJ01-3210X-A-00"
+MAX_CYCLES = 90
+
+# Car battery as pandaStates.voltage reads it, minimum over the last 10 s. This car's segment starts in
+# device_data (40 segments, 32 starting with the engine off, read 2026-12-06): engine off, ignition on reads
+# 11.84-12.45 V before cranking (median 12.12 V), cranking dips to 8.8-10.2 V, and with the engine running the
+# segment medians are 12.56-13.79 V (Mazda's variable-voltage alternator). 12.5 V therefore refuses a rested
+# battery with the engine off and passes a running engine or a charger; a battery still carrying surface charge
+# right after a drive can also pass. A read-only backup runs on the battery but stops below the floor.
+VOLTAGE_ERASE_MV = 12500
+VOLTAGE_BACKUP_MV = 12000
+VOLTAGE_BACKUP_FLOOR_MV = 11500
+
+CONFIRM_TIMEOUT_S = 60.0
+
+
+KIT_BLOCKS = ((0x30000, 0x40000), (0x40000, 0x50000), (0x50000, 0x60000))
+POWER_CYCLE = ("The EPS stays in its boot (no power steering). Switch the ignition off, wait 10 s, switch it on, " +
+               "then come back here")
+
+
+class Abort(Exception):
+  """Stops the session with a message for the page. fatal: an erase had started; the unit sits in its boot and
+  the only way on is a power cycle, then Resume / Release / Repair."""
+
+  def __init__(self, msg, fatal=False):
+    super().__init__(msg)
+    self.fatal = fatal
+
+
+def sha256(b: bytes) -> str:
+  return hashlib.sha256(bytes(b)).hexdigest()
+
+
+def _write_json(path: str, obj) -> None:
+  tmp = path + ".tmp"
+  with open(tmp, "w") as f:
+    json.dump(obj, f, indent=1)
+    f.flush()
+    os.fsync(f.fileno())
+  os.replace(tmp, path)
+
+
+def _read_json(path: str, default):
+  try:
+    with open(path) as f:
+      return json.load(f)
+  except (OSError, ValueError):
+    return default
+
+
+def unit_key(vin: str | None) -> str:
+  vin = (vin or "").strip()
+  return vin if vin and vin.isalnum() and vin != "0" * len(vin) else "unknown-vin"
+
+
+class Store:
+  def __init__(self, root: str = ROOT, unit: str = "unknown-vin"):
+    self.root = root
+    self.unit_dir = os.path.join(root, unit)
+    self.dumps = os.path.join(self.unit_dir, "dumps")
+    self.logs = os.path.join(self.unit_dir, "logs")
+    for d in (self.dumps, self.logs):
+      os.makedirs(d, exist_ok=True)
+    self.backup_path = os.path.join(self.unit_dir, "backup.json")
+    self.journal_path = os.path.join(self.unit_dir, "journal.json")
+    self.cycles_path = os.path.join(self.unit_dir, "erase_cycles.json")
+
+  def backups(self) -> list[dict]:
+    return _read_json(self.backup_path, [])
+
+  def add_backup(self, entry: dict) -> None:
+    _write_json(self.backup_path, self.backups() + [entry])
+
+  def journal(self) -> dict | None:
+    return _read_json(self.journal_path, None)
+
+  def set_journal(self, j: dict) -> None:
+    _write_json(self.journal_path, j)
+
+  def cycles(self) -> dict[str, int]:
+    return _read_json(self.cycles_path, {}).get("erase_cycles", {})
+
+  def read_dump(self, entry: dict) -> bytes:
+    with open(os.path.join(self.dumps, entry["code"]), "rb") as f:
+      b = f.read()
+    if sha256(b) != entry["code_sha256"]:
+      raise Abort(f"dump {entry['code']} no longer has its recorded sha256")
+    return b
+
+  def restore_entry(self, result_shas=()) -> dict | None:
+    """The unit's own first dump that is not a known patch result: what Restore writes back."""
+    for e in self.backups():
+      if e.get("code_ok") and e["code_sha256"] not in set(result_shas):
+        return e
+    return None
+
+
+def load_patches(dirs=PATCH_DIRS) -> list[tuple[str, dict]]:
+  out = []
+  for d in dirs:
+    if not os.path.isdir(d):
+      continue
+    for n in sorted(os.listdir(d)):
+      if n.endswith(".json"):
+        try:
+          out.append((os.path.join(d, n), P.load(os.path.join(d, n))))
+        except (OSError, ValueError, P.PatchError):
+          continue
+  return out
+
+
+def drivers() -> tuple[bytes, bytes]:
+  """Production and guard driver VBFs from the shipped blobs (allow-listed by sha256 in vbf.DRIVER_ALLOW)."""
+  out = []
+  for n in ("flashdrv.bin", "flashdrv_guard.bin"):
+    with open(os.path.join(DRIVERS, n), "rb") as f:
+      out.append(V.build_driver_vbf(f.read()))
+  return out[0], out[1]
+
+
+class Status:
+  """What the page shows. publish() is called with a snapshot, rate-limited by the daemon."""
+
+  def __init__(self, log_path: str | None = None, keep_lines: int = 8):
+    self.lock = threading.Lock()
+    self.d: dict = {"state": "idle", "step": "", "result": None, "blocks": {}, "lines": [], "progress": None}
+    self.keep_lines = keep_lines
+    self.log_path = log_path
+    self._f = open(log_path, "a") if log_path else None
+    self.t0 = time.monotonic()
+
+  def set(self, **kw) -> None:
+    with self.lock:
+      self.d.update(kw)
+
+  def block(self, a: int, **kw) -> None:
+    with self.lock:
+      self.d["blocks"].setdefault(f"0x{a:05X}", {}).update(kw)
+
+  def line(self, msg: str) -> None:
+    stamp = time.strftime("%H:%M:%S")
+    with self.lock:
+      self.d["lines"] = (self.d["lines"] + [f"{stamp} {msg}"])[-self.keep_lines:]
+    if self._f:
+      self._f.write(f"{stamp} {msg}\n")
+      self._f.flush()
+
+  def snapshot(self) -> dict:
+    with self.lock:
+      return json.loads(json.dumps(self.d))
+
+  def close(self):
+    if self._f:
+      self._f.close()
+      self._f = None
+
+
+class Ctx:
+  """What an action needs. gates(min_mv) -> list of unmet conditions; confirm(summary) -> bool (blocks up
+  to CONFIRM_TIMEOUT_S); cancelled() -> bool; set_lock(bool) persists the angle-mode lockout."""
+
+  def __init__(self, transport, store: Store, status: Status, patches: list, gates, confirm, cancelled, set_lock,
+               clock_sleep=None):
+    self.tr = transport
+    self.store = store
+    self.status = status
+    self.patches = patches
+    self.gates = gates
+    self.confirm = confirm
+    self.cancelled = cancelled
+    self.set_lock = set_lock
+    self.sleep = clock_sleep or transport.sleep
+
+
+def result_shas(patches) -> set[str]:
+  return {p["result_sha256"] for _, p in patches}
+
+
+def usable_patch(patches, stock_sha: str, hardware: bool):
+  """The one patch for this stock image. Test-only patches never go to a hardware transport."""
+  cands = [(path, p) for path, p in patches if p["stock_sha256"] == stock_sha]
+  if hardware:
+    cands = [(path, p) for path, p in cands if not p["test_only"]]
+  if len(cands) != 1:
+    return None, ("no patch for this image" if not cands else f"{len(cands)} patches for this image: keep one")
+  return cands[0], None
+
+
+# ------------------------------------------------------------------ identity
+
+def identify(ctx: Ctx, listen_s: float = 0.0) -> dict:
+  """F188 (and F111 in the app, D100 in the boot) over UDS; optionally the angle image's 0x6B3 IDENT page."""
+  log = U.Log(lambda line: None)
+  uds = U.Uds(ctx.tr, log)
+  out = {"where": "none", "f188": None, "t": time.strftime("%Y-%m-%d %H:%M:%S")}
+  try:
+    r = uds.request(b"\x22\xF1\x88", p2_s=0.3, retries=2)
+  except (U.Timeout, U.FlashError):
+    return out
+  if r[:3] != b"\x62\xF1\x88":
+    return out
+  f188 = r[3:].rstrip(b"\0").decode("latin1")
+  out["f188"] = f188
+  if f188 == BOOT_F188:
+    out["where"] = "boot"
+    try:
+      d = uds.request(b"\x22\xD1\x00", p2_s=0.3, retries=1)
+      out["d100"] = d[3] if d[:3] == b"\x62\xD1\x00" and len(d) > 3 else None
+    except (U.Timeout, U.FlashError):
+      out["d100"] = None
+  elif f188.startswith("KSD5"):
+    out["where"] = "app"
+    out["modified"] = "+" in f188
+  else:
+    out["where"] = "other"
+  if listen_s and out["where"] == "app" and hasattr(ctx.tr, "listen"):
+    for _, d in ctx.tr.listen({0x6B3}, listen_s):
+      if len(d) >= 7 and d[1] >> 5 == 0:     # page IDENT
+        out["build"], out["cal_id"] = d[4], int.from_bytes(d[5:7], "big")
+        break
+  return out
+
+
+# ------------------------------------------------------------------ offers
+
+def offers(identity: dict | None, store: Store, patches: list, hardware: bool) -> dict:
+  """Which actions the page offers, and why the others are not. Pure: no CAN."""
+  out = {"backup": False, "flash": False, "restore": False, "resume": False, "release": False, "repair": False, "why": {}}
+  backups = store.backups()
+  rs = result_shas(patches)
+  restore_e = store.restore_entry(rs)
+  where = (identity or {}).get("where", "none")
+  if where == "app":
+    out["backup"] = True
+  else:
+    out["why"]["backup"] = "the EPS application must answer (CCP backup)"
+  latest = backups[-1] if backups else None
+  stock_backup = next((e for e in backups if e.get("code_ok") and e["code_sha256"] == STOCK_SHA256), None)
+  if where == "boot":
+    j = store.journal() or {}
+    lock = j.get("lock_refusal")
+    out["why"]["flash"] = "the unit is in its boot: only Resume or Restore"
+    if lock == "first":
+      # the same erase would be refused again: Release (nothing was erased) is the only way on
+      out["release"] = restore_e is not None
+      out["why"]["resume"] = out["why"]["restore"] = "the first erase was refused (lock bit?): Release"
+      return out
+    if lock == "later":
+      out["repair"] = restore_e is not None
+      out["why"]["resume"] = out["why"]["restore"] = "a later erase was refused (lock bit?): Repair"
+      return out
+    out["resume"] = bool(j) and restore_e is not None
+    if not out["resume"]:
+      out["why"]["resume"] = "no journal of an earlier flash, or no own dump"
+    out["restore"] = restore_e is not None
+    if not out["restore"]:
+      out["why"]["restore"] = "no dump of this unit to restore"
+    return out
+  if where != "app":
+    out["why"]["flash"] = out["why"]["restore"] = "the EPS does not answer"
+    return out
+  if identity.get("modified"):
+    out["restore"] = restore_e is not None and identity.get("verified") is True
+    if restore_e is None:
+      out["why"]["restore"] = "no dump of this unit taken before it was modified"
+    elif not out["restore"]:
+      out["why"]["restore"] = "its nine entries do not equal a known patch result (read EPS checks them)"
+    out["why"]["flash"] = "the EPS already runs a modified image"
+    return out
+  out["why"]["restore"] = "the EPS runs its stock image"
+  if identity.get("f188") != STOCK_F188:
+    out["why"]["flash"] = f"F188 {identity.get('f188')} is not {STOCK_F188}"
+  elif stock_backup is None:
+    out["why"]["flash"] = ("back up first" if latest is None else
+                           "this unit's dump is not the stock image the patch applies to: never flashed")
+  else:
+    cand, why = usable_patch(patches, STOCK_SHA256, hardware)
+    if cand is None:
+      out["why"]["flash"] = why
+    else:
+      p = cand[1]
+      out["flash"] = True
+      out["patch"] = {k: p.get(k) for k in ("name", "result_sha256", "result_f188", "test_only")}
+  return out
+
+
+# ------------------------------------------------------------------ backup
+
+def _check_gates(ctx: Ctx, min_mv: int) -> None:
+  bad = ctx.gates(min_mv)
+  if bad:
+    raise Abort("not now: " + "; ".join(bad))
+
+
+def run_backup(ctx: Ctx) -> dict:
+  st = ctx.status
+  _check_gates(ctx, VOLTAGE_BACKUP_MV)
+  ident = identify(ctx)
+  st.set(identity=ident)
+  if ident["where"] != "app":
+    raise Abort("the EPS application does not answer: CCP backup needs it running")
+  ts = time.strftime("%Y%m%d-%H%M%S")
+  reader = C.CcpReader(ctx.tr, log=st.line, cancelled=lambda: ctx.cancelled() or _low_battery(ctx))
+  st.set(step="CCP connect")
+  try:
+    reader.connect()
+  except C.CcpError as e:
+    raise Abort(f"CCP CONNECT: {e}") from e
+  passes = {}
+  for kind, (start, n) in (("code", C.CODE), ("data", C.DATA)):
+    for i in (1, 2):
+      st.set(step=f"reading {kind} flash, pass {i} of 2", progress={"done": 0, "total": n, "what": f"{kind} {i}/2"})
+      t0 = time.monotonic()
+      try:
+        b = reader.read(start, n, progress=lambda d, t, k=kind, i=i: st.set(progress={"done": d, "total": t, "what": f"{k} {i}/2"}))
+      except C.Cancelled:
+        raise Abort(f"backup stopped (cancelled, or the battery fell below {VOLTAGE_BACKUP_FLOOR_MV / 1000:.1f} V)") from None
+      except C.CcpError as e:
+        raise Abort(f"CCP read of {kind} flash failed: {e}") from e
+      name = f"{ts}_{kind}_{i}.bin"
+      with open(os.path.join(ctx.store.dumps, name), "wb") as f:
+        f.write(b)
+      passes[(kind, i)] = (name, b)
+      st.line(f"{kind} pass {i}: {len(b)} bytes, sha256 {sha256(b)[:16]}, {time.monotonic() - t0:.0f} s, restarts {reader.restarts}")
+  c1, c2 = passes[("code", 1)][1], passes[("code", 2)][1]
+  d1, d2 = passes[("data", 1)][1], passes[("data", 2)][1]
+  if c1 != c2:
+    raise Abort("the two code passes differ: dumps kept, nothing recorded as a backup")
+  bad = [r[0] for r in checksums.report(c1) if not r[-1]]
+  code_ok = not bad
+  unstable = [i for i in range(0, len(d1), C.DF_BLOCK) if d1[i:i + C.DF_BLOCK] != d2[i:i + C.DF_BLOCK]]
+  if unstable:
+    st.line(f"data flash: {len(unstable)} blocks differ between passes, reading them again")
+    d3 = bytearray(d2)
+    for i in unstable:
+      d3[i:i + C.DF_BLOCK] = reader.read(C.DATA[0] + i, C.DF_BLOCK)
+    unstable = [i for i in unstable if d3[i:i + C.DF_BLOCK] != d2[i:i + C.DF_BLOCK]]
+  code_sha = sha256(c1)
+  rs = result_shas(ctx.patches)
+  kind = "stock" if code_sha == STOCK_SHA256 else "patch result" if code_sha in rs else "unknown image"
+  entry = {"ts": ts, "code": passes[("code", 1)][0], "code_2": passes[("code", 2)][0], "code_sha256": code_sha,
+           "code_ok": code_ok, "code_checks_failed": bad, "code_is": kind, "f188": ident["f188"],
+           "data": passes[("data", 1)][0], "data_2": passes[("data", 2)][0], "data_sha256": sha256(d1),
+           "data_unstable_blocks": [f"0x{i:04X}" for i in unstable]}
+  ctx.store.add_backup(entry)
+  msg = f"backup done: code {kind} ({code_sha[:16]}), checks {'pass' if code_ok else 'FAIL: ' + ', '.join(bad)}"
+  if unstable:
+    msg += f"; data flash blocks that read differently: {len(unstable)}"
+  st.line(msg)
+  st.line(f"copy {ctx.store.dumps} off the device and keep it")
+  return entry
+
+
+def _low_battery(ctx: Ctx) -> bool:
+  return bool(ctx.gates(VOLTAGE_BACKUP_FLOOR_MV, voltage_only=True))
+
+
+# ------------------------------------------------------------------ flash / restore / resume
+
+def plan_images(ctx: Ctx, direction: str) -> tuple[bytes, bytes, str]:
+  """(source, target, what) for direction 'flash' (stock dump -> patched) or 'restore' (patched -> own dump)."""
+  rs = result_shas(ctx.patches)
+  own = ctx.store.restore_entry(rs)
+  if own is None:
+    raise Abort("no dump of this unit: back up first")
+  own_img = ctx.store.read_dump(own)
+  hw = getattr(ctx.tr, "hardware", True)
+  if direction == "flash":
+    if own["code_sha256"] != STOCK_SHA256:
+      raise Abort("this unit's dump is not the stock image: never flashed")
+    cand, why = usable_patch(ctx.patches, STOCK_SHA256, hw)
+    if cand is None:
+      raise Abort(why)
+    path, p = cand
+    try:
+      tgt = P.apply(p, own_img)
+    except P.PatchError as e:
+      raise Abort(str(e)) from e
+    return own_img, tgt, os.path.basename(path)
+  # restore: the unit holds a patch result (or a mix of it and stock). The source names the image whose
+  # blocks are outside the rewritten ones; every patch changes only 0x30000-0x5FFFF, so any of them does.
+  cands = [(path, p) for path, p in ctx.patches if p["stock_sha256"] == own["code_sha256"]]
+  j = ctx.store.journal() or {}
+  cands.sort(key=lambda c: c[1]["result_sha256"] != j.get("target_sha256"))
+  if not cands:
+    raise Abort("no patch file for this unit's image on the device: the restore source cannot be rebuilt")
+  path, p = cands[0]
+  try:
+    src = P.apply(p, own_img)
+  except P.PatchError as e:
+    raise Abort(str(e)) from e
+  return src, own_img, "own dump " + own["ts"]
+
+
+def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = False) -> dict:
+  st = ctx.status
+  if direction not in ("flash", "restore"):
+    raise Abort(direction)
+  _check_gates(ctx, VOLTAGE_ERASE_MV)
+  src, tgt, what = plan_images(ctx, direction)
+  ident = identify(ctx)
+  st.set(identity=ident)
+  if ident["where"] == "boot":
+    resume = True
+    lock = (ctx.store.journal() or {}).get("lock_refusal")
+    if lock:
+      raise Abort(f"the last stop was a refused erase ({lock}): the same erase would be refused again; use "
+                  + ("Release" if lock == "first" else "Repair"), fatal=True)
+  elif ident["where"] == "app":
+    if resume:
+      raise Abort("the EPS application is running: nothing to resume")
+    if direction == "flash" and ident["f188"] != STOCK_F188:
+      raise Abort(f"the EPS reports {ident['f188']}, not {STOCK_F188}")
+    if direction == "restore" and not ident.get("modified"):
+      raise Abort("the EPS reports its stock F188: nothing to restore")
+  elif not recovered:
+    raise Abort("the EPS does not answer")
+  if resume and not recovered and ident.get("d100") not in (1, None):
+    raise Abort("the EPS is still in an earlier programming session: switch the ignition off, wait 10 s, " +
+                "switch it on again, then Resume")
+  allow_resume = resume or direction == "restore"
+  app_vbf = V.build_app_vbf(src, tgt)
+  drv, guard = drivers()
+  tgt_pn = V.part_number(tgt)
+  j = {"direction": direction, "what": what, "source_sha256": sha256(src), "target_sha256": sha256(tgt),
+       "target_f188": tgt_pn, "phase": "started", "resume": resume, "ts": time.strftime("%Y%m%d-%H%M%S")}
+  ctx.store.set_journal(j)
+  ctx.set_lock(True)
+  st.set(step="pre-flight", plan={"direction": direction, "what": what, "to": tgt_pn,
+                                  "blocks": [f"0x{a:05X}" for a, _ in V.plan(src, tgt)[1]]})
+
+  on_event = _on_event(ctx, j)
+
+  def confirm(plan):
+    bad = ctx.gates(VOLTAGE_ERASE_MV)
+    if bad:
+      st.line("not erasing: " + "; ".join(bad))
+      return False
+    cyc = {f"0x{a:05X}": ctx.store.cycles().get(f"0x{a:05X}", 0) for a, _ in plan.erase}
+    st.set(state="await_confirm", step="pre-flight passed: confirm the erase",
+           confirm={"erase": [f"0x{a:05X}" for a, _ in plan.erase], "cycles": cyc, "from": plan.src_pn, "to": plan.tgt_pn})
+    ok = ctx.confirm({"erase": [a for a, _ in plan.erase], "cycles": cyc})
+    st.set(state="running", confirm=None)
+    st.line("erase confirmed" if ok else "erase not confirmed: nothing erased")
+    return ok
+
+  f = U.EpsFlasher(ctx.tr, log_sink=None, manifest_path=ctx.store.cycles_path, max_cycles=MAX_CYCLES, on_event=on_event)
+  _run_flasher(ctx, f, j, lambda: f.flash(app_vbf, drv, src, src, allow_resume=allow_resume, confirm=confirm,
+                                          guard_driver_vbf=guard, recovered=recovered))
+  return _finish(ctx, f, j, tgt, tgt_pn)
+
+
+def _on_event(ctx: Ctx, j: dict):
+  st = ctx.status
+
+  def on_event(kind, **kw):
+    if kind == "log":
+      st.line(kw["msg"])
+    elif kind == "erase_count":
+      st.block(kw["block"], cycles=kw["n"])
+    elif kind == "erase":
+      st.set(step=f"erasing 0x{kw['block']:05X}")
+      st.block(kw["block"], state="erasing")
+    elif kind == "erased":
+      st.block(kw["block"], state="erased")
+      j["phase"] = "erased"
+      ctx.store.set_journal(j)
+    elif kind == "download":
+      if kw["block"] != V.DRIVER_ADDR:
+        st.set(step=f"writing 0x{kw['block']:05X}", progress={"done": kw["done"], "total": kw["total"], "what": f"0x{kw['block']:05X}"})
+        st.block(kw["block"], state="writing", done=kw["done"], total=kw["total"])
+    elif kind == "crc" and kw["block"] != V.DRIVER_ADDR:
+      st.block(kw["block"], crc=f"{kw['got']:04X}", want=f"{kw['want']:04X}", state="written" if kw["got"] == kw["want"] else "CRC MISMATCH")
+  return on_event
+
+
+def _lock_refusal(e, f) -> str | None:
+  """'first' / 'later' when the driver refused an erase (NRC 0x72 to 31 01 FF00: a lock bit or the FCU)."""
+  if isinstance(e, U.NegativeResponse) and "NRC 0x72 to SID 0x31" in str(e):
+    return "later" if f.erased_session else "first"
+  return None
+
+
+def _run_flasher(ctx: Ctx, f, j: dict, fn) -> None:
+  """Runs fn (an EpsFlasher call that may erase). A stop before any erase: the application comes back by itself
+  (S3) and the lock is cleared. A stop after an erase is fatal: journal, power-cycle text, never retried here."""
+  st = ctx.status
+  try:
+    fn()
+    return
+  except Exception as e:
+    # a raw Timeout or NegativeResponse carries the class default (False): the flasher's own flag decides
+    erased = f.erased or getattr(e, "erased", False)
+    err = str(e) if isinstance(e, U.FlashError) else f"{type(e).__name__}: {e}"
+    j["phase"] = "aborted after erase" if erased else "aborted before erase"
+    j["error"] = err
+    j["erased_blocks"] = [f"0x{a:05X}" for a in sorted(f.erased_session)]
+    lock = _lock_refusal(e, f)
+    if lock:
+      j["lock_refusal"] = lock
+    ctx.store.set_journal(j)
+  if not erased:
+    # no "Writ": after S3 (5 s without requests) the boot restarts the unchanged application
+    ctx.sleep(6.0)
+    back = identify(ctx)
+    st.set(identity=back)
+    if back["where"] == "app":
+      ctx.set_lock(False)
+    raise Abort(f"stopped, nothing erased: {err}")
+  if lock == "first":
+    raise Abort(f"FATAL: {err}. The driver refused the FIRST erase (0x50000; lock bit?): nothing is erased, but the " +
+                f"boot has set \"Writ\". {POWER_CYCLE} and run Release.", fatal=True)
+  if lock == "later":
+    raise Abort(f"FATAL: {err}. The driver refused an erase after {', '.join(j['erased_blocks'])} had been erased " +
+                f"(lock bit on a later block?). {POWER_CYCLE} and run Repair.", fatal=True)
+  raise Abort(f"FATAL: stopped after an erase: {err}. {POWER_CYCLE} and Resume (or Restore).", fatal=True)
+
+
+def _finish(ctx: Ctx, f, j: dict, tgt: bytes, tgt_pn: str) -> dict:
+  """After the last 0304 / 11 01: the application must report tgt_pn AND all nine entries must equal tgt
+  (F188 alone is never trusted). Only then the journal is done and the lock cleared."""
+  st = ctx.status
+  j["phase"] = "written"
+  ctx.store.set_journal(j)
+  st.set(step="waiting for the application")
+  ok = f.check_after(tgt_pn, wait_s=30.0)
+  back = identify(ctx)
+  st.set(identity=back)
+  if not (ok and back["where"] == "app" and back["f188"] == tgt_pn):
+    j["phase"] = "written, application not confirmed"
+    ctx.store.set_journal(j)
+    raise Abort(f"written, but the application did not report {tgt_pn}: angle mode stays locked")
+  st.set(step="CRC of all nine entries against the target")
+  bad = verify_image(ctx, tgt, "target")
+  if bad:
+    j["phase"] = "written, entries differ"
+    ctx.store.set_journal(j)
+    raise Abort(f"the application reports {tgt_pn} but {', '.join(bad)} differ from the target: angle mode stays " +
+                "locked; send the log")
+  j["phase"] = "done"
+  ctx.store.set_journal(j)
+  ctx.set_lock(False)
+  back = identify(ctx)
+  st.set(identity={**back, "verified": True})
+  st.line(f"done: the EPS application reports {tgt_pn} and all nine entries equal the target")
+  return j
+
+
+def _leave_programming(ctx: Ctx, f) -> None:
+  """10 01 then 11 01 back to whatever the flash holds (the kit's verify step). The boot may restart on 10 01
+  already, so an unanswered 11 01 is expected."""
+  r = f.uds.request(b"\x10\x01")
+  U.expect(r, [0x50, 0x01], "10 01")
+  try:
+    r = f.uds.request(b"\x11\x01")
+    U.expect(r, [0x51, 0x01], "11 01")
+  except U.Timeout:
+    pass
+  f.uds.keepalive_on = False
+  ctx.sleep(2.5)
+
+
+def crc_entries(ctx: Ctx, img: bytes) -> dict:
+  """{(a, b): (unit CRC-16, img CRC-16)} for all nine table entries, from the application or the boot, without
+  any erase. Needs the boot's programming session and the production driver (FF01)."""
+  img = bytes(img)
+  V.use_image(img)
+  drv, _ = drivers()
+  f = U.EpsFlasher(ctx.tr, log_sink=None, manifest_path=ctx.store.cycles_path, max_cycles=MAX_CYCLES,
+                   on_event=_on_event(ctx, {}))
+  where, _ = f.identify()
+  if where == "app":
+    f.enter_programming()
+    f.check_boot()
+    f.unlock()
+  else:
+    if f.read_did(0xD100) != b"\x01":
+      raise Abort("the boot is still in an earlier programming session: power-cycle first (nothing erased)",
+                  fatal=True)
+    f.enter_programming_boot()
+  dp = V.parse_vbf(drv)
+  f.load_driver(dp, V.driver_role(dp.blocks[0][1], False))
+  out = {}
+  for e in V.MEM_TABLE:
+    out[e] = (f.range_crc(*e), V.crc16(V.to_file_form(e[0], img[e[0]:e[1]])))
+    verdict = "ok" if out[e][0] == out[e][1] else f"DIFFERS (want {out[e][1]:04X})"
+    ctx.status.line(f"0x{e[0]:05X}-0x{e[1] - 1:05X} CRC {out[e][0]:04X} {verdict}")
+  _leave_programming(ctx, f)
+  return out
+
+
+def verify_image(ctx: Ctx, img: bytes, name: str) -> list[str]:
+  """Entries that differ from img (empty: all nine equal). 0x0-0x7FFF is not visible from the boot."""
+  c = crc_entries(ctx, img)
+  bad = [f"0x{a:05X}-0x{b - 1:05X}" for (a, b), (got, want) in c.items() if got != want]
+  ctx.status.line(f"all nine entries equal the {name}" if not bad else f"{len(bad)} entries differ from the {name}")
+  return bad
+
+
+def expected_targets(ctx: Ctx) -> list[tuple[str, bytes]]:
+  """What a modified unit should hold: each patch applied to this unit's own stock dump, the journal's first."""
+  own = ctx.store.restore_entry(result_shas(ctx.patches))
+  if own is None:
+    return []
+  img = ctx.store.read_dump(own)
+  j = ctx.store.journal() or {}
+  out = []
+  for path, p in sorted(ctx.patches, key=lambda c: c[1]["result_sha256"] != j.get("target_sha256")):
+    if p["stock_sha256"] == own["code_sha256"]:
+      try:
+        out.append((os.path.basename(path), P.apply(p, img)))
+      except P.PatchError:
+        continue
+  return out
+
+
+def identify_full(ctx: Ctx, listen_s: float = 0.0) -> dict:
+  """identify(), and for an application reporting a modified F188 a CRC of all nine entries against the expected
+  patch result: verified True only when they all match (F188 alone is never trusted)."""
+  ident = identify(ctx, listen_s)
+  if ident["where"] == "app" and ident.get("modified"):
+    ident["verified"] = False
+    for name, img in expected_targets(ctx):
+      if not verify_image(ctx, img, name):
+        ident["verified"], ident["image"] = True, name
+        break
+    back = identify(ctx)
+    ident["where"] = back["where"]
+  return ident
+
+
+def release_writ(ctx: Ctx) -> dict:
+  """The driver refused the first erase: nothing erased, "Writ" set. Clears it without an erase once every entry
+  equals the journal's source image (uds_flash.release_writ_unchanged, review L5)."""
+  _check_gates(ctx, VOLTAGE_ERASE_MV)
+  j = ctx.store.journal() or {}
+  if j.get("lock_refusal") != "first":
+    raise Abort("Release is only for a unit whose first erase was refused")
+  src, _, _ = plan_images(ctx, j["direction"])
+  if sha256(src) != j.get("source_sha256"):
+    raise Abort("the journal's source image cannot be rebuilt on this device")
+  drv, _ = drivers()
+  f = U.EpsFlasher(ctx.tr, log_sink=None, manifest_path=ctx.store.cycles_path, max_cycles=MAX_CYCLES,
+                   on_event=_on_event(ctx, j))
+  try:
+    f.release_writ_unchanged(drv, src)
+  except U.FlashError as e:
+    raise Abort(f"not released: {e}", fatal=True) from e
+  ctx.sleep(3.0)
+  back = identify_full(ctx)
+  ctx.status.set(identity=back)
+  if back["where"] == "app" and (not back.get("modified") or back.get("verified")):
+    j["phase"] = "released"
+    ctx.store.set_journal(j)
+    ctx.set_lock(False)
+    return j
+  raise Abort(f"released, but the EPS reports {back.get('f188')} ({back['where']})")
+
+
+def repair_changed(ctx: Ctx, recovered: bool = False) -> dict:
+  """A later erase was refused (lock bit): CRC all nine entries against the unit's own dump, refuse if anything
+  outside 0x30000-0x5FFFF differs, then rewrite only the kit blocks that differ (0x50000 always)."""
+  _check_gates(ctx, VOLTAGE_ERASE_MV)
+  st = ctx.status
+  ident = identify(ctx)
+  st.set(identity=ident)
+  if ident["where"] != "boot":
+    raise Abort("Repair is only for a unit left in its boot; the application answers, so use Restore")
+  own = ctx.store.restore_entry(result_shas(ctx.patches))
+  if own is None:
+    raise Abort("no dump of this unit to repair from")
+  dump = ctx.store.read_dump(own)
+  c = crc_entries(ctx, dump)
+  outside = [e for e, (g, w) in c.items() if e not in KIT_BLOCKS and g != w]
+  if outside:
+    raise Abort("entries outside 0x30000-0x5FFFF differ from the unit dump: not touching them; send the log " +
+                "(nothing erased)", fatal=True)
+  changed = [e for e in KIT_BLOCKS if c[e][0] != c[e][1]]
+  if not changed:
+    raise Abort("every entry equals the unit dump: run Release instead (nothing erased)", fatal=True)
+  st.line("rewriting from the unit dump: " + ", ".join(f"0x{a:05X}" for a, _ in changed) + " (0x50000 always)")
+  app_vbf = V.build_app_vbf(dump, dump, blocks=[a for a, _ in changed])
+  drv, guard = drivers()
+  tgt_pn = V.part_number(dump)
+  j = {"direction": "restore", "what": "repair from own dump " + own["ts"], "source_sha256": own["code_sha256"],
+       "target_sha256": own["code_sha256"], "target_f188": tgt_pn, "phase": "started", "resume": True,
+       "repair": [f"0x{a:05X}" for a, _ in changed], "ts": time.strftime("%Y%m%d-%H%M%S")}
+  ctx.store.set_journal(j)
+  ctx.set_lock(True)
+
+  def confirm(plan):
+    bad = ctx.gates(VOLTAGE_ERASE_MV)
+    if bad:
+      st.line("not erasing: " + "; ".join(bad))
+      return False
+    cyc = {f"0x{a:05X}": ctx.store.cycles().get(f"0x{a:05X}", 0) for a, _ in plan.erase}
+    st.set(state="await_confirm", step="repair: confirm the erase",
+           confirm={"erase": [f"0x{a:05X}" for a, _ in plan.erase], "cycles": cyc, "from": "boot", "to": tgt_pn})
+    ok = ctx.confirm({"erase": [a for a, _ in plan.erase], "cycles": cyc})
+    st.set(state="running", confirm=None)
+    return ok
+  f = U.EpsFlasher(ctx.tr, log_sink=None, manifest_path=ctx.store.cycles_path, max_cycles=MAX_CYCLES,
+                   on_event=_on_event(ctx, j))
+  _run_flasher(ctx, f, j, lambda: f.flash(app_vbf, drv, dump, dump, allow_resume=True, confirm=confirm,
+                                          guard_driver_vbf=guard, recovered=recovered))
+  return _finish(ctx, f, j, dump, tgt_pn)
+
+
+def recover_and_resume(ctx: Ctx, direction: str, window_s: float = 60.0) -> dict:
+  """The unit does not answer (an application that resets itself): spam the boot's start-up window while
+  the driver switches the ignition off and on, then resume."""
+  _check_gates(ctx, VOLTAGE_ERASE_MV)
+  ctx.status.set(step="switch the ignition off, wait 5 s, switch it on")
+  if not U.recover(ctx.tr, timeout_s=window_s, log_sink=ctx.status.line):
+    raise Abort("the boot's start-up window was not caught")
+  return run_flash(ctx, direction, resume=True, recovered=True)

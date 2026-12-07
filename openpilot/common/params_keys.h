@@ -312,6 +312,13 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // --- zoompilot params --- //
     {"CurveSpeedProfile", {PERSISTENT | BACKUP, INT, "1"}},  // curve planners' lateral ceiling: 0 Gentle, 1 Normal, 2 Sporty (curve_speed_profile.py)
     {"ExperimentalModeSetSpeed", {PERSISTENT | BACKUP, BOOL, "1"}},
+    // Mazda EPS flashing from the developer page (sunnypilot/system/eps_flash): the page's command, epsflashd's
+    // status, a session running (pandad: ELM327 offroad; hardwared: no onroad), and the angle-mode lockout that
+    // stays until the EPS application reports the expected image again
+    {"EpsFlashCommand", {CLEAR_ON_MANAGER_START, JSON}},
+    {"EpsFlashLock", {PERSISTENT, BOOL, "0"}},
+    {"EpsFlashSession", {CLEAR_ON_MANAGER_START, BOOL, "0"}},
+    {"EpsFlashStatus", {CLEAR_ON_MANAGER_START, JSON}},
     {"LaneCenterUI", {PERSISTENT | BACKUP, BOOL, "1"}},  // lane center assist's gauge on the 3X
     {"LaneChangeSmoothing", {PERSISTENT | BACKUP, INT, "0"}},
     {"LiveTorqueParametersSP", {PERSISTENT | DONT_LOG, BYTES}},
