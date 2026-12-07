@@ -385,7 +385,11 @@ def hardware_thread(end_event, hw_queue) -> None:
     startup_conditions["not_flashing_chestnut"] = not chestnut.flashing
     startup_conditions["not_flashing_eps"] = not params.get_bool("EpsFlashSession")
     # the EPS firmware page holds the device offroad while it is on screen (its heartbeat, at most 3 s old)
-    startup_conditions["not_on_eps_page"] = not eps_page_holds(params.get("EpsFlashPage"), time.monotonic())
+    # also an onroad condition: opened while parked onroad, the page takes the device offroad like Force Offroad
+    # (startup conditions are only read before the start)
+    eps_page = eps_page_holds(params.get("EpsFlashPage"), time.monotonic())
+    startup_conditions["not_on_eps_page"] = not eps_page
+    onroad_conditions["not_on_eps_page"] = not eps_page
 
     # user-forced status
     offroad_mode = params.get_bool("OffroadMode")
