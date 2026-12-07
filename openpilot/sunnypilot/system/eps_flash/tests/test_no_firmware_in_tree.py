@@ -21,8 +21,8 @@ ROOT = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=Tr
                       cwd=os.path.dirname(os.path.abspath(__file__))).stdout.strip()
 STOCK = os.environ.get("EPS_STOCK_IMAGE", "/Volumes/Transcend/Developer/mazda_re/modules/eps/ksd5/in/2025CX5_EPS.bin")
 TARGET = os.environ.get("EPS_TARGET_IMAGE", os.path.expanduser(
-  "~/Developer/experiments/sunnypilot_proj/zoompilot-research/eps_angle/builder/out/final251_A/" +
-  "TEST-ONLY-NOT-FOR-CAR_ksd5-m1_b08_cal_target_r5_39f79560ef12.bin"))
+  "~/Developer/experiments/sunnypilot_proj/zoompilot-research/eps_angle/builder/out/car_m1/" +
+  "ksd5-m1_b0a_cal_target_r5_a2785ae31f5e.bin"))
 IMAGE_SIZES = {0x60000, 0x8000}
 MIN_RUN = 64          # bytes of the image in a row (raw bytes: a patch file holds its runs as hex text)
 KEY = 8               # 8-byte keys at every 8th offset of the image: any MIN_RUN match holds at least one whole
