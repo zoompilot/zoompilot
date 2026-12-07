@@ -24,7 +24,7 @@ class TorqueParamsOverride(LatControlTorqueExtZP, LatControlTorqueExtOverride):
 
   def __init__(self, CP):
     LatControlTorqueExtOverride.__init__(self, CP)
-    self.lac_torque = SimpleNamespace(steer_max=1.0, pid=PIDController(1.0, 0.1))
+    self.lac_torque = SimpleNamespace(steer_max=1.0, pid=PIDController(1.0, 0.1), dt=0.01)
     self._pid = PIDController(1.0, 0.1)
     LatControlTorqueExtZP.__init__(self, CP)
 

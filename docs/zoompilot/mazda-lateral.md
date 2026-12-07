@@ -301,6 +301,102 @@ stuck 12 deg short at 1 m/s, hence the climb back at 2. Halving the fitted visco
 cycles; adding damping on rate helps only partly and is not shipped. The integrator stays frozen
 below 5 m/s, as upstream has it.
 
+## Stopping the wheel on target (built 2026-12-06, simulated, on-car pending)
+
+Route 00000173 (2026-12-06, tune v1, big model): handed back 300 and 420 deg out at 3.6 and
+4.9 km/h with the plan near straight, the wheel came back at 304 and 462 deg/s and went 57 and
+70 deg past centre. Hands off at 5 to 7 km/h it wound to 179 deg for a request that peaked near
+94. After a pegged turn at 13 km/h it fell from 230 to 67 deg against a target near 165.
+
+The cause is the same each time. The controller reverses its command when the error changes
+sign, and the EPS takes torque off at 933 counts/s: full torque is still 1064 counts at the
+crossing and 612 counts 70 deg later.
+
+**What the firmware allows** (KSD5-3210X-C in the emulator, our own 0x243 request steps on drive
+00000279 at 28 km/h, `tools/mazda_long/wheel_stop/emu/fb.py` in zoompilot-research). The slew is
+the same in both directions, 931 to 934 counts/s, and applies to torque coming off as much as
+going on: a reversal from -972 counts crosses zero 1.04 s later. The output starts to move 12 to
+40 ms after the request does. The one term the firmware adds after the slew is the
+lateral-acceleration trim that 0x243 ANGLE_ENABLED switches on. With the bit set it is not
+rate limited (4700 counts/s seen) and raises no fault, but it is clamped to +-124 counts and
+follows the car's lateral-acceleration sensor, not the request (10.5 x ACC_Y against 1.43 x
+request): it sat at one clamp or the other for the whole run. It is no way round the slew. On
+stock firmware the torque cannot be taken off faster, so the reversal has to start earlier. The
+angle firmware (zoompilot-research `eps_angle/`) writes into that same post-slew slot and is the
+fix at the source.
+
+**The plant.** Eight routes (16a to 16e, 170, 171, 173), hands off, below 8 m/s, angles to
+420 deg: delivered torque = spring x angle + damping x rate + friction, with no inertia worth a
+term (the fit puts it at zero). Damping 2.5 counts per deg/s from 1.6 m/s, about 4.5 at walking
+pace; spring 3.5 to 12 counts/deg from 2 to 6.75 m/s; Coulomb friction 200 counts, breakaway up
+to 450. Driven open loop by the logged LKAS_EFFECTIVE it follows the logged wheel to 13 to 18 deg
+rms through 230 deg turns at 2.5 to 5 m/s, and reproduces the two hand-back overshoots (69 and
+82 deg for 57 and 70) with the walking-pace band fitted to them.
+
+The angle project's column family (65 h of this car, 13 members, inside +-90 deg,
+`eps_angle/plant/REPORT.md`) is the independent check. It also finds no identifiable inertia,
+and the same damping in fast motion (its fitted 4.2 to 11.5 counts per deg/s under-predicts peak
+rate by 1.3 to 1.7x; halved, it matches). Its spring is three times stiffer (12 to 19
+counts/deg): the wheel is stiffer near centre than at 200 deg. And it found that the damping
+that best fits one event does not carry to the next (more than 8x spread, not repeatable). So
+the prediction is scored against both, with damping from x0.3 to x2.4.
+
+**The term.** With torque coming off at the slew S, d(torque)/dt = -S = spring x rate + damping x
+d(rate)/dt, so a wheel turning at w stops after
+(damping/spring) x (w - (S/spring) ln(1 + spring w/S)) degrees, plus w x 0.1 s of loop delay.
+`WheelStopModel.travel` is that; the torque controller's proportional term acts on the angle the
+wheel will stop at rather than the one it is at (`LatControlTorqueExtZP.apply_wheel_stop_prediction`,
+logged as the PID's derivative). It uses the measured rate, so a wrong damping moves where the
+brake starts, not whether the wheel gets there: too little leaves some of today's overshoot,
+too much stops it early and the proportional term carries it in. Three rules keep it out of the
+way:
+
+- It works on the rate the wheel closes on its target, wheel rate minus the request's own. A
+  wheel keeping pace with a moving request gets nothing; on the wheel's rate alone, tracking a
+  turn-in lost 5 to 10 deg rms in the simulation. A request leaving a held wheel counts the
+  same way, which starts the unwind out of a pegged turn earlier.
+- Full to 3 m/s, gone by 4.5. The drive's failures were all at or below 3.6 m/s. Run to 8 m/s it
+  still helped on our plant, but on the angle project's family it cost v2 up to 6.5 deg rms
+  following a +-40 deg request at 5.5 to 7 m/s and left v1 short of a 50 deg step at 4.5 to
+  5.5 m/s. Replaying the eight routes through the controller, the command is identical on every
+  frame from 4.5 m/s up (about 89% of the active time).
+- Over that range it takes the place of the tune's derivative (v2's KD), which is the same brake
+  sized by hand. Both together stopped the wheel short and stepped it in.
+
+Not while the driver turns the wheel, and not under a torque-space override (jerk-aware, NNLC).
+
+**Every steer-to-zero EPS** (`get_wheel_stop_model` returns the model wherever `minSteerSpeed` is 0). The
+slew is the firmware's and the spring is each car's own tune (STEER_MAX x lateral acceleration
+per degree / latAccelFactor, floored at 3.5 counts/deg). The damping and that floor are this
+CX-5's: a CX-8, a CX-9 or a swapped EPS in an older body runs on them unmeasured.
+
+**Simulation** (real v1 and v2 tunes, the carcontroller's clip, slew and request steps, the EPS
+model at its 4 ms tick). On our plant, 99 hand-backs from 90 to 420 deg at 1 to 3 m/s across
+damping x0.3 to x2.4, spring x0.5 and x2, friction +-30%, 3x plant lag and 5 deg/s rate noise:
+
+| | overshoot, mean (max) | settled within 10 deg | torque reversals |
+|---|---|---|---|
+| v1 | 50.8 (138) to 2.0 (24) deg | 5.51 to 1.34 s | 3.2 to 0.2 |
+| v2 | 38.8 (130) to 1.9 (24) deg | 4.81 to 1.38 s | 2.8 to 0.2 |
+
+No case overshoots more. Five v2 cases, all at 3 m/s with a wheel lighter or stiffer than
+modelled, settle 0.3 to 0.6 s later where there was little overshoot to remove. On the angle
+project's family (hand-backs from 45 and 90 deg, 50 deg steps, a +-40 deg sine and a 70 deg ramp
+out and back, at 1.5 to 7 m/s, 13 members): v1 is worse in 0 of 325 and better in 95; v2 is
+worse in 8 and better in 52, the 8 all at 1.5 or 3 m/s and all by 0.2 to 0.3 s of settling or 1
+to 1.5 deg rms. Request shapes on our plant: the turn-in and cut-back of t = 118 s tracks at 36
+deg rms for 64 (v1) and 31 for 45 (v2); nothing above 4.5 m/s moves; a straight wheel held at 1
+to 6 m/s improves from 12.0 to 10.1 deg rms (v1) and 8.5 to 7.3 (v2).
+
+**What it does not fix.** A wheel pegged at the ceiling does not start back until the torque
+has fallen from 1144 to about 800 counts (0.25 to 0.5 s at the slew), and then follows the
+slewing torque at about 190 deg/s: straightening from 247 deg at 13 km/h takes about 1.9 s
+however it is commanded, and the model asked for it in 1.0 s on route 173 (t = 652 s). The
+prediction takes that exit from 87 to 74 deg rms on v1 and 68 to 64 on v2, no more. Only
+starting earlier helps (the plan further ahead than lateralDelay), or the slew itself (the angle
+firmware). The plant, the closed-loop rig, the family cross-check and the replay are in
+zoompilot-research `tools/mazda_long/wheel_stop/`.
+
 ## The car's own lane keep switched off (built 2026-10-03, on-car pending)
 
 The EPS applies no LKAS torque while the car's lane keep is off, so with MADS on that state is
@@ -707,6 +803,10 @@ cases in `test_mazda_dash_warning.py`.
 | `STEER_REFUSED_ALERT_T` | 1.0 s | non-delivery runs above 10 mph max 0.35 s on routes that never faulted, 3.7 s on the two that did | corpus |
 | `STEER_REFUSED_ALERT_MIN_SPEED` | 12 mph (5.36 m/s) | Honda's per-car minimums span 2 to 15 mph; route 148's fault began at 5.9 | 00000148 |
 | `LOW_SPEED_KP_SCALE_BP` / `_V` | x0.6 at 2 m/s, x0.4 at 3, x1 from 7.5 | ends the crawl limit cycle on the fitted stick-slip plant, robust to friction +-30%, 3x inertia | 16a to 16e, 2026-12-06 |
+| `WHEEL_STOP_DAMPING_LOOKUP` | 4.5 counts per deg/s at 0.75 m/s, 2.5 from 1.6 | least squares on hands-off moving frames; walking pace from the two hand-backs | 16a to 16e, 170, 171, 173 |
+| `WHEEL_STOP_SPRING_MIN` | 3.5 counts/deg | the fitted spring from 1.2 to 3 m/s, where the tune's own falls below it | same |
+| `WHEEL_STOP_LAG` | 0.1 s | the firmware answers a reversal in 12 to 40 ms (emulated); the rest is the loop's own delay. 0.08 to 0.12 score alike in simulation | firmware, simulation |
+| `WHEEL_STOP_SPEED_FADE` | x1 to 3 m/s, x0 from 4.5 | where both plant sets agree it helps; to 8 m/s it cost v2 tracking on the angle project's family | simulation |
 | `steerActuatorDelay` | 0.14 s | lagd starts at 0.34; CX-5 drives learn 0.30 to 0.34 | 30 CX-5 routes, 10-10 to 10-30 |
 | `steerRatio` (CX-5 2022) | 18.1 | paramsd learner, 2.9M samples | corpus |
 | `LKAS_LIMITS.DISABLE_SPEED` / `ENABLE_SPEED` | 45 / 52 kph | pre-2022 EPS lockout hysteresis | upstream |
