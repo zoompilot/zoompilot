@@ -286,6 +286,12 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.PERMANENT: NormalPermanentAlert("EPS Firmware Older Than openpilot", "Flash the matching EPS build",
                                        priority=Priority.MID),
   },
+  # An EPS flash or restore from the developer page has not ended with the EPS application reporting the
+  # expected image (sunnypilot/system/eps_flash, EpsFlashLock): steerUnavailable refuses steering, this
+  # says why and where to finish it.
+  EventNameZP.angleEpsFlashLocked: {
+    ET.PERMANENT: NormalPermanentAlert("EPS Flash Not Finished", "Resume or restore it in Developer settings", priority=Priority.MID),
+  },
   EventNameZP.angleEpsBuildNew: {
     ET.PERMANENT: NormalPermanentAlert("openpilot Older Than EPS Firmware", "Update openpilot", priority=Priority.MID),
   },

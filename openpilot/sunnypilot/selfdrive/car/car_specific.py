@@ -19,6 +19,7 @@ from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import FAILED_KEY
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 
 EventName = log.OnroadEvent.EventName
+EPS_FLASH_LOCK_KEY = "EpsFlashLock"    # sunnypilot/system/eps_flash: a flash or restore not finished
 EventNameSP = custom.OnroadEventSP.EventName
 EventNameZP = custom.OnroadEventZP.EventName
 GearShifter = structs.CarState.GearShifter
@@ -68,8 +69,12 @@ class CarSpecificEventsSP:
     self.angle_tracking_frame: int | None = None   # the last tracking trip
     self.angle_drop_frames: list[int] = []         # the sender's drops within the window
     self.angle_drop_alert = False
+    params = params or Params()
     # set by the stop that ended the last session; selfdrived starts fresh every session
-    self.stock_cruise_failed = (params or Params()).get_bool(FAILED_KEY)
+    self.stock_cruise_failed = params.get_bool(FAILED_KEY)
+    # an EPS flash or restore from the developer page that has not ended with the expected image
+    # (sunnypilot/system/eps_flash): no Mazda steering until it is finished, read once per session
+    self.eps_flash_locked = params.get_bool(EPS_FLASH_LOCK_KEY)
 
   def update(self, CS: structs.CarState, events: Events, CS_SP, mads_enabled_toggle: bool = False, mads_enabled: bool = False):
     events_sp = CarEventsSP()
@@ -96,6 +101,9 @@ class CarSpecificEventsSP:
             events.remove(EventName.resumeRequired)
 
     elif self.CP.brand == 'mazda':
+      if self.eps_flash_locked:
+        events.add(EventName.steerUnavailable)
+        events_sp.zp.add(EventNameZP.angleEpsFlashLocked)
       if events.has(EventName.steerTempUnavailable) and self.steer_fault_silent(CS_SP):
         # steerFaultTemporary on the torque EPS is the non-delivery latch reporting a sustained
         # road-speed block. The latch has already zeroed the command, so there is nothing

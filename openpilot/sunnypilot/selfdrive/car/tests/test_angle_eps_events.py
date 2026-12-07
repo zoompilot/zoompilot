@@ -500,3 +500,30 @@ class TestStopAndGo:
     assert (steer - i03) * 0.01 < 3.0
     settled = next(i for i, r in enumerate(recs) if r["mode"] == stack.angle.MODE_DRIVE)
     assert not any(e or e_sp or e_zp for _, e, e_sp, e_zp, _ in frames[settled:])
+
+
+class TestEpsFlashLock:
+  """EpsFlashLock (sunnypilot/system/eps_flash): a flash or restore from the developer page that has not ended with
+  the EPS application reporting, and CRC-matching, the expected image. No Mazda steering while it is set."""
+
+  def events(self, locked, steer_control_type="angle"):
+    CP = structs.CarParams()
+    CP.brand = "mazda"
+    CP.steerControlType = getattr(structs.CarParams.SteerControlType, steer_control_type)
+    car_events = CarSpecificEventsSP(CP, structs.CarParamsSP(),
+                                     params=SimpleNamespace(get_bool=lambda k: locked and k == "EpsFlashLock"))
+    events = Events()
+    events_sp = car_events.update(structs.CarState(), events, car_state_sp())
+    return events, events_sp
+
+  @pytest.mark.parametrize("steer_control_type", ["angle", "torque"])
+  def test_locked_refuses_steering_and_says_why(self, steer_control_type):
+    events, events_sp = self.events(True, steer_control_type)
+    assert events.has(EventName.steerUnavailable)
+    assert events_sp.zp.has(EventNameZP.angleEpsFlashLocked)
+    assert EventNameZP.angleEpsFlashLocked in EVENTS_ZP
+
+  def test_unlocked_adds_nothing(self):
+    events, events_sp = self.events(False)
+    assert not events.has(EventName.steerUnavailable)
+    assert not events_sp.zp.has(EventNameZP.angleEpsFlashLocked)

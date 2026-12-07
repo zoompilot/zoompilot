@@ -625,6 +625,7 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     angleEpsCalUnknown @19;
     angleEpsCalInvalid @20;
     angleEpsProtocol @21;
+    angleEpsFlashLocked @22;
   }
 }
 
