@@ -520,3 +520,68 @@ class TestDaemon:
   def test_interrupted(self, phase, want):
     assert epsflashd.interrupted({"phase": phase}) is want
     assert epsflashd.interrupted(None) is False
+
+
+# ------------------------------------------------------------------ backup first
+
+def ctx_for(tmp_path, tr, patches=()):
+  st = S.Store(str(tmp_path), "VIN1")
+  return S.Ctx(tr, st, S.Status(), list(patches), lambda mv, voltage_only=False: [], lambda s: True, lambda: False,
+               lambda on: None)
+
+
+class FlippingCcp(FakeCcp):
+  """The second code pass reads one byte differently (an unstable read)."""
+
+  def __init__(self, mem, flip_after):
+    super().__init__(bytearray(mem))
+    self.flip_after = flip_after
+
+  def send(self, arb, d):
+    super().send(arb, d)
+    if self.n_upload == self.flip_after:
+      self.mem[0x20000] ^= 0xFF
+
+
+class TestBackupFirst:
+  def test_flash_without_a_backup_sends_nothing(self, tmp_path, stock, m1):
+    r = Recorder()
+    with pytest.raises(S.Abort, match="back up first"):
+      S.run_flash(ctx_for(tmp_path, r, [("p", P.make(stock, m1, "x"))]), "flash")
+    assert r.sent == []
+
+  def test_restore_without_a_backup_sends_nothing(self, tmp_path, stock, m1):
+    r = Recorder()
+    with pytest.raises(S.Abort, match="back up first"):
+      S.run_flash(ctx_for(tmp_path, r, [("p", P.make(stock, m1, "x"))]), "restore")
+    assert r.sent == []
+
+  def test_flash_with_a_non_stock_backup_sends_nothing(self, tmp_path, stock, m1):
+    r = Recorder()
+    ctx = ctx_for(tmp_path, r, [("p", P.make(stock, m1, "x"))])
+    other = patched(stock, [(0x20000, b"\x00")])
+    with open(os.path.join(ctx.store.dumps, "c.bin"), "wb") as f:
+      f.write(other)
+    ctx.store.add_backup({"ts": "t", "code": "c.bin", "code_sha256": P.sha256(other), "code_ok": True})
+    with pytest.raises(S.Abort, match="not the stock image"):
+      S.run_flash(ctx, "flash")
+    assert r.sent == []
+
+  def test_backup_with_passes_that_differ_is_not_recorded(self, tmp_path, monkeypatch, stock):
+    monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: dict(APP_STOCK))
+    per_pass = 0x60000 // 5 + 1
+    f = FlippingCcp(stock, flip_after=per_pass + 10)
+    ctx = ctx_for(tmp_path, f)
+    with pytest.raises(S.Abort, match="two code passes differ"):
+      S.run_backup(ctx)
+    assert ctx.store.backups() == []
+    assert len([n for n in os.listdir(ctx.store.dumps) if "_code_" in n]) == 2      # both kept for a look
+
+  def test_backup_with_equal_passes_is_recorded_with_both_dumps(self, tmp_path, monkeypatch, stock):
+    monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: dict(APP_STOCK))
+    ctx = ctx_for(tmp_path, FakeCcp(stock))
+    e = S.run_backup(ctx)
+    assert e["code_sha256"] == P.sha256(stock) and e["code_is"] == "stock"
+    assert ctx.store.backups() == [e]
+    for k in ("code", "code_2", "data", "data_2"):
+      assert os.path.exists(os.path.join(ctx.store.dumps, e[k]))
