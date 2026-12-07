@@ -13,8 +13,9 @@ from openpilot.common.gps import get_gps_location_service
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD, get_sanitize_int_param
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MAP_DATA_AGE, LIMIT_ADAPT_ACC
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.limits import COMMIT_FRAC, OP_LONG_COAST_A, get_planning_limits
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MAP_DATA_AGE, LIMIT_ADAPT_ACC,\
+                                                                    MAP_LOOKAHEAD_MAX
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy, OffsetType
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.source_auto import AutoSource, CarLimitHold, car_shows_limit, is_auto
 
@@ -80,6 +81,8 @@ class SpeedLimitResolver:
       self.params
     )
     self.offset_value = self.params.get("SpeedLimitValueOffset", return_default=True)
+    self.tier_offsets = self._read_tier_offsets()
+    self.lookahead_higher = self._read_map_lookahead()
 
     self.speed_limit = 0.
     self.speed_limit_last = 0.
@@ -108,6 +111,29 @@ class SpeedLimitResolver:
       self.is_metric = self.params.get_bool("IsMetric")
       self.offset_type = self.params.get("SpeedLimitOffsetType", return_default=True)
       self.offset_value = self.params.get("SpeedLimitValueOffset", return_default=True)
+      self.tier_offsets = self._read_tier_offsets()
+      self.lookahead_higher = self._read_map_lookahead()
+
+  def _read_tier_offsets(self) -> list[int]:
+    return [int(self.params.get(p, return_default=True)) for p in TIER_PARAMS]
+
+  def _get_per_speed_offset(self) -> float:
+    if self.speed_limit <= 0.:
+      return 0.
+
+    # pick the tier in the driver's unit; round so e.g. 50 km/h (13.889 m/s) never lands in tier 2 from float error
+    if self.is_metric:
+      limit = round(self.speed_limit * CV.MS_TO_KPH)
+      bounds, to_ms = TIER_LIMITS_METRIC, CV.KPH_TO_MS
+    else:
+      limit = round(self.speed_limit * CV.MS_TO_MPH)
+      bounds, to_ms = TIER_LIMITS_IMPERIAL, CV.MPH_TO_MS
+
+    tier = next((i for i, upper in enumerate(bounds) if limit <= upper), len(bounds))
+    return float(self.tier_offsets[tier] * to_ms)
+
+  def _read_map_lookahead(self) -> int:
+    return max(0, min(MAP_LOOKAHEAD_MAX, self.params.get("SpeedLimitMapLookaheadHigher", return_default=True) or 0))
 
   def _get_speed_limit_offset(self) -> float:
     if self.offset_type == OffsetType.off:
@@ -133,10 +159,10 @@ class SpeedLimitResolver:
     self._process_map_data(sm)
 
   def _process_map_data(self, sm: messaging.SubMaster) -> None:
-    gps_data = sm[self._gps_location_service]
     map_data = sm['liveMapDataSP']
 
-    gps_fix_age = time.monotonic() - gps_data.unixTimestampMillis * 1e-3
+    # recv_time is on the time.monotonic() clock; the fix's unixTimestampMillis is Unix time
+    gps_fix_age = time.monotonic() - sm.recv_time[self._gps_location_service]
     if gps_fix_age > LIMIT_MAX_MAP_DATA_AGE:
       return
 
@@ -146,23 +172,31 @@ class SpeedLimitResolver:
     self._calculate_map_data_limits(sm, speed_limit, next_speed_limit)
 
   def _calculate_map_data_limits(self, sm: messaging.SubMaster, speed_limit: float, next_speed_limit: float) -> None:
-    gps_data = sm[self._gps_location_service]
     map_data = sm['liveMapDataSP']
 
-    distance_since_fix = self.v_ego * (time.monotonic() - gps_data.unixTimestampMillis * 1e-3)
-    distance_to_speed_limit_ahead = max(0., map_data.speedLimitAheadDistance - distance_since_fix)
+    # speedLimitAheadDistance was measured when mapd sent it (1 Hz)
+    distance_since_map_data = self.v_ego * (time.monotonic() - sm.recv_time['liveMapDataSP'])
+    distance_to_speed_limit_ahead = max(0., map_data.speedLimitAheadDistance - distance_since_map_data)
 
     self.limit_solutions[SpeedLimitSource.map] = speed_limit
     self.distance_solutions[SpeedLimitSource.map] = 0.
 
-    # FIXME-SP: this is not working as expected
-    if 0. < next_speed_limit < self.v_ego:
-      adapt_time = (next_speed_limit - self.v_ego) / self._adapt_acc
-      adapt_distance = self.v_ego * adapt_time + 0.5 * self._adapt_acc * adapt_time ** 2
+    # Calculate the distance needed to adapt to the upcoming speed limit.
+    # Start from the higher of current ego speed and current speed limit,
+    # so the switch holds once the car has slowed below the limit ahead.
+    v_start = max(self.v_ego, speed_limit)
+    if 0. < next_speed_limit < v_start:
+      adapt_time = (next_speed_limit - v_start) / self._adapt_acc
+      adapt_distance = v_start * adapt_time + 0.5 * self._adapt_acc * adapt_time ** 2
 
       if distance_to_speed_limit_ahead <= adapt_distance:
         self.limit_solutions[SpeedLimitSource.map] = next_speed_limit
         self.distance_solutions[SpeedLimitSource.map] = distance_to_speed_limit_ahead
+
+    # A higher limit ahead, SpeedLimitMapLookaheadHigher seconds early; driving away from the change point gives it back
+    elif next_speed_limit > speed_limit and 0 < self.lookahead_higher and distance_to_speed_limit_ahead <= self.lookahead_higher * v_start:
+      self.limit_solutions[SpeedLimitSource.map] = next_speed_limit
+      self.distance_solutions[SpeedLimitSource.map] = distance_to_speed_limit_ahead
 
   def _get_source_solution_according_to_policy(self) -> custom.LongitudinalPlanSP.SpeedLimit.Source:
     # Auto (source_auto.py) takes every policy but car-only and map-only, so below runs only for those two
