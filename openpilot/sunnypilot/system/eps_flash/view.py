@@ -33,7 +33,8 @@ SLIDER = {"install": "slide to install", "update": "slide to update", "restore_s
 LINE_MAX = 26      # characters on one line of a mici card at its font; longer text drops words, never shrinks
 
 # an unmet gate as what to do (gate texts from epsflashd.gate_problems); first match wins
-GATE_WORDS = (("onroad", "park"), ("controls running", "park"), ("ignition off", "ignition on"),
+GATE_WORDS = (("key refused", "car off 10 min"), ("car not read", "start car once"),
+              ("onroad", "going offroad"), ("controls running", "going offroad"), ("ignition off", "ignition on"),
               ("no battery voltage", "wait"), ("battery", "engine on" if ERASE_NEEDS_ENGINE else "charge battery"),
               ("not a Mazda", "not a Mazda"), ("no panda", "wait"), ("no deviceState", "wait"),
               ("flash safety mode", "wait"))
@@ -41,9 +42,20 @@ GATE_WORDS = (("onroad", "park"), ("controls running", "park"), ("ignition off",
 RUNNING = {"identify": "Reading EPS", "backup": "Backing up", "install": "Installing", "update": "Updating",
            "finish": "Installing",
            "restore_stock": "Restoring"}
-DONE = {"backup": ("Backed up", "copy backup off device"), "install": ("Installed", ""), "update": ("Updated", ""),
-        "finish": ("Installed", ""),
-        "restore_stock": ("Restored", "")}
+# the camera latches an LKAS fault while the EPS is in its boot, and other modules log it as missing: a restart
+# clears the dash
+DONE = {"backup": ("Backed up", "copy backup off device"), "install": ("Installed", "restart the car"),
+        "update": ("Updated", "restart the car"), "finish": ("Installed", "restart the car"),
+        "restore_stock": ("Restored", "restart the car")}
+
+STALE_S = 3.0        # a status older than this: the flasher is not running
+START_GRACE_S = 6.0  # no status at all this long after the page opened: the flasher is not running
+
+# why an operation (or a read) stopped, as (title, line)
+REASONS = {"key": ("Key refused", "car off 10 min, then retry"),
+           "programming": ("EPS said not now", "try engine off + charger"),
+           "panda": ("Panda not ready", "restart the comma"),
+           "vin": ("Car not read yet", "start car once")}
 MARK = {"done": "ok", "fail": "failed", "todo": ""}
 
 
@@ -54,14 +66,17 @@ def short(text: str | None, n: int = LINE_MAX) -> str:
   return t[:n].rsplit(" ", 1)[0]
 
 
-def gate_phrase(gates: list[str] | None) -> str:
-  """'park, ignition on': what to do, at most two parts."""
+def gate_phrase(gates: list[str] | None, volts: float | None = None) -> str:
+  """'ignition on, engine on': what to do, at most two parts. A battery gate shows the voltage it saw."""
   words: list[str] = []
   for g in gates or []:
     w = next((w for k, w in GATE_WORDS if k in g), None)
     if w and w not in words:
       words.append(w)
-  return short(", ".join(words[:2]))
+  words = words[:2]
+  if volts is not None and any(w in ("engine on", "charge battery") for w in words):
+    words = [f"{volts:.1f} V, {w}" if w in ("engine on", "charge battery") else w for w in words]
+  return short(", ".join(words))
 
 
 def _ident(st: dict) -> dict:
@@ -79,7 +94,7 @@ def firmware(st: dict) -> str:
   if where != "app":
     return "none"
   if i.get("modified"):
-    return "angle" if i.get("verified") else "unknown"
+    return "angle" if i.get("verified") or i.get("recognized") else "unknown"
   return "stock" if i.get("f188") == STOCK_F188 else "unknown"
 
 
@@ -97,17 +112,36 @@ def busy(st: dict | None) -> bool:
   return _running(st or {})
 
 
-def status(st: dict | None) -> tuple[str, str]:
+def stale(st: dict | None, now: float, opened: float) -> bool:
+  """The flasher is not running: no status since the page opened (after a grace), or its last one is old."""
+  if not st:
+    return now - opened > START_GRACE_S
+  t = st.get("t")
+  return isinstance(t, (int, float)) and now - t > STALE_S
+
+
+def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
   """The one status card: (title, line)."""
+  if is_stale:
+    return "Flasher not running", "restart the comma"
   st = st or {}
+  if st.get("error") and not st.get("identity"):
+    return "Flasher error", short(st["error"])
   state = st.get("state", "idle")
   action = st.get("action") or ""
+  reason = (st.get("result") or {}).get("reason")
   if _running(st):
     title = RUNNING.get(action, "Working")
     pct = int(st.get("pct") or 0)
     if action == "identify":
       return title, ""
     return (title, f"{pct}%") if action == "backup" else (title, f"{pct}%, don't turn off")
+  if state in ("failed", "fatal") and reason in REASONS and not (state == "fatal" and action != "identify"):
+    return REASONS[reason]
+  if action == "identify" and state in ("failed", "fatal") and not _ident(st):
+    return "Can't read EPS", short((st.get("result") or {}).get("msg") or "")
+  if st.get("key_refused") and firmware(st) in ("stock", "angle", "unfinished"):
+    return REASONS["key"]
   if action != "identify" and state == "fatal":
     j = st.get("journal") or {}
     then = "restore stock" if j.get("lock_refusal") or j.get("direction") == "restore" else "finish install"
@@ -119,7 +153,7 @@ def status(st: dict | None) -> tuple[str, str]:
   if action != "identify" and state == "done" and action in DONE:
     return DONE[action]
   fw = firmware(st)
-  gate = gate_phrase(_primary_gates(st))
+  gate = gate_phrase(_primary_gates(st), st.get("battery_v"))
   if fw == "unfinished":
     return "Flash unfinished", gate or "no steering assist"
   if fw == "angle":
@@ -131,12 +165,15 @@ def status(st: dict | None) -> tuple[str, str]:
       sub = short(f"{sub}, update to {to:02X}" if isinstance(to, int) else f"{sub}, update available")
     return "Angle firmware", gate or sub
   if fw == "stock":
+    # the backup lives only on the device until someone copies it off; say so until the install
+    if not gate and st.get("backup") and (st.get("offers") or {}).get("flash"):
+      return "Stock firmware", "copy backup off device"
     return "Stock firmware", gate
   if fw == "unknown":
     return "Unknown firmware", "not supported"
   if fw == "none":
     return "No EPS answer", gate or "ignition on"
-  return "EPS firmware", gate or "reading"
+  return "EPS firmware", gate or "starting"
 
 
 def _row(s: dict) -> tuple[str, str, str]:

@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from openpilot.sunnypilot.system.eps_flash import canio, ccp, epsflashd, patch as P, session as S, view
+from openpilot.sunnypilot.system.eps_flash import canio, ccp, epsflashd, patch as P, session as S, uds_flash as U, view
 
 SIZE = P.SIZE
 
@@ -445,7 +445,7 @@ class TestView:
   """One status card, one primary action per state; a steps card while something runs or after it stopped."""
 
   def test_before_the_first_read(self):
-    assert view.status(None) == ("EPS firmware", "reading")
+    assert view.status(None) == ("EPS firmware", "starting")
     assert names(view.buttons(None)) == []
 
   def test_stock_without_backup_offers_back_up_only(self):
@@ -464,8 +464,10 @@ class TestView:
           "offers": {"backup": True, "flash": True}}
     assert view.status(st) == ("Stock firmware", "engine on")
     assert view.buttons(st) == [("install", False)]
-    st["gates_erase"] = ["onroad: turn on Force Offroad first", "ignition off", ENGINE_OFF[0]]
-    assert view.status(st) == ("Stock firmware", "park, ignition on")
+    st["battery_v"] = 12.12
+    assert view.status(st) == ("Stock firmware", "12.1 V, engine on")
+    st["gates_erase"] = ["onroad: going offroad", "ignition off", ENGINE_OFF[0]]
+    assert view.status(st) == ("Stock firmware", "going offroad, ignition on")
 
   def test_the_engine_gate_is_one_constant(self):
     assert S.VOLTAGE_ERASE_MV == (12500 if S.ERASE_NEEDS_ENGINE else S.VOLTAGE_BACKUP_MV)
@@ -508,8 +510,8 @@ class TestView:
 
   def test_results(self):
     assert view.status({"state": "done", "action": "backup"}) == ("Backed up", "copy backup off device")
-    assert view.status({"state": "done", "action": "install"}) == ("Installed", "")
-    assert view.status({"state": "done", "action": "restore_stock"}) == ("Restored", "")
+    assert view.status({"state": "done", "action": "install"}) == ("Installed", "restart the car")
+    assert view.status({"state": "done", "action": "restore_stock"}) == ("Restored", "restart the car")
     assert view.status({"state": "failed", "action": "install"}) == ("Stopped", "nothing changed")
     assert view.status({"state": "fatal", "action": "install", "journal": {"direction": "flash"}}) == \
       ("Stopped", "power-cycle, then finish install")
@@ -695,7 +697,9 @@ class TestDaemon:
     monkeypatch.setattr(d, "_wait_elm327", lambda timeout_s=5.0: False)
     d.handle({"cmd": "identify"})
     wait(d)
-    assert d.result == {"ok": False, "msg": "pandad did not put the panda in the flash safety mode (ELM327)", "fatal": False}
+    assert d.result == {"ok": False, "msg": "pandad did not put the panda in the flash safety mode (ELM327)", "fatal": False,
+                        "reason": "panda"}
+    assert view.status(d.snapshot()) == ("Panda not ready", "restart the comma")
     assert params.get_bool(epsflashd.SESSION) is False
 
   def test_the_slider_is_the_only_confirmation_and_stop_still_wins(self, tmp_path, monkeypatch):
@@ -841,3 +845,228 @@ def test_every_param_the_flasher_names_is_declared():
     names |= set(re.findall(r'params\.(?:get|get_bool|put|put_bool|remove)\("(\w+)"', f.read_text()))
   names |= {epsflashd.COMMAND, epsflashd.STATUS, epsflashd.SESSION, epsflashd.LOCK}
   assert names and names <= DECLARED_KEYS, names - DECLARED_KEYS
+
+
+# ------------------------------------------------------------------ reads are passive, keys, errors, staleness
+
+ANGLE_RELEASE = {"name": "angle 0A target", "build": 10, "cal_id": 62066, "result_sha256": "ab" * 32,
+                 "result_f188": "KSD5+3210X+C+00"}
+
+
+def _no_programming(monkeypatch):
+  """Any step that enters the programming session, sends a key or loads a driver fails the test."""
+  def boom(*a, **k):
+    raise AssertionError("a page read entered programming")
+  for name in ("enter_programming", "enter_programming_boot", "unlock", "load_driver"):
+    monkeypatch.setattr(U.EpsFlasher, name, boom)
+  monkeypatch.setattr(S, "crc_entries", boom)
+
+
+class TestPassiveRead:
+  @pytest.mark.parametrize("ident,recognized", [
+    ({"where": "app", "f188": "KSD5+3210X+C+00", "modified": True, "build": 10, "cal_id": 62066}, True),
+    ({"where": "app", "f188": "KSD5+3210X+C+00", "modified": True, "build": 10, "cal_id": 1}, False),
+    ({"where": "app", "f188": "KSD5+3210X+C+00", "modified": True}, False),          # no IDENT heard
+    ({"where": "app", "f188": "KSD5+3210X+Z+00", "modified": True, "build": 10, "cal_id": 62066}, False),
+  ])
+  def test_a_modified_unit_is_recognized_by_what_it_broadcasts(self, monkeypatch, ident, recognized):
+    _no_programming(monkeypatch)
+    monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: dict(ident))
+    monkeypatch.setattr(S, "load_releases", lambda path=S.RELEASES: [ANGLE_RELEASE])
+    got = S.identify_known(None)
+    assert got["recognized"] is recognized and got["verified"] is False
+    st = {"identity": got, "gates_erase": [], "gates_backup": [], "offers": {"restore": True}}
+    assert view.firmware(st) == ("angle" if recognized else "unknown")
+
+  def test_the_page_read_never_enters_programming(self, tmp_path, monkeypatch):
+    _no_programming(monkeypatch)
+    d, _ = daemon(tmp_path, monkeypatch)
+    monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: {"where": "app", "f188": "KSD5+3210X+C+00",
+                                                                  "modified": True, "build": 10, "cal_id": 62066})
+    monkeypatch.setattr(S, "load_releases", lambda path=S.RELEASES: [ANGLE_RELEASE])
+    d.handle({"cmd": "identify"})
+    wait(d)
+    assert d.result["ok"] and d.identity["recognized"]
+
+  def test_offers_trust_a_recognized_unit(self, tmp_path, stock, m1):
+    p = [("p", P.make(stock, m1, "x"))]
+    ident = {**APP_M1, "verified": False, "recognized": True}
+    assert S.offers(ident, store_with_backup(tmp_path, stock), p, hardware=False)["restore"]
+    assert not S.offers({**ident, "recognized": False}, store_with_backup(tmp_path, stock), p, hardware=False)["restore"]
+
+
+class _FakeFlasher:
+  def __init__(self, *a, **k):
+    self.calls = []
+    self.uds = SimpleNamespace(keepalive_on=False)
+
+  def identify(self):
+    self.calls.append("identify")
+    return "app", None
+
+  def read_did(self, did):
+    return b"\x01"
+
+  def enter_programming(self):
+    self.calls.append("10 02")
+
+  def check_boot(self):
+    self.calls.append("check")
+
+  def unlock(self):
+    self.calls.append("27")
+    raise U.NegativeResponse(0x27, 0x35)
+
+
+def test_a_failed_check_still_leaves_programming(tmp_path, monkeypatch, stock):
+  made = []
+  monkeypatch.setattr(U, "EpsFlasher", lambda *a, **k: made.append(_FakeFlasher()) or made[-1])
+  left = []
+  monkeypatch.setattr(S, "_leave_programming", lambda ctx, f: left.append(f))
+  monkeypatch.setattr(S.V, "use_image", lambda img: None)     # the test image has no real boot block
+  ctx = ctx_for(tmp_path, Recorder())
+  with pytest.raises(U.NegativeResponse):
+    S.crc_entries(ctx, stock)
+  assert made[0].calls == ["identify", "10 02", "check", "27"] and left == [made[0]]
+
+
+class TestKeyRefusal:
+  def test_text(self):
+    assert S.key_refused("NegativeResponse: NRC 0x35 to SID 0x27 ") == 0x35
+    assert S.key_refused("not flashed: NRC 0x36 to SID 0x27") == 0x36
+    assert S.key_refused("NRC 0x22 to SID 0x10") is None and S.key_refused(None) is None
+    assert S.programming_refused("NRC 0x22 to SID 0x10 ")
+
+  def test_one_refusal_blocks_every_key_until_the_car_was_off(self, tmp_path, monkeypatch):
+    d, _ = daemon(tmp_path, monkeypatch)
+    monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: dict(APP_STOCK))
+    runs = []
+
+    def refused(ctx, step, resume=False):
+      runs.append(step)
+      raise U.NegativeResponse(0x27, 0x35)
+    monkeypatch.setattr(S, "run_flash", refused)
+    monkeypatch.setattr(epsflashd, "resolve", lambda action, j, i: "flash")
+    d.handle({"cmd": "install"})
+    wait(d)
+    assert runs == ["flash"] and d.result["reason"] == "key"
+    snap = d.snapshot()
+    assert snap["key_refused"] and view.status(snap) == ("Key refused", "car off 10 min, then retry")
+    assert any("key refused" in g for g in snap["gates_erase"]) and not any("key" in g for g in snap["gates_backup"])
+    assert view.buttons(snap) and all(not enabled for a, enabled in view.buttons(snap) if a != "log")
+    # a second try sends nothing
+    sent = []
+    d.transport_factory = lambda: sent.append(1) or Recorder()
+    d.handle({"cmd": "install"})
+    wait(d)
+    assert runs == ["flash"] and sent == [] and not d.result["ok"]
+    # ignition on: kept; off for 10 minutes: cleared
+    d.update()
+    assert d.key_refused() is not None
+    d.sm.p = {**OK_PANDA, "ignition": False}
+    d.update()
+    d.ign_off_since -= epsflashd.KEY_REST_S + 1
+    d.update()
+    assert d.key_refused() is None
+
+  def test_an_old_refusal_expires(self, tmp_path, monkeypatch):
+    d, _ = daemon(tmp_path, monkeypatch)
+    d.store().set_key_refusal({"nrc": 0x35, "wall": time.time() - epsflashd.KEY_REFUSAL_MAX_AGE_S - 1})  # noqa: TID251
+    d.update()
+    assert d.key_refused() is None
+
+  def test_programming_refused_says_what_to_try(self, tmp_path, monkeypatch):
+    d, _ = daemon(tmp_path, monkeypatch)
+    monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: dict(APP_STOCK))
+
+    def refused(ctx, step, resume=False):
+      raise U.NegativeResponse(0x10, 0x22)
+    monkeypatch.setattr(S, "run_flash", refused)
+    monkeypatch.setattr(epsflashd, "resolve", lambda action, j, i: "flash")
+    d.handle({"cmd": "install"})
+    wait(d)
+    assert d.result["reason"] == "programming" and d.key_refused() is None
+    assert view.status(d.snapshot()) == ("EPS said not now", "try engine off + charger")
+
+
+def test_no_backup_or_erase_before_the_car_was_read(tmp_path):
+  params = FakeParams()
+  d = epsflashd.Daemon(params=params, sm=FakeSM(), transport_factory=Recorder, store_root=str(tmp_path), patch_dirs=())
+  sent = []
+  d.transport_factory = lambda: sent.append(1) or Recorder()
+  d.handle({"cmd": "backup"})
+  wait(d)
+  assert sent == [] and d.result["reason"] == "vin"
+  assert any("car not read" in g for g in d.gates(S.VOLTAGE_BACKUP_MV))
+  assert view.gate_phrase(d.gates(S.VOLTAGE_BACKUP_MV)).startswith("start car once")
+
+
+class TestLoop:
+  def test_an_error_is_published_and_the_loop_lives(self, tmp_path, monkeypatch):
+    d, params = daemon(tmp_path, monkeypatch)
+
+    def bad():
+      raise RuntimeError("boom")
+    monkeypatch.setattr(d, "update", bad)
+    epsflashd.tick(d, publish=True)
+    st = params.get(epsflashd.STATUS)
+    assert st["error"] == "RuntimeError: boom" and isinstance(st["t"], float)
+    assert view.status(st) == ("Flasher error", "RuntimeError: boom")
+    monkeypatch.undo()
+
+  def test_a_failing_snapshot_still_publishes(self, tmp_path, monkeypatch):
+    d, params = daemon(tmp_path, monkeypatch)
+
+    def bad():
+      raise ValueError("bad json")
+    monkeypatch.setattr(d, "snapshot", bad)
+    epsflashd.tick(d, publish=True)
+    assert params.get(epsflashd.STATUS)["error"] == "ValueError: bad json"
+
+  def test_start_clears_a_stale_session(self, tmp_path, monkeypatch):
+    d, params = daemon(tmp_path, monkeypatch)
+    params.put_bool(epsflashd.SESSION, True)
+    epsflashd.start(d)
+    assert params.get_bool(epsflashd.SESSION) is False
+
+
+class TestStale:
+  def test_no_status_after_the_grace_is_a_dead_flasher(self):
+    assert not view.stale(None, now=10.0, opened=8.0)
+    assert view.stale(None, now=10.0 + view.START_GRACE_S, opened=10.0 - 0.1)
+    assert view.status(None, True) == ("Flasher not running", "restart the comma")
+
+  def test_an_old_status_is_a_dead_flasher(self):
+    assert not view.stale({"t": 100.0}, now=101.0, opened=0.0)
+    assert view.stale({"t": 100.0}, now=100.0 + view.STALE_S + 0.1, opened=0.0)
+    assert not view.stale({"state": "idle"}, now=1e9, opened=0.0)      # an old daemon without "t"
+
+  def test_the_daemon_stamps_its_status(self, tmp_path, monkeypatch):
+    d, _ = daemon(tmp_path, monkeypatch)
+    t = d.snapshot()["t"]
+    assert abs(time.monotonic() - t) < 1.0
+
+
+def test_patches_are_parsed_once_until_they_change(tmp_path, monkeypatch, stock, m1):
+  calls = []
+  real = P.load
+
+  def counting(path):
+    calls.append(path)
+    return real(path)
+  monkeypatch.setattr(P, "load", counting)
+  path = tmp_path / "p.json"
+  path.write_text(json.dumps(P.make(stock, m1, "x")))
+  a = S.load_patches((str(tmp_path),))
+  b = S.load_patches((str(tmp_path),))
+  assert len(calls) == 1 and a[0][1] is b[0][1]
+  st = os.stat(path)
+  os.utime(path, (st.st_atime + 5, st.st_mtime + 5))
+  S.load_patches((str(tmp_path),))
+  assert len(calls) == 2
+
+
+def test_backup_reminder_until_install():
+  st = {"identity": APP_STOCK, "gates_erase": [], "gates_backup": [], "backup": {"ts": "t"},
+        "offers": {"backup": True, "flash": True}}
+  assert view.status(st) == ("Stock firmware", "copy backup off device")

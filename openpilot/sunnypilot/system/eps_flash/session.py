@@ -36,6 +36,7 @@ target. Any stop after an erase is fatal: power-cycle, then Resume; nothing is r
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 
@@ -122,6 +123,21 @@ class Store:
     self.backup_path = os.path.join(self.unit_dir, "backup.json")
     self.journal_path = os.path.join(self.unit_dir, "journal.json")
     self.cycles_path = os.path.join(self.unit_dir, "erase_cycles.json")
+    self.key_refusal_path = os.path.join(self.unit_dir, "key_refused.json")
+
+  # The EPS refused a security key (NRC 0x35/0x36/0x37 to 27): each try costs an attempt, and on the owner's car two
+  # wrong keys left it refusing programming for a long time. No key is sent again until the car has been off.
+  def key_refusal(self) -> dict | None:
+    return _read_json(self.key_refusal_path, None)
+
+  def set_key_refusal(self, entry: dict) -> None:
+    _write_json(self.key_refusal_path, entry)
+
+  def clear_key_refusal(self) -> None:
+    try:
+      os.remove(self.key_refusal_path)
+    except FileNotFoundError:
+      pass
 
   def backups(self) -> list[dict]:
     return _read_json(self.backup_path, [])
@@ -153,16 +169,27 @@ class Store:
     return None
 
 
+_PATCH_CACHE: dict[str, tuple[float, int, dict]] = {}
+
+
 def load_patches(dirs=PATCH_DIRS) -> list[tuple[str, dict]]:
+  """Every readable patch in dirs. The daemon asks twice a second: a file is parsed again only when it changed."""
   out = []
   for d in dirs:
     if not os.path.isdir(d):
       continue
     for n in sorted(os.listdir(d)):
       if n.endswith(".json"):
+        path = os.path.join(d, n)
         try:
-          out.append((os.path.join(d, n), P.load(os.path.join(d, n))))
+          stt = os.stat(path)
+          hit = _PATCH_CACHE.get(path)
+          if hit is None or hit[:2] != (stt.st_mtime, stt.st_size):
+            hit = (stt.st_mtime, stt.st_size, P.load(path))
+            _PATCH_CACHE[path] = hit
+          out.append((path, hit[2]))
         except (OSError, ValueError, P.PatchError):
+          _PATCH_CACHE.pop(path, None)
           continue
   return out
 
@@ -336,6 +363,44 @@ def identify(ctx: Ctx, listen_s: float = 0.0) -> dict:
   return out
 
 
+def identify_known(ctx: Ctx, listen_s: float = 1.0) -> dict:
+  """What the page reads: identify() only, no programming session, no key, no driver. A modified application is
+  "recognized" when its F188 and the build and calibration it broadcasts (0x6B3 IDENT) match a released image.
+  That is a claim the unit makes, not a check of its flash: every action that writes checks all nine entries
+  itself before it erases (identify_full, the kit's pre-flight)."""
+  ident = identify(ctx, listen_s)
+  if ident["where"] == "app" and ident.get("modified"):
+    ident["verified"] = False
+    ident["recognized"] = False
+    for r in load_releases():
+      if (r.get("result_f188") == ident.get("f188") and r.get("build") == ident.get("build")
+          and r.get("cal_id") == ident.get("cal_id")):
+        ident.update(recognized=True, image=r.get("name"), result_sha256=r.get("result_sha256"))
+        break
+  return ident
+
+
+def trusted(identity: dict | None) -> bool:
+  """A modified application the page may offer update or restore for: checked (verified) or recognized."""
+  i = identity or {}
+  return i.get("verified") is True or i.get("recognized") is True
+
+
+KEY_NRCS = (0x35, 0x36, 0x37)
+
+
+def key_refused(text: str) -> int | None:
+  """The NRC when an error text is the EPS refusing a security key (27 xx), else None."""
+  m = re.search(r"NRC 0x([0-9A-F]{2}) to SID 0x27", text or "")
+  nrc = int(m.group(1), 16) if m else None
+  return nrc if nrc in KEY_NRCS else None
+
+
+def programming_refused(text: str) -> bool:
+  """The application refused the programming session (7F 10 22, conditions not correct)."""
+  return "NRC 0x22 to SID 0x10" in (text or "")
+
+
 # ------------------------------------------------------------------ offers
 
 def offers(identity: dict | None, store: Store, patches: list, hardware: bool) -> dict:
@@ -376,7 +441,7 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool) -
     out["why"]["flash"] = out["why"]["restore"] = "the EPS does not answer"
     return out
   if identity.get("modified"):
-    out["restore"] = restore_e is not None and identity.get("verified") is True
+    out["restore"] = restore_e is not None and trusted(identity)
     if restore_e is None:
       out["why"]["restore"] = "no dump of this unit taken before it was modified"
     elif not out["restore"]:
@@ -390,7 +455,7 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool) -
     cand, why = usable_patch(patches, STOCK_SHA256, hardware)
     if (store.journal() or {}).get("locked"):
       out["why"]["update"] = "a block refused its erase: no update"
-    elif identity.get("verified") is not True:
+    elif not trusted(identity):
       out["why"]["update"] = "the EPS holds neither stock nor a known release"
     elif stock_backup is None:
       out["why"]["update"] = "no verified stock backup of this unit"
@@ -841,23 +906,31 @@ def crc_entries(ctx: Ctx, img: bytes) -> dict:
   f = U.EpsFlasher(ctx.tr, log_sink=None, manifest_path=ctx.store.cycles_path, max_cycles=MAX_CYCLES,
                    on_event=lambda kind, **kw: ctx.status.line(kw["msg"]) if kind == "log" else None)
   where, _ = f.identify()
-  if where == "app":
-    f.enter_programming()
-    f.check_boot()
-    f.unlock()
-  else:
-    if f.read_did(0xD100) != b"\x01":
-      raise Abort("the boot is still in an earlier programming session: power-cycle first (nothing erased)",
-                  fatal=True)
-    f.enter_programming_boot()
-  dp = V.parse_vbf(drv)
-  f.load_driver(dp, V.driver_role(dp.blocks[0][1], False))
+  if where != "app" and f.read_did(0xD100) != b"\x01":
+    raise Abort("the boot is still in an earlier programming session: power-cycle first (nothing erased)",
+                fatal=True)
   out = {}
-  for e in V.MEM_TABLE:
-    out[e] = (f.range_crc(*e), V.crc16(V.to_file_form(e[0], img[e[0]:e[1]])))
-    verdict = "ok" if out[e][0] == out[e][1] else f"DIFFERS (want {out[e][1]:04X})"
-    ctx.status.line(f"0x{e[0]:05X}-0x{e[1] - 1:05X} CRC {out[e][0]:04X} {verdict}")
-  _leave_programming(ctx, f)
+  try:
+    if where == "app":
+      f.enter_programming()
+      f.check_boot()
+      f.unlock()
+    else:
+      f.enter_programming_boot()
+    dp = V.parse_vbf(drv)
+    f.load_driver(dp, V.driver_role(dp.blocks[0][1], False))
+    for e in V.MEM_TABLE:
+      out[e] = (f.range_crc(*e), V.crc16(V.to_file_form(e[0], img[e[0]:e[1]])))
+      verdict = "ok" if out[e][0] == out[e][1] else f"DIFFERS (want {out[e][1]:04X})"
+      ctx.status.line(f"0x{e[0]:05X}-0x{e[1] - 1:05X} CRC {out[e][0]:04X} {verdict}")
+  finally:
+    # nothing was erased: back to whatever the flash holds, also when a step above failed
+    try:
+      _leave_programming(ctx, f)
+    except Exception as e:
+      ctx.status.line(f"leaving programming: {e} (the boot restarts the application after 5 s without requests)")
+      f.uds.keepalive_on = False
+      ctx.sleep(6.0)
   return out
 
 
