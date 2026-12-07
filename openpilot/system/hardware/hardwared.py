@@ -377,6 +377,7 @@ def hardware_thread(end_event, hw_queue) -> None:
     startup_conditions["device_temp_engageable"] = thermal_status < ThermalStatus.overheated
 
     startup_conditions["not_flashing_chestnut"] = not chestnut.flashing
+    startup_conditions["not_flashing_eps"] = not params.get_bool("EpsFlashSession")
 
     # user-forced status
     offroad_mode = params.get_bool("OffroadMode")
