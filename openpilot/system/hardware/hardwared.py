@@ -200,6 +200,12 @@ def hw_state_thread(end_event, hw_queue):
     time.sleep(DT_HW)
 
 
+def eps_page_holds(heartbeat, now: float, fresh_s: float = 3.0) -> bool:
+  """The EPS firmware page is on screen: its heartbeat (time.monotonic) is at most fresh_s old. A UI that died or
+  left the page stops it, so the hold cannot outlive the page."""
+  return isinstance(heartbeat, (int, float)) and 0.0 <= now - heartbeat < fresh_s
+
+
 def hardware_thread(end_event, hw_queue) -> None:
   system_stats = LinuxSystemStats() if sys.platform == "linux" else None
   pm = messaging.PubMaster(['deviceState'])
@@ -378,6 +384,8 @@ def hardware_thread(end_event, hw_queue) -> None:
 
     startup_conditions["not_flashing_chestnut"] = not chestnut.flashing
     startup_conditions["not_flashing_eps"] = not params.get_bool("EpsFlashSession")
+    # the EPS firmware page holds the device offroad while it is on screen (its heartbeat, at most 3 s old)
+    startup_conditions["not_on_eps_page"] = not eps_page_holds(params.get("EpsFlashPage"), time.monotonic())
 
     # user-forced status
     offroad_mode = params.get_bool("OffroadMode")

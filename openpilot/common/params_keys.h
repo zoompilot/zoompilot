@@ -317,6 +317,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // stays until the EPS application reports the expected image again
     {"EpsFlashCommand", {CLEAR_ON_MANAGER_START, JSON}},
     {"EpsFlashLock", {PERSISTENT, BOOL, "0"}},
+    {"EpsFlashPage", {CLEAR_ON_MANAGER_START, FLOAT}},  // time.monotonic() of the EPS page's last frame: holds the device offroad while fresh
     {"EpsFlashSession", {CLEAR_ON_MANAGER_START, BOOL, "0"}},
     {"EpsFlashStatus", {CLEAR_ON_MANAGER_START, JSON}},
     {"LaneCenterUI", {PERSISTENT | BACKUP, BOOL, "1"}},  // lane center assist's gauge on the 3X

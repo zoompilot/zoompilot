@@ -215,3 +215,68 @@ def test_the_car_setup_reads_the_angle_mode():
     def get(self, k, return_default=False):
       return False if k == "MazdaEpsAngleMode" else None
   assert {"MazdaEpsAngleMode": False} in initialize_params(P())
+
+
+def test_the_page_holds_offroad_and_the_screen_while_on_the_stack(gui, params):
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts import eps_flash
+  from openpilot.selfdrive.ui.ui_state import device
+  from openpilot.system.ui.lib.application import gui_app
+  from openpilot.system.hardware.hardwared import eps_page_holds
+  import time
+  if not gui_app._nav_stack:
+    gui_app.push_widget(eps_flash.GreyBigButton("", ""))   # the home layout under the page; the bottom of the stack never pops
+  layout = eps_flash.EpsFlashLayoutMici(status_source=lambda: STATES["stock_backed_up"], send=lambda _: None)
+  gui_app.push_widget(layout)
+  try:
+    assert device.interactive_timeout == eps_flash.SCREEN_TIMEOUT_S
+    params.put("EpsFlashPage", time.monotonic(), block=True)     # the tick's own put is non-blocking
+    layout._beat = 0.0
+    layout._tick()
+    deadline = time.monotonic() + 2
+    while not eps_page_holds(params.get("EpsFlashPage"), time.monotonic()) and time.monotonic() < deadline:
+      time.sleep(0.01)
+    assert eps_page_holds(params.get("EpsFlashPage"), time.monotonic())
+    # a slider over the page keeps the hold: the page is still on the stack
+    gui_app.push_widget(eps_flash.BigConfirmationDialog("slide", eps_flash._warning_icon(), lambda: None, red=True))
+    layout._tick()
+    assert layout._holding and device.interactive_timeout == eps_flash.SCREEN_TIMEOUT_S
+    gui_app.pop_widget()
+  finally:
+    gui_app.pop_widget()
+  layout._tick()
+  assert not layout._holding and device.interactive_timeout != eps_flash.SCREEN_TIMEOUT_S
+  deadline = time.monotonic() + 2
+  while params.get("EpsFlashPage") is not None and time.monotonic() < deadline:
+    time.sleep(0.01)
+  assert params.get("EpsFlashPage") is None
+
+
+def test_the_hold_needs_a_fresh_heartbeat():
+  from openpilot.system.hardware.hardwared import eps_page_holds
+  assert eps_page_holds(100.0, 101.0)
+  assert not eps_page_holds(100.0, 103.5) and not eps_page_holds(None, 1.0) and not eps_page_holds(105.0, 100.0)
+
+
+@pytest.mark.parametrize("st,want", [(None, ("Flasher not running", "restart the comma")),
+                                     ({"t": 0.0, "state": "idle"}, ("Flasher not running", "restart the comma"))])
+def test_a_dead_flasher_is_named(gui, params, st, want):
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts.eps_flash import EpsFlashLayoutMici
+  layout = EpsFlashLayoutMici(status_source=lambda: st, send=lambda _: None)
+  layout._opened -= 60
+  layout._last = -1e9
+  render(layout)
+  assert (layout._card.text, layout._card.value) == want
+
+
+def test_the_entry_opens_offroad_or_parked(gui, params):
+  from types import SimpleNamespace
+  from unittest import mock
+  from opendbc.car.structs import car
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts import developer
+  P, D = car.CarState.GearShifter.park, car.CarState.GearShifter.drive
+  for offroad, standstill, gear, want in ((True, False, D, True), (False, True, P, True), (False, True, D, False),
+                                          (False, False, P, False)):
+    sm = {"carState": SimpleNamespace(standstill=standstill, gearShifter=gear)}
+    with mock.patch.object(developer.ui_state, "is_offroad", return_value=offroad), \
+         mock.patch.object(developer.ui_state, "sm", sm):
+      assert developer._eps_page_allowed() is want

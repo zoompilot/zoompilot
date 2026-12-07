@@ -8,6 +8,9 @@ Developer > EPS firmware: back up, install and restore the Mazda EPS through eps
 EpsFlashCommand and shows EpsFlashStatus; the session runs in epsflashd, never here. What the cards say and
 which buttons appear is eps_flash/view.py. With angle firmware installed, one toggle picks how openpilot steers it:
 by angle, or by torque as on stock firmware (MazdaEpsAngleMode, read when the car starts).
+
+While the page (or a dialog over it) is on the navigation stack it holds the device offroad (EpsFlashPage, a
+heartbeat hardwared honours while fresh) and keeps the screen from timing out back to home.
 """
 import itertools
 import time
@@ -18,7 +21,7 @@ import raylib_nb as rl
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton
 from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import BigParamControlSP
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog
-from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.sunnypilot.system.eps_flash import view
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -27,6 +30,9 @@ from openpilot.system.ui.widgets.scroller import NavScroller
 
 COMMAND, STATUS = "EpsFlashCommand", "EpsFlashStatus"
 ANGLE_MODE = "MazdaEpsAngleMode"
+PAGE = "EpsFlashPage"
+HEARTBEAT_S = 0.5
+SCREEN_TIMEOUT_S = 30 * 60     # no kick back to home while the page is open
 REFRESH_S = 0.5
 _ids = itertools.count(int(time.monotonic() * 1000))
 
@@ -110,11 +116,38 @@ class EpsFlashLayoutMici(NavScroller):
     self._angle_mode.set_visible(lambda: self._status is not None and view.firmware(self._status) == "angle" and not view.busy(self._status))
     self._angle_mode.set_enabled(lambda: ui_state.is_offroad())
     self._scroller.add_widgets([self._card, self._steps, *self._buttons.values(), self._angle_mode])
+    self._opened = time.monotonic()
+    self._beat = 0.0
+    self._holding = False
     self._apply(None)
 
   def show_event(self):
     super().show_event()
+    self._opened = time.monotonic()
+    self._hold(True)
     self._command("identify")         # the page reads the EPS by itself; there is no read button
+
+  # ---- offroad hold and screen timeout, for as long as the page is on the stack (a slider over it included)
+  def _hold(self, on: bool):
+    if on and not self._holding:
+      self._holding = True
+      device.set_override_interactive_timeout(SCREEN_TIMEOUT_S)
+      gui_app.add_nav_stack_tick(self._tick)
+      self._tick()
+    elif not on and self._holding:
+      self._holding = False
+      device.set_override_interactive_timeout(None)
+      gui_app.remove_nav_stack_tick(self._tick)
+      ui_state.params.remove(PAGE)
+
+  def _tick(self):
+    if not gui_app.widget_in_stack(self):
+      self._hold(False)
+      return
+    now = time.monotonic()
+    if now - self._beat >= HEARTBEAT_S:
+      self._beat = now
+      ui_state.params.put(PAGE, now)
 
   def _command(self, cmd: str):
     self._send({"cmd": cmd, "id": next(_ids)})
@@ -129,7 +162,7 @@ class EpsFlashLayoutMici(NavScroller):
       self._command(a)
 
   def _apply(self, st: dict | None):
-    title, line = view.status(st)
+    title, line = view.status(st, view.stale(st, time.monotonic(), self._opened))
     self._card.set_text(title)
     self._card.set_value(line)
     self._shown = dict(view.buttons(st))
