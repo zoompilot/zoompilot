@@ -1,5 +1,14 @@
 {
  "format": "zoompilot-eps-releases/1",
  "note": "Every angle image ever released, as hashes and names only (patch.release_entry). Never remove a line: an EPS still on an older release is recognised and updated from it. Each line's patch stays in patches/.",
- "releases": []
+ "releases": [
+  {
+   "name": "angle 0A target",
+   "build": 10,
+   "cal_id": 62066,
+   "stock_sha256": "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c",
+   "result_sha256": "a2785ae31f5e344fe9c51e6dde5f0164855f422c8e62de67e6539dd5aeb58b8d",
+   "result_f188": "KSD5+3210X+C+00"
+  }
+ ]
 }
