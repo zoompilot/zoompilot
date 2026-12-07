@@ -175,3 +175,43 @@ def test_the_developer_page_carries_the_entry_for_a_mazda(gui, params):
   from openpilot.selfdrive.ui.sunnypilot.mici.layouts.developer import DeveloperLayoutMiciSP
   layout = DeveloperLayoutMiciSP()
   assert layout._eps_flash_btn in layout._scroller.items
+
+
+@pytest.mark.parametrize("name", list(STATES))
+def test_the_angle_mode_toggle_shows_only_on_angle_firmware(gui, params, name):
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts.eps_flash import EpsFlashLayoutMici
+  from openpilot.sunnypilot.system.eps_flash import view
+  st = STATES[name]
+  layout = EpsFlashLayoutMici(status_source=lambda: st, send=lambda _: None)
+  layout._last = -1e9
+  render(layout)
+  want = view.firmware(st) == "angle" and not view.busy(st)
+  assert layout._angle_mode.is_visible == want
+  assert (layout._angle_mode in layout._scroller.items) and layout._scroller.items[-1] is layout._angle_mode
+
+
+def test_the_angle_mode_toggle_is_the_param_and_offroad_only(gui, params):
+  from unittest import mock
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts import eps_flash
+  params.put_bool("MazdaEpsAngleMode", True, block=True)    # the declared default, written at boot
+  layout = eps_flash.EpsFlashLayoutMici(status_source=lambda: STATES["angle_firmware"], send=lambda _: None)
+  layout._last = -1e9
+  render(layout)
+  assert layout._angle_mode.param == "MazdaEpsAngleMode" and layout._angle_mode._checked
+  params.put_bool("MazdaEpsAngleMode", False, block=True)
+  layout._last = -1e9
+  render(layout)
+  assert not layout._angle_mode._checked
+  with mock.patch.object(eps_flash.ui_state, "is_offroad", return_value=False):
+    assert not layout._angle_mode.enabled
+  with mock.patch.object(eps_flash.ui_state, "is_offroad", return_value=True):
+    assert layout._angle_mode.enabled
+
+
+def test_the_car_setup_reads_the_angle_mode():
+  from openpilot.sunnypilot.selfdrive.car.interfaces import initialize_params
+
+  class P:
+    def get(self, k, return_default=False):
+      return False if k == "MazdaEpsAngleMode" else None
+  assert {"MazdaEpsAngleMode": False} in initialize_params(P())

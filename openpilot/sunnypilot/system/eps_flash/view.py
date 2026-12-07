@@ -93,6 +93,10 @@ def _running(st: dict) -> bool:
   return bool(st.get("busy")) or st.get("state") == "running"
 
 
+def busy(st: dict | None) -> bool:
+  return _running(st or {})
+
+
 def status(st: dict | None) -> tuple[str, str]:
   """The one status card: (title, line)."""
   st = st or {}

@@ -6,7 +6,8 @@ See the LICENSE.md file in the root directory for more details.
 
 Developer > EPS firmware: back up, install and restore the Mazda EPS through epsflashd. The page only writes
 EpsFlashCommand and shows EpsFlashStatus; the session runs in epsflashd, never here. What the cards say and
-which buttons appear is eps_flash/view.py.
+which buttons appear is eps_flash/view.py. With angle firmware installed, one toggle picks how openpilot steers it:
+by angle, or by torque as on stock firmware (MazdaEpsAngleMode, read when the car starts).
 """
 import itertools
 import time
@@ -15,6 +16,7 @@ from collections.abc import Callable
 import raylib_nb as rl
 
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton
+from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import BigParamControlSP
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.system.eps_flash import view
@@ -24,6 +26,7 @@ from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.scroller import NavScroller
 
 COMMAND, STATUS = "EpsFlashCommand", "EpsFlashStatus"
+ANGLE_MODE = "MazdaEpsAngleMode"
 REFRESH_S = 0.5
 _ids = itertools.count(int(time.monotonic() * 1000))
 
@@ -101,7 +104,12 @@ class EpsFlashLayoutMici(NavScroller):
       b.set_visible(lambda a=a: a in self._shown)
       b.set_enabled(lambda a=a: self._shown.get(a, False))
       self._buttons[a] = b
-    self._scroller.add_widgets([self._card, self._steps, *self._buttons.values()])
+    # how openpilot steers the angle firmware; the car setup reads it at the next start
+    self._angle_mode = BigParamControlSP("steer by angle", ANGLE_MODE,
+                                         description="Off steers by torque, like stock firmware.\nApplies at the next drive.")
+    self._angle_mode.set_visible(lambda: self._status is not None and view.firmware(self._status) == "angle" and not view.busy(self._status))
+    self._angle_mode.set_enabled(lambda: ui_state.is_offroad())
+    self._scroller.add_widgets([self._card, self._steps, *self._buttons.values(), self._angle_mode])
     self._apply(None)
 
   def show_event(self):
@@ -133,3 +141,4 @@ class EpsFlashLayoutMici(NavScroller):
       self._last = now
       self._status = self._status_source()
       self._apply(self._status)
+      self._angle_mode.refresh()
