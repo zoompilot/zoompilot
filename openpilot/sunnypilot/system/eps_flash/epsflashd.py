@@ -70,6 +70,30 @@ def interrupted(journal: dict | None) -> bool:
   return journal is not None and journal.get("phase") not in ("done", "aborted before erase")
 
 
+PAGE_ACTIONS = ("identify", "backup", "install", "restore_stock", "finish")
+
+
+def resolve(action: str, journal: dict | None, identity: dict | None) -> str | None:
+  """The page's action as the session step that does it. The page has two words for an unfinished unit,
+  "finish install" and "restore stock"; which recovery runs is picked here from the journal:
+  a refused first erase (lock bit, nothing erased) -> release; a refused later erase -> repair from the own dump;
+  any other stop -> resume the journal's direction (finish) or rewrite the own dump (restore)."""
+  j = journal or {}
+  where = (identity or {}).get("where")
+  in_boot = where == "boot" or (where is None and interrupted(j))
+  if action in ("identify", "backup"):
+    return action
+  if action == "install":
+    return "flash" if where == "app" else None
+  if action == "finish":
+    return "resume_flash" if in_boot and j.get("direction") == "flash" and not j.get("lock_refusal") else None
+  if action == "restore_stock":
+    if not in_boot:
+      return "restore" if where == "app" else None
+    return {"first": "release", "later": "repair"}.get(j.get("lock_refusal"), "resume_restore")
+  return None
+
+
 class Daemon:
   def __init__(self, params=None, sm=None, transport_factory=None, store_root=S.ROOT, patch_dirs=S.PATCH_DIRS):
     self.params = params or Params()
@@ -80,8 +104,6 @@ class Daemon:
     self.worker: threading.Thread | None = None
     self.status = S.Status()
     self.cancel_flag = threading.Event()
-    self.confirm_event = threading.Event()
-    self.confirm_answer = False
     self.identity: dict | None = None
     self.last_cmd_id = None
     self.result: dict | None = None
@@ -147,63 +169,70 @@ class Daemon:
     return False
 
   def _confirm(self, summary) -> bool:
-    self.confirm_event.clear()
-    self.confirm_answer = False
-    if not self.confirm_event.wait(S.CONFIRM_TIMEOUT_S):
-      self.status.line(f"no answer within {S.CONFIRM_TIMEOUT_S:.0f} s: not erasing")
-      return False
-    return self.confirm_answer and not self.cancel_flag.is_set()
+    # the page's slider before the action was the one confirmation; the session still re-checks the gates here,
+    # after its pre-flight and before the first erase, and "stop" up to this point means nothing is erased
+    return not self.cancel_flag.is_set()
 
   def _run(self, action: str):
     store = self.store()
-    log_path = f"{store.logs}/{time.strftime('%Y%m%d-%H%M%S')}_{action}.log"
-    self.status = S.Status(log_path)
-    self.status.set(state="running", action=action, log=log_path)
+    prev = self.status.snapshot()
+    if action == "identify":
+      # a read is not an operation: no log file of its own, and "view log" keeps the last operation's
+      self.status = S.Status(None)
+      self.status.set(state="running", action=action, log=prev.get("log"), plain=prev.get("plain") or [],
+                      steps=prev.get("steps") or [])
+    else:
+      log_path = f"{store.logs}/{time.strftime('%Y%m%d-%H%M%S')}_{action}.log"
+      self.status = S.Status(log_path)
+      self.status.set(state="running", action=action, log=log_path)
+    ident = self.identity or {}
+    self.status.set(from_boot=ident.get("where") == "boot" or (not ident and interrupted(store.journal())))
     self.result = None
     self.params.put_bool(SESSION, True)
+    ctx = None
     try:
       if not self._wait_elm327():
         raise S.Abort("pandad did not put the panda in the flash safety mode (ELM327)")
       tr = self.transport_factory()
       ctx = S.Ctx(tr, store, self.status, S.load_patches(self.patch_dirs), self.gates, self._confirm,
                   self.cancel_flag.is_set, lambda on: self.params.put_bool(LOCK, on))
-      if action == "identify":
-        self.identity = S.identify_full(ctx, listen_s=0.5)
-        out = {"ok": True, "msg": f"EPS: {self.identity.get('f188') or 'no answer'}"}
-      elif action == "backup":
+      step = resolve(action, store.journal(), self.identity)
+      if step == "identify":
+        out = {"ok": True, "msg": "read"}
+      elif step == "backup":
         e = S.run_backup(ctx)
         out = {"ok": True, "msg": f"backup {e['ts']}: code {e['code_is']}"}
-      elif action in ("flash", "restore"):
-        j = S.run_flash(ctx, action)
-        out = {"ok": True, "msg": f"{action} done: {j['target_f188']}"}
-      elif action in ("resume", "resume_restore"):
-        direction = "restore" if action == "resume_restore" else (store.journal() or {}).get("direction", "restore")
-        j = S.run_flash(ctx, direction, resume=True)
-        out = {"ok": True, "msg": f"resumed {direction}: {j['target_f188']}"}
-      elif action == "release":
+      elif step in ("flash", "restore"):
+        j = S.run_flash(ctx, step)
+        out = {"ok": True, "msg": f"{step} done: {j['target_f188']}"}
+      elif step in ("resume_flash", "resume_restore"):
+        j = S.run_flash(ctx, step.split("_")[1], resume=True)
+        out = {"ok": True, "msg": f"{step}: {j['target_f188']}"}
+      elif step == "release":
         S.release_writ(ctx)
         out = {"ok": True, "msg": "released: the unchanged application runs"}
-      elif action == "repair":
+      elif step == "repair":
         j = S.repair_changed(ctx)
         out = {"ok": True, "msg": f"repaired {', '.join(j['repair'])} from the own dump: {j['target_f188']}"}
-      elif action == "recover":
-        direction = (store.journal() or {}).get("direction", "restore")
-        j = S.recover_and_resume(ctx, direction)
-        out = {"ok": True, "msg": f"recovered, {direction} done"}
       else:
-        raise S.Abort(f"unknown action {action}")
-      if "identity" in self.status.d:
-        self.identity = self.status.d["identity"]
+        raise S.Abort(f"nothing to do for {action}")
     except S.Abort as e:
       out = {"ok": False, "msg": str(e), "fatal": e.fatal}
     except Exception as e:
       cloudlog.exception("epsflashd")
       out = {"ok": False, "msg": f"{type(e).__name__}: {e}"}
-    finally:
-      self.params.put_bool(SESSION, False)
-    if "identity" in self.status.d:
-      self.identity = self.status.d["identity"]
+    if not out["ok"]:
+      self.status.set(failed_step=self.status.fail_running())
+    # read the EPS after every operation (and on "identify"): what the page shows is what the unit holds now
+    if ctx is not None and self.params.get_bool(SESSION):
+      try:
+        self.identity = S.identify_full(ctx, listen_s=0.5)
+      except Exception:
+        cloudlog.exception("epsflashd identify")
+    self.params.put_bool(SESSION, False)
     self.status.line(("OK: " if out["ok"] else "FATAL: " if out.get("fatal") else "FAILED: ") + out["msg"])
+    if not out["ok"]:
+      self.status.plain("Stopped: nothing changed." if not out.get("fatal") else "Stopped after an erase.")
     self.status.set(state="done" if out["ok"] else "fatal" if out.get("fatal") else "failed", result=out, step="")
     self.status.close()
     self.result = out
@@ -211,18 +240,9 @@ class Daemon:
   def handle(self, cmd: dict):
     c = cmd.get("cmd")
     busy = self.worker is not None and self.worker.is_alive()
-    if c == "confirm":
-      self.confirm_answer = True
-      self.confirm_event.set()
-    elif c == "decline":
-      self.confirm_answer = False
-      self.confirm_event.set()
-    elif c == "cancel":
+    if c == "stop":
       self.cancel_flag.set()
-      self.confirm_answer = False
-      self.confirm_event.set()
-    elif not busy and c in ("identify", "backup", "flash", "restore", "resume", "resume_restore", "release", "repair",
-                            "recover"):
+    elif not busy and c in PAGE_ACTIONS:
       self.cancel_flag.clear()
       self.action = c
       self.worker = threading.Thread(target=self._run, args=(c,), daemon=True)

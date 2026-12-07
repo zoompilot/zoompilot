@@ -60,14 +60,17 @@ MAX_CYCLES = 90
 # segment medians are 12.56-13.79 V (Mazda's variable-voltage alternator). 12.5 V therefore refuses a rested
 # battery with the engine off and passes a running engine or a charger; a battery still carrying surface charge
 # right after a drive can also pass. A read-only backup runs on the battery but stops below the floor.
-VOLTAGE_ERASE_MV = 12500
+# The one switch for "the engine must run while erasing" (owner decision pending): False lets an erase run on a
+# battery that passes the backup threshold.
+ERASE_NEEDS_ENGINE = True
 VOLTAGE_BACKUP_MV = 12000
+VOLTAGE_ERASE_MV = 12500 if ERASE_NEEDS_ENGINE else VOLTAGE_BACKUP_MV
 VOLTAGE_BACKUP_FLOOR_MV = 11500
 
-CONFIRM_TIMEOUT_S = 60.0
 
 
 KIT_BLOCKS = ((0x30000, 0x40000), (0x40000, 0x50000), (0x50000, 0x60000))
+PART = {a: i + 1 for i, (a, _) in enumerate(KIT_BLOCKS)}     # the page's "part n of 3"
 POWER_CYCLE = ("The EPS stays in its boot (no power steering). Switch the ignition off, wait 10 s, switch it on, " +
                "then come back here")
 
@@ -177,7 +180,7 @@ class Status:
 
   def __init__(self, log_path: str | None = None, keep_lines: int = 8):
     self.lock = threading.Lock()
-    self.d: dict = {"state": "idle", "step": "", "result": None, "blocks": {}, "lines": [], "progress": None}
+    self.d: dict = {"state": "idle", "step": "", "result": None, "blocks": {}, "lines": [], "plain": [], "progress": None}
     self.keep_lines = keep_lines
     self.log_path = log_path
     self._f = open(log_path, "a") if log_path else None
@@ -199,6 +202,41 @@ class Status:
       self._f.write(f"{stamp} {msg}\n")
       self._f.flush()
 
+  # the page's live step list: [{"k", "label", "state": todo / run / done / fail, "pct"}]
+  def steps(self, seq: list[tuple[str, str]]) -> None:
+    with self.lock:
+      self.d["steps"] = [{"k": k, "label": label, "state": "todo", "pct": None} for k, label in seq]
+
+  def resize_steps(self, seq: list[tuple[str, str]]) -> None:
+    """New sequence, keeping the state of steps that are in both (a plan that erases fewer blocks)."""
+    with self.lock:
+      old = {s["k"]: s for s in self.d.get("steps") or []}
+      self.d["steps"] = [old.get(k, {"k": k, "state": "todo", "pct": None}) | {"label": label} for k, label in seq]
+
+  def step(self, k: str, state: str, pct: int | None = None) -> None:
+    with self.lock:
+      for s in self.d.get("steps") or []:
+        if s["k"] == k:
+          s["state"], s["pct"] = state, pct
+    if state in ("done", "fail"):
+      label = next((s["label"] for s in self.d.get("steps") or [] if s["k"] == k), k)
+      self.line(f"step {label}: {state}")
+
+  def fail_running(self) -> str | None:
+    """Marks the step that was running as failed; its label, or None when no step had started."""
+    with self.lock:
+      run = [s for s in self.d.get("steps") or [] if s["state"] == "run"]
+      if run:
+        run[0]["state"] = "fail"
+        return run[0]["label"]
+    return None
+
+  def plain(self, msg: str) -> None:
+    """One short sentence for the page's log screen (no hex); the file gets it too, among the detail."""
+    with self.lock:
+      self.d["plain"] = (self.d["plain"] + [msg])[-self.keep_lines:]
+    self.line("> " + msg)
+
   def snapshot(self) -> dict:
     with self.lock:
       return json.loads(json.dumps(self.d))
@@ -211,7 +249,7 @@ class Status:
 
 class Ctx:
   """What an action needs. gates(min_mv) -> list of unmet conditions; confirm(summary) -> bool (blocks up
-  to CONFIRM_TIMEOUT_S); cancelled() -> bool; set_lock(bool) persists the angle-mode lockout."""
+  the daemon answers True: the page slider was the confirmation); cancelled() -> bool; set_lock(bool) persists the angle-mode lockout."""
 
   def __init__(self, transport, store: Store, status: Status, patches: list, gates, confirm, cancelled, set_lock,
                clock_sleep=None):
@@ -340,6 +378,24 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool) -
 
 # ------------------------------------------------------------------ backup
 
+BACKUP_STEPS = [("code1", "Code copy 1"), ("code2", "Code copy 2"), ("compare", "Compare"), ("data", "Data copy"),
+                ("stock", "Check stock")]
+
+
+def flash_steps(direction: str, n_erase: int = 3, n_write: int = 3) -> list[tuple[str, str]]:
+  """Install / restore in the order the flasher does it: every erase first (0x50000 first, the M1 guard), then
+  each block written and its CRC checked, then the whole flash, the restart and the identity."""
+  first = [("backup", "Check backup"), ("image", "Build image")] if direction == "flash" else \
+          [("backup", "Check backup"), ("image", "Backup image")]
+  mid = [("unlock", "Unlock EPS"), ("driver", "Load flash driver"), ("check", "Check EPS")]
+  mid += [(f"erase{i}", f"Erase {i}/{n_erase}") for i in range(1, n_erase + 1)]
+  for i in range(1, n_write + 1):
+    mid += [(f"write{i}", f"Write {i}/{n_write}"), (f"verify{i}", f"Verify {i}/{n_write}")]
+  last = [("whole", "Check whole flash"), ("restart", "Restart EPS"),
+          ("final", "Check new firmware" if direction == "flash" else "Check stock firmware")]
+  return first + mid + last
+
+
 def _check_gates(ctx: Ctx, min_mv: int) -> None:
   bad = ctx.gates(min_mv)
   if bad:
@@ -354,6 +410,7 @@ def run_backup(ctx: Ctx) -> dict:
   if ident["where"] != "app":
     raise Abort("the EPS application does not answer: CCP backup needs it running")
   ts = time.strftime("%Y%m%d-%H%M%S")
+  st.steps(BACKUP_STEPS)
   reader = C.CcpReader(ctx.tr, log=st.line, cancelled=lambda: ctx.cancelled() or _low_battery(ctx))
   st.set(step="CCP connect")
   try:
@@ -361,25 +418,42 @@ def run_backup(ctx: Ctx) -> dict:
   except C.CcpError as e:
     raise Abort(f"CCP CONNECT: {e}") from e
   passes = {}
+  whole = 2 * (C.CODE[1] + C.DATA[1])
+  base = 0
   for kind, (start, n) in (("code", C.CODE), ("data", C.DATA)):
     for i in (1, 2):
+      sk = f"code{i}" if kind == "code" else "data"
       st.set(step=f"reading {kind} flash, pass {i} of 2", progress={"done": 0, "total": n, "what": f"{kind} {i}/2"})
+      st.step(sk, "run", 0 if kind == "code" or i == 1 else 50)
       t0 = time.monotonic()
       try:
-        b = reader.read(start, n, progress=lambda d, t, k=kind, i=i: st.set(progress={"done": d, "total": t, "what": f"{k} {i}/2"}))
+        def prog(d, t, k=kind, i=i, b0=base, sk=sk):
+          st.set(progress={"done": d, "total": t, "what": f"{k} {i}/2"}, pct=min(99, 100 * (b0 + d) // whole))
+          st.step(sk, "run", 100 * d // max(1, t) if k == "code" else (100 * (i - 1) * t + 100 * d) // (2 * max(1, t)))
+        b = reader.read(start, n, progress=prog)
       except C.Cancelled:
         raise Abort(f"backup stopped (cancelled, or the battery fell below {VOLTAGE_BACKUP_FLOOR_MV / 1000:.1f} V)") from None
       except C.CcpError as e:
         raise Abort(f"CCP read of {kind} flash failed: {e}") from e
+      base += n
       name = f"{ts}_{kind}_{i}.bin"
       with open(os.path.join(ctx.store.dumps, name), "wb") as f:
         f.write(b)
       passes[(kind, i)] = (name, b)
       st.line(f"{kind} pass {i}: {len(b)} bytes, sha256 {sha256(b)[:16]}, {time.monotonic() - t0:.0f} s, restarts {reader.restarts}")
-  c1, c2 = passes[("code", 1)][1], passes[("code", 2)][1]
+      st.plain(f"Read {'firmware' if kind == 'code' else 'settings'} {i} of 2.")
+      if kind == "code" or i == 2:
+        st.step(sk, "done")
+      if kind == "code" and i == 2:
+        # compare before the data passes: two code copies that differ end the backup here
+        st.step("compare", "run")
+        if passes[("code", 1)][1] != passes[("code", 2)][1]:
+          st.plain("The two reads differ: no backup saved.")
+          raise Abort("the two code passes differ: dumps kept, nothing recorded as a backup")
+        st.step("compare", "done")
+  c1 = passes[("code", 1)][1]
   d1, d2 = passes[("data", 1)][1], passes[("data", 2)][1]
-  if c1 != c2:
-    raise Abort("the two code passes differ: dumps kept, nothing recorded as a backup")
+  st.step("stock", "run")
   bad = [r[0] for r in checksums.report(c1) if not r[-1]]
   code_ok = not bad
   unstable = [i for i in range(0, len(d1), C.DF_BLOCK) if d1[i:i + C.DF_BLOCK] != d2[i:i + C.DF_BLOCK]]
@@ -397,11 +471,14 @@ def run_backup(ctx: Ctx) -> dict:
            "data": passes[("data", 1)][0], "data_2": passes[("data", 2)][0], "data_sha256": sha256(d1),
            "data_unstable_blocks": [f"0x{i:04X}" for i in unstable]}
   ctx.store.add_backup(entry)
+  st.step("stock", "done" if kind == "stock" and code_ok else "fail")
   msg = f"backup done: code {kind} ({code_sha[:16]}), checks {'pass' if code_ok else 'FAIL: ' + ', '.join(bad)}"
   if unstable:
     msg += f"; data flash blocks that read differently: {len(unstable)}"
   st.line(msg)
   st.line(f"copy {ctx.store.dumps} off the device and keep it")
+  st.plain("Backup saved." if code_ok else "Backup saved, but its checks fail.")
+  st.plain("Copy /data/eps_flash off the device.")
   return entry
 
 
@@ -451,7 +528,11 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
   if direction not in ("flash", "restore"):
     raise Abort(direction)
   _check_gates(ctx, VOLTAGE_ERASE_MV)
+  st.steps(flash_steps(direction))
+  st.step("backup", "run")
   src, tgt, what = plan_images(ctx, direction)
+  st.step("backup", "done")
+  st.step("image", "run")
   ident = identify(ctx)
   st.set(identity=ident)
   if ident["where"] == "boot":
@@ -476,26 +557,31 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
   app_vbf = V.build_app_vbf(src, tgt)
   drv, guard = drivers()
   tgt_pn = V.part_number(tgt)
+  st.step("image", "done")
+  st.step("unlock", "run")
   j = {"direction": direction, "what": what, "source_sha256": sha256(src), "target_sha256": sha256(tgt),
        "target_f188": tgt_pn, "phase": "started", "resume": resume, "ts": time.strftime("%Y%m%d-%H%M%S")}
   ctx.store.set_journal(j)
   ctx.set_lock(True)
+  st.plain("Checking the EPS before erasing.")
   st.set(step="pre-flight", plan={"direction": direction, "what": what, "to": tgt_pn,
                                   "blocks": [f"0x{a:05X}" for a, _ in V.plan(src, tgt)[1]]})
 
-  on_event = _on_event(ctx, j)
+  on_event = _on_event(ctx, j, direction)
 
   def confirm(plan):
+    on_event.planned(plan)
     bad = ctx.gates(VOLTAGE_ERASE_MV)
     if bad:
       st.line("not erasing: " + "; ".join(bad))
       return False
     cyc = {f"0x{a:05X}": ctx.store.cycles().get(f"0x{a:05X}", 0) for a, _ in plan.erase}
-    st.set(state="await_confirm", step="pre-flight passed: confirm the erase",
-           confirm={"erase": [f"0x{a:05X}" for a, _ in plan.erase], "cycles": cyc, "from": plan.src_pn, "to": plan.tgt_pn})
+    st.line(f"pre-flight passed, {plan.src_pn} -> {plan.tgt_pn}, erasing " +
+            ", ".join(f"{a} (erase #{n + 1} of {MAX_CYCLES})" for a, n in cyc.items()))
     ok = ctx.confirm({"erase": [a for a, _ in plan.erase], "cycles": cyc})
-    st.set(state="running", confirm=None)
+    st.set(erasing_started=ok)
     st.line("erase confirmed" if ok else "erase not confirmed: nothing erased")
+    st.plain("Checks passed, erasing." if ok else "Stopped before erasing.")
     return ok
 
   f = U.EpsFlasher(ctx.tr, log_sink=None, manifest_path=ctx.store.cycles_path, max_cycles=MAX_CYCLES, on_event=on_event)
@@ -504,8 +590,14 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
   return _finish(ctx, f, j, tgt, tgt_pn)
 
 
-def _on_event(ctx: Ctx, j: dict):
+def _on_event(ctx: Ctx, j: dict, direction: str = "flash"):
   st = ctx.status
+  prog = {"erase": 0, "write": 0, "cur": None, "n_erase": 3, "n_write": 3, "erasing": False}
+
+  def planned(plan):
+    """Called from confirm(): the real number of erases and writes, before the first erase."""
+    prog.update(n_erase=len(plan.erase), n_write=len(plan.vbf.blocks))
+    st.resize_steps(flash_steps(direction, prog["n_erase"], prog["n_write"]))
 
   def on_event(kind, **kw):
     if kind == "log":
@@ -513,18 +605,50 @@ def _on_event(ctx: Ctx, j: dict):
     elif kind == "erase_count":
       st.block(kw["block"], cycles=kw["n"])
     elif kind == "erase":
+      if not prog["erasing"]:
+        prog["erasing"] = True
+        st.step("check", "done")
+      prog["erase"] += 1
+      st.step(f"erase{prog['erase']}", "run")
       st.set(step=f"erasing 0x{kw['block']:05X}")
       st.block(kw["block"], state="erasing")
+      if kw["block"] in PART:
+        st.plain(f"Erasing part {PART[kw['block']]} of 3.")
     elif kind == "erased":
+      st.step(f"erase{prog['erase']}", "done")
       st.block(kw["block"], state="erased")
       j["phase"] = "erased"
       ctx.store.set_journal(j)
+    elif kind == "download" and kw["block"] == V.DRIVER_ADDR:
+      if not prog["erasing"] and kw["done"] == 0:
+        st.step("unlock", "done")
+        st.step("driver", "run", 0)
+      elif not prog["erasing"]:
+        st.step("driver", "run", 100 * kw["done"] // max(1, kw["total"]))
+    elif kind == "crc" and kw["block"] == V.DRIVER_ADDR:
+      if not prog["erasing"]:
+        st.step("driver", "done" if kw["got"] == kw["want"] else "fail")
+        st.step("check", "run")
     elif kind == "download":
       if kw["block"] != V.DRIVER_ADDR:
-        st.set(step=f"writing 0x{kw['block']:05X}", progress={"done": kw["done"], "total": kw["total"], "what": f"0x{kw['block']:05X}"})
+        if prog["cur"] != kw["block"]:
+          prog["cur"] = kw["block"]
+          prog["write"] += 1
+        frac = 100 * kw["done"] // max(1, kw["total"])
+        st.step(f"write{prog['write']}", "run", frac)
+        st.set(step=f"writing 0x{kw['block']:05X}", progress={"done": kw["done"], "total": kw["total"], "what": f"0x{kw['block']:05X}"},
+               pct=min(99, (100 * (prog["write"] - 1) + frac) // max(1, prog["n_write"])))
         st.block(kw["block"], state="writing", done=kw["done"], total=kw["total"])
     elif kind == "crc" and kw["block"] != V.DRIVER_ADDR:
-      st.block(kw["block"], crc=f"{kw['got']:04X}", want=f"{kw['want']:04X}", state="written" if kw["got"] == kw["want"] else "CRC MISMATCH")
+      ok = kw["got"] == kw["want"]
+      st.block(kw["block"], crc=f"{kw['got']:04X}", want=f"{kw['want']:04X}", state="written" if ok else "CRC MISMATCH")
+      st.step(f"write{prog['write']}", "done")
+      st.step(f"verify{prog['write']}", "done" if ok else "fail")
+      if ok and prog["write"] >= prog["n_write"]:
+        st.step("whole", "run")
+      if kw["block"] in PART:
+        st.plain(f"Part {PART[kw['block']]} of 3 written and checked." if ok else f"Part {PART[kw['block']]} of 3 failed its check.")
+  on_event.planned = planned
   return on_event
 
 
@@ -576,6 +700,8 @@ def _finish(ctx: Ctx, f, j: dict, tgt: bytes, tgt_pn: str) -> dict:
   st = ctx.status
   j["phase"] = "written"
   ctx.store.set_journal(j)
+  st.step("whole", "done")
+  st.step("restart", "run")
   st.set(step="waiting for the application")
   ok = f.check_after(tgt_pn, wait_s=30.0)
   back = identify(ctx)
@@ -583,20 +709,25 @@ def _finish(ctx: Ctx, f, j: dict, tgt: bytes, tgt_pn: str) -> dict:
   if not (ok and back["where"] == "app" and back["f188"] == tgt_pn):
     j["phase"] = "written, application not confirmed"
     ctx.store.set_journal(j)
-    raise Abort(f"written, but the application did not report {tgt_pn}: angle mode stays locked")
+    raise Abort(f"written, but the application did not report {tgt_pn}: angle mode stays locked", fatal=True)
+  st.plain("The EPS restarted.")
+  st.step("restart", "done")
+  st.step("final", "run")
   st.set(step="CRC of all nine entries against the target")
   bad = verify_image(ctx, tgt, "target")
   if bad:
     j["phase"] = "written, entries differ"
     ctx.store.set_journal(j)
     raise Abort(f"the application reports {tgt_pn} but {', '.join(bad)} differ from the target: angle mode stays " +
-                "locked; send the log")
+                "locked; send the log", fatal=True)
   j["phase"] = "done"
   ctx.store.set_journal(j)
   ctx.set_lock(False)
   back = identify(ctx)
   st.set(identity={**back, "verified": True})
   st.line(f"done: the EPS application reports {tgt_pn} and all nine entries equal the target")
+  st.plain("All checks match the new firmware." if j.get("direction") == "flash" else "All checks match the backup.")
+  st.step("final", "done")
   return j
 
 
@@ -621,7 +752,7 @@ def crc_entries(ctx: Ctx, img: bytes) -> dict:
   V.use_image(img)
   drv, _ = drivers()
   f = U.EpsFlasher(ctx.tr, log_sink=None, manifest_path=ctx.store.cycles_path, max_cycles=MAX_CYCLES,
-                   on_event=_on_event(ctx, {}))
+                   on_event=lambda kind, **kw: ctx.status.line(kw["msg"]) if kind == "log" else None)
   where, _ = f.identify()
   if where == "app":
     f.enter_programming()
@@ -694,16 +825,23 @@ def release_writ(ctx: Ctx) -> dict:
   if sha256(src) != j.get("source_sha256"):
     raise Abort("the journal's source image cannot be rebuilt on this device")
   drv, _ = drivers()
+  ctx.status.steps([("check", "Check EPS"), ("restart", "Restart EPS"), ("final", "Check firmware")])
+  ctx.status.step("check", "run")
   f = U.EpsFlasher(ctx.tr, log_sink=None, manifest_path=ctx.store.cycles_path, max_cycles=MAX_CYCLES,
-                   on_event=_on_event(ctx, j))
+                   on_event=lambda kind, **kw: ctx.status.line(kw["msg"]) if kind == "log" else None)
+  ctx.status.plain("Checking the EPS, then leaving it unchanged.")
   try:
     f.release_writ_unchanged(drv, src)
   except U.FlashError as e:
     raise Abort(f"not released: {e}", fatal=True) from e
+  ctx.status.step("check", "done")
+  ctx.status.step("restart", "run")
   ctx.sleep(3.0)
   back = identify_full(ctx)
   ctx.status.set(identity=back)
+  ctx.status.step("restart", "done" if back["where"] == "app" else "fail")
   if back["where"] == "app" and (not back.get("modified") or back.get("verified")):
+    ctx.status.step("final", "done")
     j["phase"] = "released"
     ctx.store.set_journal(j)
     ctx.set_lock(False)
@@ -732,6 +870,7 @@ def repair_changed(ctx: Ctx, recovered: bool = False) -> dict:
   changed = [e for e in KIT_BLOCKS if c[e][0] != c[e][1]]
   if not changed:
     raise Abort("every entry equals the unit dump: run Release instead (nothing erased)", fatal=True)
+  st.plain("Rewriting the damaged parts from the backup.")
   st.line("rewriting from the unit dump: " + ", ".join(f"0x{a:05X}" for a, _ in changed) + " (0x50000 always)")
   app_vbf = V.build_app_vbf(dump, dump, blocks=[a for a, _ in changed])
   drv, guard = drivers()
@@ -741,20 +880,26 @@ def repair_changed(ctx: Ctx, recovered: bool = False) -> dict:
        "repair": [f"0x{a:05X}" for a, _ in changed], "ts": time.strftime("%Y%m%d-%H%M%S")}
   ctx.store.set_journal(j)
   ctx.set_lock(True)
+  st.steps(flash_steps("restore"))
+  for k in ("backup", "image"):
+    st.step(k, "done")
+  st.step("unlock", "run")
+  on_event = _on_event(ctx, j, "restore")
 
   def confirm(plan):
+    on_event.planned(plan)
     bad = ctx.gates(VOLTAGE_ERASE_MV)
     if bad:
       st.line("not erasing: " + "; ".join(bad))
       return False
     cyc = {f"0x{a:05X}": ctx.store.cycles().get(f"0x{a:05X}", 0) for a, _ in plan.erase}
-    st.set(state="await_confirm", step="repair: confirm the erase",
-           confirm={"erase": [f"0x{a:05X}" for a, _ in plan.erase], "cycles": cyc, "from": "boot", "to": tgt_pn})
+    st.line("repair pre-flight passed, erasing " +
+            ", ".join(f"{a} (erase #{n + 1} of {MAX_CYCLES})" for a, n in cyc.items()))
     ok = ctx.confirm({"erase": [a for a, _ in plan.erase], "cycles": cyc})
-    st.set(state="running", confirm=None)
+    st.set(erasing_started=ok)
     return ok
   f = U.EpsFlasher(ctx.tr, log_sink=None, manifest_path=ctx.store.cycles_path, max_cycles=MAX_CYCLES,
-                   on_event=_on_event(ctx, j))
+                   on_event=on_event)
   _run_flasher(ctx, f, j, lambda: f.flash(app_vbf, drv, dump, dump, allow_resume=True, confirm=confirm,
                                           guard_driver_vbf=guard, recovered=recovered))
   return _finish(ctx, f, j, dump, tgt_pn)

@@ -7,174 +7,192 @@ See the LICENSE.md file in the root directory for more details.
 What the developer page shows for an EpsFlashStatus snapshot (epsflashd.Daemon.snapshot). No UI imports, so
 it is tested without a window.
 
-The page answers "what is happening and what do I do", in the fewest words: one status card (a short title,
-at most one short line), one blocks card while blocks are written, the buttons. Numbers only where they
-matter (block x/3, percent, CRC as ok / bad). Everything else is in the session's log file, which "view log"
-opens. A button greyed for a reason the driver would not expect carries that reason as its one line.
+One status card says what the EPS has (or what is running, or how the last operation ended), with at most one
+short line. While an operation runs, or after one stopped, a steps card shows where it is: the last finished
+step, the current one with its percent, the next. One primary action per state, a secondary only for an
+unfinished flash. The page reads the EPS by itself when it opens and the daemon reads it again after every
+operation, so there is no read button. Detail (blocks, CRCs, erase counts, paths) is in the log.
 """
+from openpilot.sunnypilot.system.eps_flash.session import ERASE_NEEDS_ENGINE, STOCK_F188
 
 TITLES = {
-  "identify": "read EPS",
   "backup": "back up",
-  "flash": "flash",
-  "restore": "restore",
-  "resume": "resume",
-  "resume_restore": "restore",
-  "release": "release",
-  "repair": "repair",
-  "confirm": "erase now",
-  "decline": "cancel",
-  "cancel": "stop",
+  "install": "install angle firmware",
+  "finish": "finish install",
+  "restore_stock": "restore stock",
+  "stop": "stop",
   "log": "view log",
 }
 ACTIONS = tuple(TITLES)
 
-# The slider page before an action: a short question and at most one line.
-CONFIRM = {
-  "backup": ("Back up EPS?", "about 30 min, read only"),
-  "flash": ("Erase and flash EPS?", "no steering until done"),
-  "restore": ("Erase and restore EPS?", "writes this car's backup"),
-  "resume": ("Erase and resume?", "no steering until done"),
-  "resume_restore": ("Erase and restore EPS?", "writes this car's backup"),
-  "release": ("Release EPS?", "nothing is erased"),
-  "repair": ("Erase and repair EPS?", "rewrites damaged blocks"),
-}
-ERASING = ("flash", "restore", "resume", "resume_restore", "repair")
+# the one confirmation of an erasing action: the mici slider
+SLIDER = {"install": "slide to install", "restore_stock": "slide to restore", "finish": "slide to install"}
 
 LINE_MAX = 26      # characters on one line of a mici card at its font; longer text drops words, never shrinks
 
-# an unmet gate, as what to do (gate texts from epsflashd.gate_problems)
-GATE_HINTS = (("onroad", "turn on Force Offroad"), ("controls running", "wait for controls to stop"),
-              ("ignition off", "switch the ignition on"), ("battery", "start the engine"),
-              ("not a Mazda", "not a Mazda"), ("no panda", "waiting for the panda"),
-              ("no deviceState", "waiting for the device"), ("no battery voltage", "waiting for the panda"),
-              ("flash safety mode", "waiting for the panda"))
-DONE = {"flash": "angle image on", "resume": "flash finished", "restore": "stock image back",
-        "resume_restore": "stock image back", "repair": "stock image back", "release": "EPS released",
-        "backup": "backup saved"}
+# an unmet gate as what to do (gate texts from epsflashd.gate_problems); first match wins
+GATE_WORDS = (("onroad", "park"), ("controls running", "park"), ("ignition off", "ignition on"),
+              ("no battery voltage", "wait"), ("battery", "engine on" if ERASE_NEEDS_ENGINE else "charge battery"),
+              ("not a Mazda", "not a Mazda"), ("no panda", "wait"), ("no deviceState", "wait"),
+              ("flash safety mode", "wait"))
+
+RUNNING = {"identify": "Reading EPS", "backup": "Backing up", "install": "Installing", "finish": "Installing",
+           "restore_stock": "Restoring"}
+DONE = {"backup": ("Backed up", "copy backup off device"), "install": ("Installed", ""), "finish": ("Installed", ""),
+        "restore_stock": ("Restored", "")}
+MARK = {"done": "ok", "fail": "failed", "todo": ""}
 
 
 def short(text: str | None, n: int = LINE_MAX) -> str:
-  """The first clause of a message, cut at a word boundary."""
-  t = (text or "").replace("FATAL: ", "").split(". ")[0].split(": ")[0].strip()
-  t = t.removeprefix("stopped, ").removeprefix("stopped ")
+  t = (text or "").strip()
   if len(t) <= n:
     return t
   return t[:n].rsplit(" ", 1)[0]
 
 
-def _where(st: dict) -> str | None:
-  return (st.get("identity") or {}).get("where")
+def gate_phrase(gates: list[str] | None) -> str:
+  """'park, ignition on': what to do, at most two parts."""
+  words: list[str] = []
+  for g in gates or []:
+    w = next((w for k, w in GATE_WORDS if k in g), None)
+    if w and w not in words:
+      words.append(w)
+  return short(", ".join(words[:2]))
 
 
-def _in_boot(st: dict) -> bool:
-  return _where(st) == "boot" or (_where(st) is None and bool(st.get("interrupted")))
+def _ident(st: dict) -> dict:
+  return st.get("identity") or {}
 
 
-def _pct(p: dict) -> int:
-  return 100 * p.get("done", 0) // max(1, p.get("total", 1))
+def firmware(st: dict) -> str:
+  """What the EPS holds: stock / angle / unfinished / unknown / none (no answer) / unread."""
+  i = _ident(st)
+  where = i.get("where")
+  if where == "boot" or (where is None and st.get("interrupted")):
+    return "unfinished"
+  if where is None:
+    return "unread"
+  if where != "app":
+    return "none"
+  if i.get("modified"):
+    return "angle" if i.get("verified") else "unknown"
+  return "stock" if i.get("f188") == STOCK_F188 else "unknown"
 
 
-def _progress(st: dict) -> str:
-  bl = st.get("blocks") or {}
-  p = st.get("progress") or {}
-  what = p.get("what", "")
-  if what in bl:
-    order = sorted(bl)
-    return f"block {order.index(what) + 1}/{max(3, len(order))}, {_pct(p)}%"
-  if p:
-    return f"{what}, {_pct(p)}%"
-  return short(st.get("step"))
+def _primary_gates(st: dict) -> list[str]:
+  if firmware(st) == "stock" and not (st.get("offers") or {}).get("flash"):
+    return st.get("gates_backup") or []
+  return st.get("gates_erase") or []
+
+
+def _running(st: dict) -> bool:
+  return bool(st.get("busy")) or st.get("state") == "running"
 
 
 def status(st: dict | None) -> tuple[str, str]:
   """The one status card: (title, line)."""
   st = st or {}
   state = st.get("state", "idle")
-  res = st.get("result") or {}
-  if state == "await_confirm":
-    c = st.get("confirm") or {}
-    worst = max((c.get("cycles") or {}).values(), default=0)
-    return f"erase {len(c.get('erase') or [])} blocks?", f"erase #{worst + 1} of 90"
-  if st.get("busy") or state == "running":
-    action = st.get("action") or ""
-    title = {"backup": "backing up", "identify": "reading EPS", "release": "releasing", "repair": "repairing"}.get(
-      action, "restoring" if "restore" in action else "flashing")
-    return title, _progress(st)
-  if state == "fatal":
-    return "EPS in its boot", "ignition off 10 s, then on"
-  if state == "failed":
-    return "stopped", short(res.get("msg"))
-  if state == "done" and st.get("action") not in (None, "identify"):
-    return "done", DONE.get(st.get("action"), "")
-  i = st.get("identity")
-  if _in_boot(st):
-    return "EPS in its boot", "no steering assist"
-  if not i or i.get("where") in (None, "none", "other"):
-    return "EPS", "not read yet" if not i else "no answer"
-  if i.get("modified"):
-    return "angle image", "CRC ok" if i.get("verified") else "CRC bad"
-  gate = (st.get("gates_backup") or st.get("gates_erase") or [""])[0]
-  if gate:
-    return "stock EPS", next((h for k, h in GATE_HINTS if k in gate), short(gate))
-  return "stock EPS", "" if st.get("backup") else "back up first"
+  action = st.get("action") or ""
+  if _running(st):
+    title = RUNNING.get(action, "Working")
+    pct = int(st.get("pct") or 0)
+    if action == "identify":
+      return title, ""
+    return (title, f"{pct}%") if action == "backup" else (title, f"{pct}%, don't turn off")
+  if action != "identify" and state == "fatal":
+    j = st.get("journal") or {}
+    then = "restore stock" if j.get("lock_refusal") or j.get("direction") == "restore" else "finish install"
+    return "Stopped", f"power-cycle, then {then}"
+  if action != "identify" and state == "failed":
+    return "Stopped", "nothing changed"
+  if action != "identify" and state == "done" and action in DONE:
+    return DONE[action]
+  fw = firmware(st)
+  gate = gate_phrase(_primary_gates(st))
+  if fw == "unfinished":
+    return "Flash unfinished", gate or "no steering assist"
+  if fw == "angle":
+    i = _ident(st)
+    sub = f"build {i['build']:02X}" if isinstance(i.get("build"), int) else short(i.get("image") or "")
+    return "Angle firmware", gate or sub
+  if fw == "stock":
+    return "Stock firmware", gate
+  if fw == "unknown":
+    return "Unknown firmware", "not supported"
+  if fw == "none":
+    return "No EPS answer", gate or "ignition on"
+  return "EPS firmware", gate or "reading"
 
 
-def blocks(st: dict | None) -> str | None:
-  """While a flash runs, or after one stopped: one mark per block, CRC as ok / bad."""
+def _row(s: dict) -> tuple[str, str, str]:
+  if s["state"] == "run":
+    return s["label"], f"{s['pct']}%" if s.get("pct") is not None else "now", "run"
+  return s["label"], MARK.get(s["state"], ""), s["state"]
+
+
+def steps(st: dict | None) -> list[tuple[str, str, str]] | None:
+  """While an operation runs, or after it stopped: (label, mark, state) for the last finished step, the current
+  (or failed) one and the next. None when there is nothing to show."""
   st = st or {}
-  bl = st.get("blocks") or {}
-  if not bl or not (st.get("busy") or st.get("state") in ("running", "fatal", "failed")):
+  seq = st.get("steps") or []
+  stopped = st.get("state") in ("failed", "fatal") and st.get("action") != "identify"
+  if not seq or not (_running(st) or stopped):
     return None
-  marks = []
-  for a in sorted(bl):
-    b = bl[a]
-    if b.get("crc"):
-      marks.append("ok" if b["crc"] == b.get("want") else "bad")
-    else:
-      marks.append({"erasing": "erasing", "erased": "erased", "writing": "writing"}.get(b.get("state"), "-"))
-  return ", ".join(marks)
+  cur = next((k for k, s in enumerate(seq) if s["state"] in ("run", "fail")), None)
+  if cur is None:
+    cur = next((k for k, s in enumerate(seq) if s["state"] == "todo"), len(seq) - 1)
+  lo = max(0, min(cur - 1, len(seq) - 3))
+  return [_row(s) for s in seq[lo:lo + 3]]
 
 
-def cards(st: dict | None) -> list[tuple[str, str]]:
-  out = [status(st)]
-  b = blocks(st)
-  if b:
-    out.append(("blocks", b))
-  return out
+def steps_all(st: dict | None) -> list[tuple[str, str, str]]:
+  """Every step of the last operation, for the log page."""
+  return [_row(s) for s in (st or {}).get("steps") or []]
 
 
-def buttons(st: dict | None) -> list[tuple[str, bool, str]]:
-  """(action, enabled, line). A greyed button carries a line only when the lock is not what one would expect."""
+def _stop_allowed(st: dict) -> bool:
+  """Stop only where it changes nothing: a backup, or an install / restore from the running application before
+  its first erase. After an erase, or when the unit already sits in its boot, it is not offered."""
+  if st.get("action") == "backup":
+    return True
+  if st.get("action") == "identify":
+    return False
+  return not st.get("erasing_started") and not st.get("from_boot")
+
+
+def buttons(st: dict | None) -> list[tuple[str, bool]]:
+  """(action, enabled), primary first. Greyed by the gates, with no extra line (the status card says why)."""
   st = st or {}
-  if st.get("state") == "await_confirm":
-    return [("confirm", True, ""), ("decline", True, "")]
-  log = [("log", True, "")] if st.get("log") else []
-  if st.get("busy"):
-    return ([("cancel", True, "")] if st.get("action") == "backup" else []) + log
+  if _running(st):
+    return [("stop", True)] if _stop_allowed(st) else []
+  log = [("log", True)] if st.get("log") else []
   o = st.get("offers") or {}
   ready_erase = not (st.get("gates_erase") or [])
   ready_backup = not (st.get("gates_backup") or [])
-  out = [("identify", True, "")]
-  if _in_boot(st):
-    # after a cut: Resume / Restore only; after a refused erase: Release or Repair only
-    for a in ("release", "repair", "resume", "resume_restore"):
-      if o.get("restore" if a == "resume_restore" else a):
-        out.append((a, ready_erase, ""))
-    return out + log
-  if _where(st) != "app":
-    return out + log
-  out.append(("backup", bool(o.get("backup")) and ready_backup, ""))
-  if (st.get("identity") or {}).get("modified"):
-    out.append(("restore", bool(o.get("restore")) and ready_erase, "" if o.get("restore") else "no backup"))
-  elif o.get("flash"):
-    out.append(("flash", ready_erase, ""))
-  else:
-    why = (o.get("why") or {}).get("flash", "")
-    out.append(("flash", False, "back up first" if "back up" in why else "not this EPS" if why else ""))
+  fw = firmware(st)
+  j = st.get("journal") or {}
+  out: list[tuple[str, bool]] = []
+  if fw == "stock":
+    if o.get("flash"):
+      out.append(("install", ready_erase))
+    else:
+      out.append(("backup", bool(o.get("backup")) and ready_backup))
+  elif fw == "angle":
+    out.append(("restore_stock", bool(o.get("restore")) and ready_erase))
+  elif fw == "unfinished":
+    if o.get("resume") and j.get("direction") == "flash" and not j.get("lock_refusal"):
+      out.append(("finish", ready_erase))
+    if o.get("restore") or o.get("release") or o.get("repair"):
+      out.append(("restore_stock", ready_erase))
   return out + log
 
 
+def log_path_short(path: str | None) -> str:
+  """/data/eps_flash/<VIN>/logs/<file> as eps_flash/logs/<file>."""
+  return "eps_flash/logs/" + path.rsplit("/", 1)[-1] if path else ""
+
+
 def log_lines(st: dict | None) -> list[str]:
-  """The last lines of the session log for the log page (time stamp dropped); the file has everything."""
-  return [line[9:] for line in ((st or {}).get("lines") or [])][-8:]
+  """Short sentences of the last operation (no hex); the file has everything."""
+  return list((st or {}).get("plain") or [])[-8:]

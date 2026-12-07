@@ -139,7 +139,10 @@ class TestOffers:
     st.set_journal({"direction": "flash", "phase": "aborted after erase", "lock_refusal": lock})
     o = S.offers(BOOT, st, [("p", P.make(stock, m1, "x"))], hardware=False)
     assert [k for k in ("backup", "flash", "restore", "resume", "release", "repair") if o[k]] == [offered]
-    assert names(view.buttons({"identity": BOOT, "offers": o})) == ["identify", offered]
+    j = {"direction": "flash", "lock_refusal": lock}
+    assert names(view.buttons({"identity": BOOT, "offers": o, "journal": j})) == ["restore_stock"]
+    assert epsflashd.resolve("restore_stock", j, BOOT) == offered
+    assert epsflashd.resolve("finish", j, BOOT) is None
 
   def test_boot_offers_resume_and_restore_only(self, tmp_path, stock, m1):
     st = store_with_backup(tmp_path, stock)
@@ -334,79 +337,154 @@ class TestCcp:
 # ------------------------------------------------------------------ view model
 
 def names(bt):
-  return [a for a, _, _ in bt]
+  return [a for a, _ in bt]
+
+
+GATES_OK = {"gates_erase": [], "gates_backup": []}
+ENGINE_OFF = ["battery 12.12 V, need 12.5 V (engine running or a charger)"]
 
 
 class TestView:
-  """One short title and at most one short line per state; numbers only where they matter."""
+  """One status card, one primary action per state; a steps card while something runs or after it stopped."""
 
-  def test_idle(self):
-    assert names(view.buttons(None)) == ["identify"]
-    assert view.cards(None) == [("EPS", "not read yet")]
+  def test_before_the_first_read(self):
+    assert view.status(None) == ("EPS firmware", "reading")
+    assert names(view.buttons(None)) == []
 
-  def test_stock_without_backup_greys_flash_with_the_reason(self):
-    st = {"identity": APP_STOCK, "gates_erase": [], "gates_backup": [],
-          "offers": {"backup": True, "flash": False, "why": {"flash": "back up first"}}}
-    assert view.buttons(st) == [("identify", True, ""), ("backup", True, ""), ("flash", False, "back up first")]
-    assert view.cards(st) == [("stock EPS", "back up first")]
+  def test_stock_without_backup_offers_back_up_only(self):
+    st = {"identity": APP_STOCK, **GATES_OK, "offers": {"backup": True, "flash": False}}
+    assert view.buttons(st) == [("backup", True)]
+    assert view.status(st) == ("Stock firmware", "")
 
-  def test_stock_with_backup_offers_flash(self):
-    st = {"identity": APP_STOCK, "gates_erase": [], "gates_backup": [], "backup": {"ts": "t"},
+  def test_stock_with_backup_offers_install_only(self):
+    st = {"identity": APP_STOCK, **GATES_OK, "backup": {"ts": "t"}, "offers": {"backup": True, "flash": True}}
+    assert view.buttons(st) == [("install", True)]
+    st["log"] = "/data/eps_flash/VIN/logs/x_backup.log"
+    assert view.buttons(st) == [("install", True), ("log", True)]
+
+  def test_an_unmet_gate_is_the_subtitle_and_greys_without_a_hint(self):
+    st = {"identity": APP_STOCK, "gates_erase": ENGINE_OFF, "gates_backup": [], "backup": {"ts": "t"},
           "offers": {"backup": True, "flash": True}}
-    assert view.buttons(st) == [("identify", True, ""), ("backup", True, ""), ("flash", True, "")]
-    assert view.cards(st) == [("stock EPS", "")]
+    assert view.status(st) == ("Stock firmware", "engine on")
+    assert view.buttons(st) == [("install", False)]
+    st["gates_erase"] = ["onroad: turn on Force Offroad first", "ignition off", ENGINE_OFF[0]]
+    assert view.status(st) == ("Stock firmware", "park, ignition on")
 
-  def test_an_unmet_gate_is_the_one_line_and_greys_without_a_hint(self):
-    st = {"identity": APP_STOCK, "gates_erase": ["battery 12.12 V, need 12.5 V (engine running or a charger)"],
-          "gates_backup": [], "backup": {"ts": "t"}, "offers": {"backup": True, "flash": True}}
-    assert view.cards(st) == [("stock EPS", "start the engine")]
-    assert ("flash", False, "") in view.buttons(st)
+  def test_the_engine_gate_is_one_constant(self):
+    assert S.VOLTAGE_ERASE_MV == (12500 if S.ERASE_NEEDS_ENGINE else S.VOLTAGE_BACKUP_MV)
 
-  def test_boot_shows_resume_and_restore_only(self):
-    st = {"identity": BOOT, "offers": {"backup": True, "flash": True, "restore": True, "resume": True}}
-    assert names(view.buttons(st)) == ["identify", "resume", "resume_restore"]
-    assert view.cards(st) == [("EPS in its boot", "no steering assist")]
+  def test_angle_firmware_offers_restore(self):
+    st = {"identity": {**APP_M1, "verified": True, "build": 0x0A}, **GATES_OK, "offers": {"restore": True}}
+    assert view.status(st) == ("Angle firmware", "build 0A")
+    assert view.buttons(st) == [("restore_stock", True)]
 
-  def test_interrupted_at_start_without_a_read(self):
-    st = {"identity": None, "interrupted": True, "offers": {"flash": True, "restore": True, "resume": True}}
-    assert names(view.buttons(st)) == ["identify", "resume", "resume_restore"]
+  def test_unknown_firmware_offers_nothing_destructive(self):
+    for i in ({**APP_M1, "verified": False}, {**APP_STOCK, "f188": "KSD5-3210X-B-00"}):
+      st = {"identity": i, **GATES_OK, "offers": {"backup": True, "flash": True, "restore": True}}
+      assert view.status(st) == ("Unknown firmware", "not supported")
+      assert view.buttons(st) == []
 
-  def test_fatal_says_what_to_do(self):
-    st = {"state": "fatal", "result": {"ok": False, "fatal": True, "msg": "FATAL: stopped after an erase: x. y"}}
-    assert view.cards(st)[0] == ("EPS in its boot", "ignition off 10 s, then on")
+  def test_unfinished_offers_finish_then_restore(self):
+    st = {"identity": BOOT, **GATES_OK, "journal": {"direction": "flash", "phase": "erased"},
+          "offers": {"restore": True, "resume": True}}
+    assert view.status(st) == ("Flash unfinished", "no steering assist")
+    assert view.buttons(st) == [("finish", True), ("restore_stock", True)]
+    # before any read, an interrupted journal is the same state
+    assert view.buttons({**st, "identity": None, "interrupted": True}) == [("finish", True), ("restore_stock", True)]
 
-  def test_confirm_and_busy(self):
-    assert names(view.buttons({"state": "await_confirm", "busy": True})) == ["confirm", "decline"]
-    assert names(view.buttons({"busy": True, "action": "flash"})) == []
-    assert names(view.buttons({"busy": True, "action": "backup", "log": "/x.log"})) == ["cancel", "log"]
-    st = {"state": "await_confirm", "confirm": {"erase": ["0x50000", "0x30000", "0x40000"], "cycles": {"0x50000": 1}}}
-    assert view.cards(st) == [("erase 3 blocks?", "erase #2 of 90")]
+  def test_an_unfinished_restore_offers_restore_only(self):
+    st = {"identity": BOOT, **GATES_OK, "journal": {"direction": "restore", "phase": "erased"},
+          "offers": {"restore": True, "resume": True}}
+    assert names(view.buttons(st)) == ["restore_stock"]
 
-  def test_every_action_with_a_slider_has_a_short_question(self):
-    for a in ("backup", "flash", "restore", "resume", "resume_restore", "release", "repair"):
-      title, line = view.CONFIRM[a]
-      assert title.endswith("?") and len(title) <= view.LINE_MAX and len(line) <= view.LINE_MAX
-    assert view.CONFIRM["flash"][0] == "Erase and flash EPS?"
+  def test_progress_is_one_number(self):
+    assert view.status({"busy": True, "action": "backup", "pct": 62}) == ("Backing up", "62%")
+    assert view.status({"busy": True, "action": "install", "pct": 62}) == ("Installing", "62%, don't turn off")
+    assert view.status({"busy": True, "action": "restore_stock", "pct": 5}) == ("Restoring", "5%, don't turn off")
 
-  def test_progress_is_block_and_percent_and_crc_a_mark(self):
-    st = {"busy": True, "state": "running", "action": "flash", "step": "writing 0x40000",
-          "progress": {"what": "0x40000", "done": 32768, "total": 65536},
-          "blocks": {"0x30000": {"state": "written", "crc": "15DF", "want": "15DF"},
-                     "0x40000": {"state": "writing"},
-                     "0x50000": {"state": "erased", "crc": "0001", "want": "A6FF"}}}
-    assert view.cards(st) == [("flashing", "block 2/3, 50%"), ("blocks", "ok, writing, bad")]
+  def test_stop_only_where_it_changes_nothing(self):
+    assert names(view.buttons({"busy": True, "action": "backup"})) == ["stop"]
+    assert names(view.buttons({"busy": True, "action": "install"})) == ["stop"]
+    assert names(view.buttons({"busy": True, "action": "install", "erasing_started": True})) == []
+    assert names(view.buttons({"busy": True, "action": "finish", "from_boot": True})) == []
+    assert names(view.buttons({"busy": True, "action": "identify"})) == []
 
-  def test_long_messages_drop_words_never_overflow(self):
-    t = view.short("stopped, nothing erased: 0x20000-0x2FFFF holds unexpected content (CRC 9A78, want EF4E)")
-    assert t == "nothing erased" and len(t) <= view.LINE_MAX
-    assert len(view.short("a" * 10 + " " + "b" * 40)) <= view.LINE_MAX
+  def test_results(self):
+    assert view.status({"state": "done", "action": "backup"}) == ("Backed up", "copy backup off device")
+    assert view.status({"state": "done", "action": "install"}) == ("Installed", "")
+    assert view.status({"state": "done", "action": "restore_stock"}) == ("Restored", "")
+    assert view.status({"state": "failed", "action": "install"}) == ("Stopped", "nothing changed")
+    assert view.status({"state": "fatal", "action": "install", "journal": {"direction": "flash"}}) == \
+      ("Stopped", "power-cycle, then finish install")
+    assert view.status({"state": "fatal", "action": "install", "journal": {"direction": "flash", "lock_refusal": "later"}}) == \
+      ("Stopped", "power-cycle, then restore stock")
 
-  def test_every_state_fits_one_line(self):
-    states = [{}, {"state": "fatal"}, {"state": "failed", "result": {"msg": "x" * 80}},
-              {"identity": APP_M1}, {"identity": {**APP_M1, "verified": False}}, {"identity": BOOT}]
+  def test_steps_window_follows_the_current_step(self):
+    seq = [{"k": k, "label": l, "state": s, "pct": p} for k, l, s, p in
+           (("a", "Check backup", "done", None), ("b", "Build image", "done", None), ("c", "Write 1/3", "run", 40),
+            ("d", "Verify 1/3", "todo", None))]
+    st = {"busy": True, "action": "install", "steps": seq}
+    assert view.steps(st) == [("Build image", "ok", "done"), ("Write 1/3", "40%", "run"), ("Verify 1/3", "", "todo")]
+    seq[2]["state"] = "fail"
+    assert view.steps({"state": "fatal", "action": "install", "steps": seq})[1] == ("Write 1/3", "failed", "fail")
+    assert view.steps({"state": "done", "action": "install", "steps": seq}) is None
+    assert len(view.steps_all(st)) == 4
+
+  def test_flash_steps_follow_the_flasher_order(self):
+    labels = [label for _, label in S.flash_steps("flash")]
+    assert labels[:5] == ["Check backup", "Build image", "Unlock EPS", "Load flash driver", "Check EPS"]
+    assert labels[5:8] == ["Erase 1/3", "Erase 2/3", "Erase 3/3"]
+    assert labels[8:14] == ["Write 1/3", "Verify 1/3", "Write 2/3", "Verify 2/3", "Write 3/3", "Verify 3/3"]
+    assert labels[14:] == ["Check whole flash", "Restart EPS", "Check new firmware"]
+    assert S.flash_steps("restore")[-1][1] == "Check stock firmware"
+    assert [label for _, label in S.BACKUP_STEPS] == ["Code copy 1", "Code copy 2", "Compare", "Data copy", "Check stock"]
+
+  def test_log_page_has_no_hex(self):
+    assert view.log_path_short("/data/eps_flash/JM3X/logs/20261207-101500_install.log") == \
+      "eps_flash/logs/20261207-101500_install.log"
+
+  def test_every_text_fits_one_line(self):
+    states = [{}, {"state": "fatal", "action": "install"}, {"state": "failed", "action": "backup"},
+              {"identity": APP_M1}, {"identity": {**APP_M1, "verified": True}}, {"identity": BOOT},
+              {"identity": APP_STOCK, "gates_backup": ["no panda", "ignition off", "onroad: x", "controls running: y"]}]
     for st in states:
-      for title, line in view.cards(st):
-        assert len(title) <= view.LINE_MAX and len(line) <= view.LINE_MAX and "\n" not in line
+      title, line = view.status(st)
+      # the owner's "power-cycle, then finish install" is the one subtitle allowed to wrap to a second line
+      n = 2 * view.LINE_MAX if line.startswith("power-cycle") else view.LINE_MAX
+      assert len(title) <= view.LINE_MAX and len(line) <= n and "\n" not in line
+    for a, t in view.TITLES.items():
+      assert len(t) <= view.LINE_MAX, a
+    for t in view.SLIDER.values():
+      assert len(t) <= view.LINE_MAX
+
+
+class TestSteps:
+  def test_a_stop_marks_the_running_step_and_a_smaller_plan_keeps_states(self):
+    st = S.Status()
+    st.steps(S.flash_steps("flash"))
+    st.step("backup", "done")
+    st.step("image", "run")
+    st.resize_steps(S.flash_steps("flash", n_erase=2, n_write=2))
+    assert [s["state"] for s in st.d["steps"][:3]] == ["done", "run", "todo"]
+    assert sum(s["k"].startswith("erase") for s in st.d["steps"]) == 2
+    assert st.fail_running() == "Build image" and st.d["steps"][1]["state"] == "fail"
+    assert st.fail_running() is None
+
+
+class TestResolve:
+  """The page's two words for an unfinished unit pick the recovery from the journal."""
+
+  def test_actions(self):
+    j = {"direction": "flash", "phase": "erased"}
+    assert epsflashd.resolve("install", None, APP_STOCK) == "flash"
+    assert epsflashd.resolve("install", j, BOOT) is None
+    assert epsflashd.resolve("finish", j, BOOT) == "resume_flash"
+    assert epsflashd.resolve("finish", j, None) == "resume_flash"
+    assert epsflashd.resolve("restore_stock", j, BOOT) == "resume_restore"
+    assert epsflashd.resolve("restore_stock", None, {**APP_M1, "verified": True}) == "restore"
+    assert epsflashd.resolve("finish", {"direction": "restore", "phase": "erased"}, BOOT) is None
+    assert epsflashd.resolve("finish", None, APP_STOCK) is None
+    assert epsflashd.resolve("backup", None, APP_STOCK) == "backup"
 
 
 # ------------------------------------------------------------------ daemon
@@ -482,7 +560,7 @@ class TestDaemon:
     snap = d.snapshot()
     assert snap["state"] == "done" and snap["identity"]["f188"] == "KSD5-3210X-C-00"
     assert snap["offers"]["backup"] and not snap["offers"]["flash"]
-    assert os.path.exists(snap["log"]) and "OK: EPS: KSD5-3210X-C-00" in open(snap["log"]).read()
+    assert snap["log"] is None          # a read is not an operation: no log file, no "view log"
 
   def test_session_aborts_if_pandad_never_switches_to_elm327(self, tmp_path, monkeypatch):
     d, params = daemon(tmp_path, monkeypatch, panda={**OK_PANDA, "safety": 0})
@@ -492,21 +570,10 @@ class TestDaemon:
     assert d.result == {"ok": False, "msg": "pandad did not put the panda in the flash safety mode (ELM327)", "fatal": False}
     assert params.get_bool(epsflashd.SESSION) is False
 
-  def test_confirm_decline_and_timeout(self, tmp_path, monkeypatch):
+  def test_the_slider_is_the_only_confirmation_and_stop_still_wins(self, tmp_path, monkeypatch):
     d, _ = daemon(tmp_path, monkeypatch)
-    answers = []
-
-    def ask():
-      answers.append(d._confirm({}))
-    for cmd in ("confirm", "decline", "cancel"):
-      t = threading.Thread(target=ask)
-      t.start()
-      time.sleep(0.05)
-      d.handle({"cmd": cmd})
-      t.join(2)
-    assert answers == [True, False, False]
-    monkeypatch.setattr(S, "CONFIRM_TIMEOUT_S", 0.05)
-    d.cancel_flag.clear()
+    assert d._confirm({}) is True
+    d.handle({"cmd": "stop"})
     assert d._confirm({}) is False
 
   def test_no_second_session_while_one_runs(self, tmp_path, monkeypatch):
@@ -521,7 +588,7 @@ class TestDaemon:
     monkeypatch.setattr(S, "identify", slow)
     d.handle({"cmd": "identify"})
     time.sleep(0.05)
-    d.handle({"cmd": "flash"})
+    d.handle({"cmd": "install"})
     assert d.snapshot()["busy"] and d.snapshot()["offers"] == {}
     gate.set()
     wait(d)
@@ -541,7 +608,7 @@ class TestDaemon:
     st.add_backup({"ts": "t", "code": "c1.bin", "code_sha256": P.sha256(stock), "code_ok": True})
     st.set_journal({"direction": "flash", "phase": "erased"})
     snap = d.snapshot()
-    assert snap["interrupted"] and names(view.buttons(snap)) == ["identify", "resume", "resume_restore"]
+    assert snap["interrupted"] and names(view.buttons(snap)) == ["finish", "restore_stock"]
     assert not snap["offers"]["flash"]
 
   @pytest.mark.parametrize("phase,want", [("done", False), ("aborted before erase", False), ("started", True),

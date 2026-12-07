@@ -18,45 +18,84 @@ os.environ.setdefault("SCALE", "1")
 
 from openpilot.selfdrive.ui.sunnypilot.tests import helpers
 
+from openpilot.sunnypilot.system.eps_flash.session import BACKUP_STEPS, flash_steps
+
 APP_STOCK = {"where": "app", "f188": "KSD5-3210X-C-00", "modified": False}
 APP_M1 = {"where": "app", "f188": "KSD5+3210X+C+00", "modified": True, "verified": True, "image": "m1.json",
-          "build": 9, "cal_id": 0x0101}
+          "build": 0x0A, "cal_id": 0x0101}
 BOOT = {"where": "boot", "f188": "KJ01-3210X-A-00", "d100": 1}
 GATES_OK = {"gates_erase": [], "gates_backup": [], "battery_v": 13.62}
+ENGINE_OFF = ["battery 12.12 V, need 12.5 V (engine running or a charger)"]
 BACKUP = {"backup": {"ts": "20261206-120000", "code_is": "stock", "code_ok": True, "data_unstable_blocks": []}}
+LOG = "/data/eps_flash/JM3TEST/logs/20261207-101500_install.log"
+
+
+def steps(seq, upto, state="run", pct=None):
+  """seq with every step before key `upto` done and `upto` in `state`."""
+  out, seen = [], False
+  for k, label in seq:
+    if k == upto:
+      out.append({"k": k, "label": label, "state": state, "pct": pct if state == "run" else None})
+      seen = True
+    else:
+      out.append({"k": k, "label": label, "state": "todo" if seen else "done", "pct": None})
+  return out
+
+
+INSTALL = flash_steps("flash")
+RESTORE = flash_steps("restore")
+PLAIN = ["Checking the EPS before erasing.", "Checks passed, erasing.", "Part 1 of 3 written and checked."]
 
 STATES = {
-  "idle": {},
-  "engine_off": {"identity": APP_STOCK, "gates_erase": ["battery 12.12 V, need 12.5 V (engine running or a charger)"],
-                 "gates_backup": [], "battery_v": 12.12, "offers": {"backup": True}},
-  "stock_no_backup": {"identity": APP_STOCK, **GATES_OK, "offers": {"backup": True, "why": {"flash": "back up first"}}},
+  "reading": {"busy": True, "state": "running", "action": "identify"},
+  "ignition_off": {"identity": None, "gates_erase": ["onroad: turn on Force Offroad first", "ignition off"],
+                   "gates_backup": ["onroad: turn on Force Offroad first", "ignition off"]},
+  "stock_no_backup": {"identity": APP_STOCK, **GATES_OK, "offers": {"backup": True}},
+  "stock_no_backup_parked_off": {"identity": APP_STOCK, "gates_erase": ["ignition off"], "gates_backup": ["ignition off"],
+                                 "offers": {"backup": True}},
+  "backing_up": {"busy": True, "state": "running", "action": "backup", "pct": 31, "log": LOG,
+                 "steps": steps(BACKUP_STEPS, "code2", pct=24)},
+  "backup_compare_failed": {"state": "failed", "action": "backup", "identity": APP_STOCK, **GATES_OK, "log": LOG,
+                            "offers": {"backup": True}, "steps": steps(BACKUP_STEPS, "compare", "fail"),
+                            "plain": ["Read firmware 1 of 2.", "Read firmware 2 of 2.", "The two reads differ: no backup saved."]},
+  "backed_up": {"state": "done", "action": "backup", "identity": APP_STOCK, **GATES_OK, **BACKUP, "log": LOG,
+                "offers": {"backup": True, "flash": True},
+                "plain": ["Read firmware 1 of 2.", "Read firmware 2 of 2.", "Read settings 1 of 2.", "Read settings 2 of 2.",
+                          "Backup saved.", "Copy /data/eps_flash off the device."]},
   "stock_backed_up": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "offers": {"backup": True, "flash": True}},
-  "backing_up": {"busy": True, "state": "running", "action": "backup", "step": "code pass 1", "log": "/data/x.log",
-                 "progress": {"what": "code pass 1", "done": 120 * 1024, "total": 384 * 1024},
-                 "lines": ["12:00:01 CCP connected, version 2.1"]},
-  "await_confirm": {"busy": True, "state": "await_confirm", "action": "flash",
-                    "confirm": {"from": "KSD5-3210X-C-00", "to": "KSD5+3210X+C+00",
-                                "erase": ["0x50000", "0x30000", "0x40000"], "cycles": {"0x50000": 1}}},
-  "flashing": {"busy": True, "state": "running", "action": "flash", "step": "writing 0x40000", "lock": True,
-               "progress": {"what": "0x40000", "done": 40960, "total": 65536},
-               "blocks": {"0x30000": {"state": "written", "crc": "15DF", "want": "15DF", "cycles": 1},
-                          "0x40000": {"state": "writing", "cycles": 1}, "0x50000": {"state": "erased", "cycles": 1}},
-               "lines": ["12:10:00 block 0x30000: ECU CRC-16 15DF, expected 15DF"]},
-  "flashed": {"state": "done", "action": "flash", "log": "/data/x.log", "identity": APP_M1, **GATES_OK, **BACKUP, "offers": {"backup": True, "restore": True},
-              "result": {"ok": True, "msg": "flash done: KSD5+3210X+C+00"}},
-  "cut_in_boot": {"state": "fatal", "identity": BOOT, **GATES_OK, **BACKUP, "lock": True, "interrupted": True,
-                  "journal": {"direction": "flash", "phase": "aborted after erase"},
-                  "offers": {"resume": True, "restore": True},
-                  "result": {"ok": False, "fatal": True, "msg": "FATAL: stopped after an erase: ..."}},
-  "stopped": {"state": "failed", "action": "flash", "identity": APP_STOCK, **GATES_OK, **BACKUP, "log": "/data/x.log",
-              "offers": {"backup": True, "flash": True},
-              "result": {"ok": False, "msg": "stopped, nothing erased: 0x20000-0x2FFFF holds unexpected content"}},
-  "interrupted_at_start": {"identity": None, "interrupted": True, "lock": True, **GATES_OK, **BACKUP,
-                           "journal": {"direction": "flash", "phase": "erased"}, "offers": {"resume": True, "restore": True}},
-  "lock_first": {"state": "fatal", "identity": BOOT, "lock": True, "interrupted": True, **GATES_OK, **BACKUP,
-                 "offers": {"release": True}},
-  "lock_later": {"state": "fatal", "identity": BOOT, "lock": True, "interrupted": True, **GATES_OK, **BACKUP,
-                 "offers": {"repair": True}},
+  "stock_engine_off": {"identity": APP_STOCK, "gates_erase": ENGINE_OFF, "gates_backup": [], **BACKUP,
+                       "offers": {"backup": True, "flash": True}},
+  "installing_check": {"busy": True, "state": "running", "action": "install", "pct": 0, "log": LOG,
+                       "steps": steps(INSTALL, "check")},
+  "installing_erase": {"busy": True, "state": "running", "action": "install", "pct": 0, "erasing_started": True,
+                       "log": LOG, "steps": steps(INSTALL, "erase2")},
+  "installing_write": {"busy": True, "state": "running", "action": "install", "pct": 62, "erasing_started": True,
+                       "log": LOG, "steps": steps(INSTALL, "write2", pct=86)},
+  "installing_restart": {"busy": True, "state": "running", "action": "install", "pct": 99, "erasing_started": True,
+                         "log": LOG, "steps": steps(INSTALL, "restart")},
+  "installed": {"state": "done", "action": "install", "log": LOG, "identity": APP_M1, **GATES_OK, **BACKUP,
+                "offers": {"backup": True, "restore": True}, "steps": steps(INSTALL, "final", "done"), "plain": PLAIN},
+  "angle_firmware": {"identity": APP_M1, **GATES_OK, **BACKUP, "offers": {"backup": True, "restore": True}},
+  "stopped_before_erase": {"state": "failed", "action": "install", "identity": APP_STOCK, **GATES_OK, **BACKUP,
+                           "log": LOG, "offers": {"backup": True, "flash": True}, "steps": steps(INSTALL, "check", "fail"),
+                           "plain": ["Checking the EPS before erasing.", "Stopped: nothing changed."]},
+  "stopped_after_erase": {"state": "fatal", "action": "install", "identity": BOOT, **GATES_OK, **BACKUP, "log": LOG,
+                          "interrupted": True, "journal": {"direction": "flash", "phase": "aborted after erase"},
+                          "offers": {"resume": True, "restore": True}, "steps": steps(INSTALL, "write2", "fail"),
+                          "plain": PLAIN + ["Stopped after an erase."]},
+  "unfinished": {"identity": BOOT, **GATES_OK, **BACKUP, "lock": True, "interrupted": True,
+                 "journal": {"direction": "flash", "phase": "aborted after erase"}, "offers": {"resume": True, "restore": True}},
+  "unfinished_engine_off": {"identity": BOOT, "gates_erase": ENGINE_OFF, "gates_backup": [], **BACKUP, "interrupted": True,
+                            "journal": {"direction": "flash", "phase": "aborted after erase"},
+                            "offers": {"resume": True, "restore": True}},
+  "unfinished_lock_refused": {"identity": BOOT, **GATES_OK, **BACKUP, "interrupted": True,
+                              "journal": {"direction": "flash", "phase": "aborted after erase", "lock_refusal": "later"},
+                              "offers": {"repair": True}},
+  "restoring": {"busy": True, "state": "running", "action": "restore_stock", "pct": 40, "erasing_started": True,
+                "log": LOG, "steps": steps(RESTORE, "write2", pct=20)},
+  "restored": {"state": "done", "action": "restore_stock", "identity": APP_STOCK, **GATES_OK, **BACKUP, "log": LOG,
+               "offers": {"backup": True, "flash": True}},
+  "unknown_firmware": {"identity": {**APP_M1, "verified": False}, **GATES_OK, **BACKUP, "offers": {"backup": True}},
 }
 
 
@@ -74,11 +113,11 @@ def test_each_state_renders_its_cards_and_buttons(gui, params, name):
   layout._last = -1e9
   render(layout)
   want = view.buttons(st)
-  assert [a for a, b in layout._buttons.items() if b.is_visible] == sorted((a for a, _, _ in want), key=list(view.ACTIONS).index)
-  for a, enabled, line in want:
-    assert layout._buttons[a].enabled == enabled and layout._buttons[a].value == line
-  cards = [(c.text, c.value) for c in layout._cards if c.is_visible]
-  assert cards == view.cards(st)
+  assert [a for a, b in layout._buttons.items() if b.is_visible] == sorted((a for a, _ in want), key=list(view.ACTIONS).index)
+  for a, enabled in want:
+    assert layout._buttons[a].enabled == enabled
+  assert (layout._card.text, layout._card.value) == view.status(st)
+  assert layout._steps.is_visible == (view.steps(st) is not None)
   assert sent == []
   shots = os.environ.get("EPS_FLASH_SHOTS")
   if shots:
@@ -87,22 +126,23 @@ def test_each_state_renders_its_cards_and_buttons(gui, params, name):
     rl.take_screenshot(os.path.join(shots, f"eps_flash_{name}.png"))
 
 
-def test_read_sends_a_command_and_erasing_actions_open_a_confirmation(gui, params):
+def test_opening_reads_and_erasing_actions_open_the_slider(gui, params):
   from openpilot.selfdrive.ui.sunnypilot.mici.layouts import eps_flash
   from openpilot.system.ui.lib.application import gui_app
   sent = []
   layout = eps_flash.EpsFlashLayoutMici(status_source=lambda: STATES["stock_backed_up"], send=sent.append)
-  layout._on_action("identify")
+  layout.show_event()
   assert [c["cmd"] for c in sent] == ["identify"]
   pushed = []
   orig = gui_app.push_widget
   gui_app.push_widget = pushed.append
   try:
-    layout._on_action("flash")
+    layout._on_action("install")
+    layout._on_action("backup")
   finally:
     gui_app.push_widget = orig
-  assert len(pushed) == 1 and isinstance(pushed[0], eps_flash.ActionConfirmPage)
-  assert [c["cmd"] for c in sent] == ["identify"], "nothing sent before the slider"
+  assert len(pushed) == 1 and isinstance(pushed[0], eps_flash.BigConfirmationDialog)
+  assert [c["cmd"] for c in sent] == ["identify", "backup"], "install waits for the slider; a backup needs none"
 
 
 def test_the_developer_page_carries_the_entry_for_a_mazda(gui, params):

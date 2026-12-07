@@ -4,50 +4,82 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-Developer > EPS firmware: back up, flash and restore the Mazda EPS through epsflashd. The page only
-writes EpsFlashCommand and shows EpsFlashStatus; the session runs in epsflashd, never here. What the
-cards say and which buttons appear is eps_flash/view.py.
+Developer > EPS firmware: back up, install and restore the Mazda EPS through epsflashd. The page only writes
+EpsFlashCommand and shows EpsFlashStatus; the session runs in epsflashd, never here. What the cards say and
+which buttons appear is eps_flash/view.py.
 """
 import itertools
 import time
 from collections.abc import Callable
 
+import raylib_nb as rl
+
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton
-from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationCircleButton, BigConfirmationDialog
+from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.system.eps_flash import view
-from openpilot.system.ui.lib.application import gui_app
+from openpilot.system.ui.lib.application import FontWeight, gui_app
+from openpilot.system.ui.lib.text_measure import measure_text_cached
+from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.scroller import NavScroller
 
 COMMAND, STATUS = "EpsFlashCommand", "EpsFlashStatus"
 REFRESH_S = 0.5
-MAX_CARDS = 2
 _ids = itertools.count(int(time.monotonic() * 1000))
+
+STEP_FONT = 36          # the grey cards' size; a long label is cut, the font never shrinks
+STEP_LINE = 46
+WHITE = rl.Color(255, 255, 255, 255)
+DIM = rl.Color(255, 255, 255, int(255 * 0.45))
+RED = rl.Color(255, 90, 90, 255)
 
 
 def _warning_icon():
   return gui_app.texture("icons_mici/setup/warning.png", 64, 64)
 
 
-class ActionConfirmPage(NavScroller):
-  """The question, its one line, then a slider. Erasing actions get the red slider."""
+class StepsCard(Widget):
+  """Rows of (label, mark, state): the finished step dim with "ok", the current one white with its percent,
+  a failed one red. Same size and background as a GreyBigButton."""
 
-  def __init__(self, action: str, on_confirm: Callable[[], None]):
+  PAD_X, PAD_Y = 30, 21
+
+  def __init__(self, rows: Callable[[], list[tuple[str, str, str]] | None], n: int = 3):
     super().__init__()
-    title, line = view.CONFIRM[action]
-    self._scroller.add_widgets([
-      GreyBigButton(title, line, _warning_icon()),
-      BigConfirmationCircleButton(view.TITLES[action], _warning_icon(), lambda: self.dismiss(on_confirm),
-                                  red=action in view.ERASING),
-    ])
+    self._rows = rows
+    self.set_rect(rl.Rectangle(0, 0, 476, self.PAD_Y * 2 + STEP_LINE * n))
+
+  def _render(self, _):
+    rl.draw_rectangle_rounded(self._rect, 0.4, 10, rl.Color(255, 255, 255, int(255 * 0.15)))
+    y = self._rect.y + self.PAD_Y
+    for label, mark, state in self._rows() or []:
+      bold = state in ("run", "fail")
+      font = gui_app.font(FontWeight.BOLD if bold else FontWeight.DISPLAY_REGULAR)
+      color = RED if state == "fail" else WHITE if bold else DIM
+      mw = measure_text_cached(font, mark, STEP_FONT).x if mark else 0
+      room = self._rect.width - self.PAD_X * 2 - mw - 16
+      while label and measure_text_cached(font, label, STEP_FONT).x > room:
+        label = label[:-1]
+      rl.draw_text_ex(font, label, rl.Vector2(self._rect.x + self.PAD_X, y), STEP_FONT, 0, color)
+      if mark:
+        rl.draw_text_ex(font, mark, rl.Vector2(self._rect.x + self._rect.width - self.PAD_X - mw, y), STEP_FONT, 0, color)
+      y += STEP_LINE
 
 
 class LogPage(NavScroller):
-  """The session's last log lines; the log file under /data/eps_flash has everything."""
+  """Every step of the last operation, its short sentences, and where the full log is."""
 
-  def __init__(self, lines: list[str], path: str | None):
+  def __init__(self, st: dict | None):
     super().__init__()
-    self._scroller.add_widgets([GreyBigButton("", line) for line in lines] + ([GreyBigButton("log file", path)] if path else []))
+    rows = view.steps_all(st)
+    w: list[Widget] = []
+    for k in range(0, len(rows), 3):
+      w.append(StepsCard(lambda r=rows[k:k + 3]: r, n=len(rows[k:k + 3])))
+    w += [GreyBigButton("", line) for line in view.log_lines(st)]
+    path = view.log_path_short((st or {}).get("log"))
+    if path:
+      w.append(GreyBigButton("full log", path))
+    self._scroller.add_widgets(w)
 
 
 class EpsFlashLayoutMici(NavScroller):
@@ -58,46 +90,41 @@ class EpsFlashLayoutMici(NavScroller):
     self._send = send or (lambda cmd: ui_state.params.put(COMMAND, cmd))
     self._status: dict | None = None
     self._last = 0.0
-    self._cards = [GreyBigButton("", "") for _ in range(MAX_CARDS)]
+    self._card = GreyBigButton("", "")
+    self._steps = StepsCard(lambda: view.steps(self._status))
+    self._steps.set_visible(lambda: view.steps(self._status) is not None)
     self._buttons: dict[str, BigButton] = {}
-    self._shown: dict[str, tuple[bool, str]] = {}
+    self._shown: dict[str, bool] = {}
     for a in view.ACTIONS:
       b = BigButton(view.TITLES[a])
       b.set_click_callback(lambda a=a: self._on_action(a))
       b.set_visible(lambda a=a: a in self._shown)
-      b.set_enabled(lambda a=a: self._shown.get(a, (False, ""))[0])
+      b.set_enabled(lambda a=a: self._shown.get(a, False))
       self._buttons[a] = b
-    self._scroller.add_widgets([*self._cards, *self._buttons.values()])
+    self._scroller.add_widgets([self._card, self._steps, *self._buttons.values()])
     self._apply(None)
+
+  def show_event(self):
+    super().show_event()
+    self._command("identify")         # the page reads the EPS by itself; there is no read button
 
   def _command(self, cmd: str):
     self._send({"cmd": cmd, "id": next(_ids)})
 
   def _on_action(self, a: str):
-    if a in view.CONFIRM:
-      gui_app.push_widget(ActionConfirmPage(a, lambda: self._command(a)))
-    elif a == "confirm":
-      # the erase itself, after the pre-flight: a second, red slider
-      title, _ = view.status(self._status)
-      gui_app.push_widget(BigConfirmationDialog(title, _warning_icon(), lambda: self._command("confirm"), red=True))
+    if a in view.SLIDER:
+      # the one confirmation of an erase: the red slider
+      gui_app.push_widget(BigConfirmationDialog(view.SLIDER[a], _warning_icon(), lambda: self._command(a), red=True))
     elif a == "log":
-      st = self._status or {}
-      gui_app.push_widget(LogPage(view.log_lines(st), st.get("log")))
+      gui_app.push_widget(LogPage(self._status))
     else:
       self._command(a)
 
   def _apply(self, st: dict | None):
-    cards = view.cards(st)
-    for k, w in enumerate(self._cards):
-      if k < len(cards):
-        w.set_visible(True)
-        w.set_text(cards[k][0])
-        w.set_value(cards[k][1])
-      else:
-        w.set_visible(False)
-    self._shown = {a: (enabled, line) for a, enabled, line in view.buttons(st)}
-    for a, b in self._buttons.items():
-      b.set_value(self._shown.get(a, (False, ""))[1])
+    title, line = view.status(st)
+    self._card.set_text(title)
+    self._card.set_value(line)
+    self._shown = dict(view.buttons(st))
 
   def _update_state(self):
     super()._update_state()
