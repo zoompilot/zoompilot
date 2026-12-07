@@ -43,6 +43,9 @@ def steps(seq, upto, state="run", pct=None):
 
 
 INSTALL = flash_steps("flash")
+UPDATE = flash_steps("update", n_erase=2, n_write=2)
+APP_0A = {**APP_M1, "build": 0x0A}
+UPDATE_OFFERS = {"backup": True, "restore": True, "update": True, "update_to": 0x0B}
 RESTORE = flash_steps("restore")
 PLAIN = ["Checking the EPS before erasing.", "Checks passed, erasing.", "Part 1 of 3 written and checked."]
 
@@ -95,6 +98,29 @@ STATES = {
                 "log": LOG, "steps": steps(RESTORE, "write2", pct=20)},
   "restored": {"state": "done", "action": "restore_stock", "identity": APP_STOCK, **GATES_OK, **BACKUP, "log": LOG,
                "offers": {"backup": True, "flash": True}},
+  "angle_update_available": {"identity": APP_0A, **GATES_OK, **BACKUP, "offers": UPDATE_OFFERS},
+  "angle_update_engine_off": {"identity": APP_0A, "gates_erase": ENGINE_OFF, "gates_backup": [], **BACKUP,
+                              "offers": UPDATE_OFFERS},
+  "updating_read": {"busy": True, "state": "running", "action": "update", "pct": 0, "log": LOG,
+                    "steps": steps(UPDATE, "held")},
+  "updating_erase": {"busy": True, "state": "running", "action": "update", "pct": 0, "erasing_started": True,
+                     "log": LOG, "steps": steps(UPDATE, "erase2")},
+  "updating_write": {"busy": True, "state": "running", "action": "update", "pct": 70, "erasing_started": True,
+                     "log": LOG, "steps": steps(UPDATE, "write2", pct=40)},
+  "updated": {"state": "done", "action": "update", "log": LOG, "identity": {**APP_M1, "build": 0x0B}, **GATES_OK,
+              **BACKUP, "offers": {"backup": True, "restore": True}, "steps": steps(UPDATE, "final", "done"),
+              "plain": ["Checking the EPS before erasing.", "Checks passed, erasing.", "Part 2 of 3 written and checked.",
+                        "Part 3 of 3 written and checked.", "The EPS restarted.", "All checks match the new firmware."]},
+  "update_stopped_after_erase": {"state": "fatal", "action": "update", "identity": BOOT, **GATES_OK, **BACKUP,
+                                 "log": LOG, "interrupted": True,
+                                 "journal": {"direction": "update", "phase": "aborted after erase"},
+                                 "offers": {"resume": True, "restore": True}, "steps": steps(UPDATE, "write1", "fail")},
+  "update_unfinished": {"identity": BOOT, **GATES_OK, **BACKUP, "interrupted": True,
+                        "journal": {"direction": "update", "phase": "aborted after erase"},
+                        "offers": {"resume": True, "restore": True}},
+  "update_kept_old": {"state": "done", "action": "restore_stock", "log": LOG, "identity": APP_0A, **GATES_OK, **BACKUP,
+                      "journal": {"direction": "repair_old", "phase": "done", "locked": True},
+                      "offers": {"backup": True}},
   "unknown_firmware": {"identity": {**APP_M1, "verified": False}, **GATES_OK, **BACKUP, "offers": {"backup": True}},
 }
 

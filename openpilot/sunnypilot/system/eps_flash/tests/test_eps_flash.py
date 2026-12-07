@@ -172,6 +172,103 @@ def gates(**kw):
   return epsflashd.gate_problems(**a)
 
 
+@pytest.fixture
+def m1b(m1):
+  """A newer release: the same image with a different calibration byte in 0x40000 (and 0x50000's validity area
+  untouched), as patch build 0x0B."""
+  return patched(m1, [(0x4EC10, b"\x5F\x86")])
+
+
+def two_releases(stock, m1, m1b):
+  return [("a.json", P.make(stock, m1, "a", build=0x0A, cal_id=0xF272)),
+          ("b.json", P.make(stock, m1b, "b", build=0x0B, cal_id=0x5F86))]
+
+
+class TestUpdate:
+  def held(self, p):
+    return {**APP_M1, "result_sha256": p["result_sha256"], "build": p["build"]}
+
+  def test_an_older_release_offers_update_and_restore(self, tmp_path, stock, m1, m1b):
+    pl = two_releases(stock, m1, m1b)
+    o = S.offers(self.held(pl[0][1]), store_with_backup(tmp_path, stock), pl, hardware=False)
+    assert o["update"] and o["update_to"] == 0x0B and o["restore"] and not o["flash"]
+    st = {"identity": self.held(pl[0][1]), "gates_erase": [], "gates_backup": [], "offers": o}
+    assert view.status(st) == ("Angle firmware", "build 0A, update to 0B")
+    assert view.buttons(st) == [("update", True), ("restore_stock", True)]
+
+  def test_the_newest_release_offers_restore_only(self, tmp_path, stock, m1, m1b):
+    pl = two_releases(stock, m1, m1b)
+    o = S.offers(self.held(pl[1][1]), store_with_backup(tmp_path, stock), pl, hardware=False)
+    assert not o["update"] and o["why"]["update"] == "already the newest release" and o["restore"]
+
+  def test_refused_without_a_stock_backup_or_for_an_unknown_image(self, tmp_path, stock, m1, m1b):
+    pl = two_releases(stock, m1, m1b)
+    o = S.offers(self.held(pl[0][1]), S.Store(str(tmp_path / "none"), "V"), pl, hardware=False)
+    assert not o["update"] and o["why"]["update"] == "no verified stock backup of this unit"
+    o = S.offers({**APP_M1, "verified": False}, store_with_backup(tmp_path, stock), pl, hardware=False)
+    assert not o["update"] and not o["restore"] and o["why"]["update"] == "the EPS holds neither stock nor a known release"
+
+  def test_plan_builds_both_images_from_the_stock_backup_and_writes_only_what_differs(self, tmp_path, stock, m1, m1b):
+    from openpilot.sunnypilot.system.eps_flash import vbf as V
+    pl = two_releases(stock, m1, m1b)
+    ctx = S.Ctx(SimpleNamespace(hardware=False, sleep=time.sleep), store_with_backup(tmp_path, stock), S.Status(), pl,
+                lambda mv, voltage_only=False: [], lambda s: True, lambda: False, lambda on: None)
+    src, tgt, what = S.plan_images(ctx, "update", pl[0][1]["result_sha256"])
+    assert (src, tgt) == (m1, m1b) and what == "update a.json -> b.json"
+    blocks = [a for a in range(0x30000, 0x60000, 0x10000) if src[a:a + 0x10000] != tgt[a:a + 0x10000]]
+    assert blocks == [0x40000]          # plus 0x50000, which the flasher always erases first and writes last
+    with pytest.raises(S.Abort, match="neither stock nor a known release"):
+      S.plan_images(ctx, "update", "f" * 64)
+    with pytest.raises(S.Abort, match="already holds the newest"):
+      S.plan_images(ctx, "update", pl[1][1]["result_sha256"])
+    assert V is not None
+
+  def test_after_a_repair_kept_the_old_release_nothing_destructive_is_offered(self, tmp_path, stock, m1, m1b):
+    pl = two_releases(stock, m1, m1b)
+    st = store_with_backup(tmp_path, stock)
+    st.set_journal({"direction": "repair_old", "phase": "done", "locked": True})
+    o = S.offers(self.held(pl[0][1]), st, pl, hardware=False)
+    assert not o["update"] and not o["restore"] and not o["flash"]
+    assert view.status({"state": "done", "action": "restore_stock", "identity": self.held(pl[0][1]), "offers": o}) == \
+      ("Kept old firmware", "a block refused its erase")
+
+  def test_the_newest_build_is_the_install_target(self, stock, m1, m1b):
+    pl = two_releases(stock, m1, m1b)
+    assert S.usable_patch(pl, P.sha256(stock), hardware=False)[0][0] == "b.json"
+    same = [pl[0], ("c.json", {**pl[1][1], "build": 0x0A})]
+    assert S.usable_patch(same, P.sha256(stock), hardware=False)[0] is None
+
+  def test_finish_after_a_cut_update_resumes_the_update(self):
+    j = {"direction": "update", "phase": "erased"}
+    assert epsflashd.resolve("finish", j, BOOT) == "resume_update"
+    assert epsflashd.resolve("restore_stock", j, BOOT) == "resume_restore"
+    assert epsflashd.resolve("update", None, APP_M1) == "update"
+    st = {"identity": BOOT, "gates_erase": [], "journal": j, "offers": {"resume": True, "restore": True}}
+    assert view.buttons(st) == [("finish", True), ("restore_stock", True)]
+
+
+class TestReleases:
+  """releases.json lists every released image as hashes and names; each line keeps its patch in patches/."""
+
+  def test_the_list_holds_no_image_bytes(self):
+    with open(S.RELEASES) as f:
+      d = json.load(f)
+    assert d["format"] == "zoompilot-eps-releases/1"
+    for r in d["releases"]:
+      assert set(r) <= set(P.RELEASE_KEYS)
+      assert all(not isinstance(v, str) or len(v) <= 64 for v in r.values())
+
+  def test_every_release_keeps_its_patch_and_every_car_patch_is_listed(self):
+    listed = {r["result_sha256"] for r in S.load_releases()}
+    shipped = S.load_patches(S.PATCH_DIRS[:1])
+    assert listed <= {p["result_sha256"] for _, p in shipped}, "a released image lost its patch"
+    assert {p["result_sha256"] for _, p in shipped if not p["test_only"]} <= listed, "a car patch is not in releases.json"
+
+  def test_release_entry(self, stock, m1):
+    e = P.release_entry(P.make(stock, m1, "car.bin", for_car=True, build=0x0A, cal_id=0xF272))
+    assert e["build"] == 0x0A and e["cal_id"] == 0xF272 and "runs" not in e
+
+
 class TestGates:
   def test_all_met(self):
     assert gates() == []

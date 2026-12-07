@@ -1,0 +1,5 @@
+{
+ "format": "zoompilot-eps-releases/1",
+ "note": "Every angle image ever released, as hashes and names only (patch.release_entry). Never remove a line: an EPS still on an older release is recognised and updated from it. Each line's patch stays in patches/.",
+ "releases": []
+}

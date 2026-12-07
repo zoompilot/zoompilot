@@ -70,7 +70,7 @@ def interrupted(journal: dict | None) -> bool:
   return journal is not None and journal.get("phase") not in ("done", "aborted before erase")
 
 
-PAGE_ACTIONS = ("identify", "backup", "install", "restore_stock", "finish")
+PAGE_ACTIONS = ("identify", "backup", "install", "update", "restore_stock", "finish")
 
 
 def resolve(action: str, journal: dict | None, identity: dict | None) -> str | None:
@@ -85,8 +85,12 @@ def resolve(action: str, journal: dict | None, identity: dict | None) -> str | N
     return action
   if action == "install":
     return "flash" if where == "app" else None
+  if action == "update":
+    return "update" if where == "app" else None
   if action == "finish":
-    return "resume_flash" if in_boot and j.get("direction") == "flash" and not j.get("lock_refusal") else None
+    if in_boot and j.get("direction") in ("flash", "update") and not j.get("lock_refusal"):
+      return "resume_" + j["direction"]
+    return None
   if action == "restore_stock":
     if not in_boot:
       return "restore" if where == "app" else None
@@ -202,10 +206,10 @@ class Daemon:
       elif step == "backup":
         e = S.run_backup(ctx)
         out = {"ok": True, "msg": f"backup {e['ts']}: code {e['code_is']}"}
-      elif step in ("flash", "restore"):
+      elif step in ("flash", "restore", "update"):
         j = S.run_flash(ctx, step)
         out = {"ok": True, "msg": f"{step} done: {j['target_f188']}"}
-      elif step in ("resume_flash", "resume_restore"):
+      elif step in ("resume_flash", "resume_update", "resume_restore"):
         j = S.run_flash(ctx, step.split("_")[1], resume=True)
         out = {"ok": True, "msg": f"{step}: {j['target_f188']}"}
       elif step == "release":

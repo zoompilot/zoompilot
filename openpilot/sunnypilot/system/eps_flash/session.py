@@ -47,6 +47,7 @@ from openpilot.sunnypilot.system.eps_flash import vbf as V
 
 ROOT = "/data/eps_flash"
 DRIVERS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "drivers")
+RELEASES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "releases.json")
 PATCH_DIRS = (os.path.join(os.path.dirname(os.path.abspath(__file__)), "patches"), os.path.join(ROOT, "patches"))
 
 STOCK_SHA256 = "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c"   # KSD5-3210X-C-00 / KJ01-3210X-A-00
@@ -268,14 +269,36 @@ def result_shas(patches) -> set[str]:
   return {p["result_sha256"] for _, p in patches}
 
 
+def load_releases(path: str = RELEASES) -> list[dict]:
+  """releases.json: every released angle image as hashes and names (patch.release_entry)."""
+  try:
+    with open(path) as f:
+      return list(json.load(f).get("releases") or [])
+  except (OSError, ValueError):
+    return []
+
+
+def _build(p: dict) -> int:
+  return p.get("build") if isinstance(p.get("build"), int) else -1
+
+
 def usable_patch(patches, stock_sha: str, hardware: bool):
-  """The one patch for this stock image. Test-only patches never go to a hardware transport."""
+  """The newest patch for this stock image (highest build): what Install and Update write. Test-only patches never
+  go to a hardware transport. Two patches with the same newest build are refused."""
   cands = [(path, p) for path, p in patches if p["stock_sha256"] == stock_sha]
   if hardware:
     cands = [(path, p) for path, p in cands if not p["test_only"]]
-  if len(cands) != 1:
-    return None, ("no patch for this image" if not cands else f"{len(cands)} patches for this image: keep one")
-  return cands[0], None
+  if not cands:
+    return None, "no patch for this image"
+  top = max(_build(p) for _, p in cands)
+  newest = [c for c in cands if _build(c[1]) == top]
+  if len(newest) != 1:
+    return None, f"{len(newest)} patches for this image: keep one"
+  return newest[0], None
+
+
+def patch_by_result(patches, result_sha: str | None):
+  return next(((path, p) for path, p in patches if p["result_sha256"] == result_sha), None) if result_sha else None
 
 
 # ------------------------------------------------------------------ identity
@@ -317,7 +340,8 @@ def identify(ctx: Ctx, listen_s: float = 0.0) -> dict:
 
 def offers(identity: dict | None, store: Store, patches: list, hardware: bool) -> dict:
   """Which actions the page offers, and why the others are not. Pure: no CAN."""
-  out = {"backup": False, "flash": False, "restore": False, "resume": False, "release": False, "repair": False, "why": {}}
+  out = {"backup": False, "flash": False, "update": False, "restore": False, "resume": False, "release": False,
+         "repair": False, "why": {}}
   backups = store.backups()
   rs = result_shas(patches)
   restore_e = store.restore_entry(rs)
@@ -358,6 +382,26 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool) -
     elif not out["restore"]:
       out["why"]["restore"] = "its nine entries do not equal a known patch result (read EPS checks them)"
     out["why"]["flash"] = "the EPS already runs a modified image"
+    if out["restore"] and (store.journal() or {}).get("locked"):
+      # a repair could only complete the old release: restoring stock needs the block that refused its erase
+      out["restore"] = False
+      out["why"]["restore"] = "a block refused its erase: stock cannot be written"
+    # update: a known older release -> the newest patch, built from the unit's own stock backup (never patch on patch)
+    cand, why = usable_patch(patches, STOCK_SHA256, hardware)
+    if (store.journal() or {}).get("locked"):
+      out["why"]["update"] = "a block refused its erase: no update"
+    elif identity.get("verified") is not True:
+      out["why"]["update"] = "the EPS holds neither stock nor a known release"
+    elif stock_backup is None:
+      out["why"]["update"] = "no verified stock backup of this unit"
+    elif cand is None:
+      out["why"]["update"] = why
+    elif cand[1]["result_sha256"] == identity.get("result_sha256"):
+      out["why"]["update"] = "already the newest release"
+    else:
+      out["update"] = True
+      out["update_to"] = cand[1].get("build")
+      out["patch"] = {k: cand[1].get(k) for k in ("name", "build", "cal_id", "result_sha256", "result_f188", "test_only")}
     return out
   out["why"]["restore"] = "the EPS runs its stock image"
   if identity.get("f188") != STOCK_F188:
@@ -365,6 +409,8 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool) -
   elif stock_backup is None:
     out["why"]["flash"] = ("back up first" if latest is None else
                            "this unit's dump is not the stock image the patch applies to: never flashed")
+  elif (store.journal() or {}).get("locked"):
+    out["why"]["flash"] = "a block refused its erase: no install"
   else:
     cand, why = usable_patch(patches, STOCK_SHA256, hardware)
     if cand is None:
@@ -385,14 +431,14 @@ BACKUP_STEPS = [("code1", "Code copy 1"), ("code2", "Code copy 2"), ("compare", 
 def flash_steps(direction: str, n_erase: int = 3, n_write: int = 3) -> list[tuple[str, str]]:
   """Install / restore in the order the flasher does it: every erase first (0x50000 first, the M1 guard), then
   each block written and its CRC checked, then the whole flash, the restart and the identity."""
-  first = [("backup", "Check backup"), ("image", "Build image")] if direction == "flash" else \
-          [("backup", "Check backup"), ("image", "Backup image")]
+  first = [("held", "Read EPS firmware")] if direction in ("update", "restore") else []
+  first += [("backup", "Check backup"), ("image", "Build image" if direction != "restore" else "Backup image")]
   mid = [("unlock", "Unlock EPS"), ("driver", "Load flash driver"), ("check", "Check EPS")]
   mid += [(f"erase{i}", f"Erase {i}/{n_erase}") for i in range(1, n_erase + 1)]
   for i in range(1, n_write + 1):
     mid += [(f"write{i}", f"Write {i}/{n_write}"), (f"verify{i}", f"Verify {i}/{n_write}")]
   last = [("whole", "Check whole flash"), ("restart", "Restart EPS"),
-          ("final", "Check new firmware" if direction == "flash" else "Check stock firmware")]
+          ("final", "Check stock firmware" if direction == "restore" else "Check new firmware")]
   return first + mid + last
 
 
@@ -488,14 +534,31 @@ def _low_battery(ctx: Ctx) -> bool:
 
 # ------------------------------------------------------------------ flash / restore / resume
 
-def plan_images(ctx: Ctx, direction: str) -> tuple[bytes, bytes, str]:
-  """(source, target, what) for direction 'flash' (stock dump -> patched) or 'restore' (patched -> own dump)."""
+def plan_images(ctx: Ctx, direction: str, old_sha: str | None = None) -> tuple[bytes, bytes, str]:
+  """(source, target, what) for direction 'flash' (stock dump -> patched), 'restore' (patched -> own dump) or
+  'update' (old release -> newest release, both built from the own stock dump; old_sha names the old release)."""
   rs = result_shas(ctx.patches)
   own = ctx.store.restore_entry(rs)
   if own is None:
     raise Abort("no dump of this unit: back up first")
   own_img = ctx.store.read_dump(own)
   hw = getattr(ctx.tr, "hardware", True)
+  if direction == "update":
+    if own["code_sha256"] != STOCK_SHA256:
+      raise Abort("this unit's dump is not the stock image: no update")
+    old = patch_by_result(ctx.patches, old_sha)
+    if old is None:
+      raise Abort("the EPS holds neither stock nor a known release: no update")
+    cand, why = usable_patch(ctx.patches, STOCK_SHA256, hw)
+    if cand is None:
+      raise Abort(why)
+    if cand[1]["result_sha256"] == old_sha:
+      raise Abort("the EPS already holds the newest release")
+    try:
+      src, tgt = P.apply(old[1], own_img), P.apply(cand[1], own_img)
+    except P.PatchError as e:
+      raise Abort(str(e)) from e
+    return src, tgt, f"update {os.path.basename(old[0])} -> {os.path.basename(cand[0])}"
   if direction == "flash":
     if own["code_sha256"] != STOCK_SHA256:
       raise Abort("this unit's dump is not the stock image: never flashed")
@@ -512,7 +575,7 @@ def plan_images(ctx: Ctx, direction: str) -> tuple[bytes, bytes, str]:
   # blocks are outside the rewritten ones; every patch changes only 0x30000-0x5FFFF, so any of them does.
   cands = [(path, p) for path, p in ctx.patches if p["stock_sha256"] == own["code_sha256"]]
   j = ctx.store.journal() or {}
-  cands.sort(key=lambda c: c[1]["result_sha256"] != j.get("target_sha256"))
+  cands.sort(key=lambda c: c[1]["result_sha256"] != (old_sha or j.get("target_sha256")))
   if not cands:
     raise Abort("no patch file for this unit's image on the device: the restore source cannot be rebuilt")
   path, p = cands[0]
@@ -525,12 +588,34 @@ def plan_images(ctx: Ctx, direction: str) -> tuple[bytes, bytes, str]:
 
 def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = False) -> dict:
   st = ctx.status
-  if direction not in ("flash", "restore"):
+  if direction not in ("flash", "restore", "update"):
     raise Abort(direction)
   _check_gates(ctx, VOLTAGE_ERASE_MV)
   st.steps(flash_steps(direction))
+  old_sha = None
+  # no frame before a usable backup exists: Install, Update and Restore all start from this unit's own dump
+  own = ctx.store.restore_entry(result_shas(ctx.patches))
+  if own is None:
+    raise Abort("no dump of this unit: back up first")
+  if direction in ("flash", "update") and own["code_sha256"] != STOCK_SHA256:
+    raise Abort("this unit's dump is not the stock image: never flashed")
+  if direction in ("update", "restore"):
+    st.step("held", "run")
+    j0 = ctx.store.journal() or {}
+    if resume or recovered:
+      if direction == "update" and j0.get("direction") != "update":
+        raise Abort("no unfinished update to finish")
+      # resuming an update rebuilds its old release; restoring after any stop rebuilds what was being written
+      old_sha = j0.get("source_sha256") if direction == "update" else j0.get("target_sha256")
+    else:
+      # which release the unit holds: all nine entries against each known release (F188 alone is never trusted)
+      held = identify_full(ctx)
+      if held["where"] != "app" or held.get("verified") is not True:
+        raise Abort("the EPS holds neither stock nor a known release: not touching it")
+      old_sha = held.get("result_sha256")
+    st.step("held", "done")
   st.step("backup", "run")
-  src, tgt, what = plan_images(ctx, direction)
+  src, tgt, what = plan_images(ctx, direction, old_sha)
   st.step("backup", "done")
   st.step("image", "run")
   ident = identify(ctx)
@@ -546,6 +631,8 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
       raise Abort("the EPS application is running: nothing to resume")
     if direction == "flash" and ident["f188"] != STOCK_F188:
       raise Abort(f"the EPS reports {ident['f188']}, not {STOCK_F188}")
+    if direction == "update" and not ident.get("modified"):
+      raise Abort("the EPS reports its stock F188: install, not update")
     if direction == "restore" and not ident.get("modified"):
       raise Abort("the EPS reports its stock F188: nothing to restore")
   elif not recovered:
@@ -726,7 +813,7 @@ def _finish(ctx: Ctx, f, j: dict, tgt: bytes, tgt_pn: str) -> dict:
   back = identify(ctx)
   st.set(identity={**back, "verified": True})
   st.line(f"done: the EPS application reports {tgt_pn} and all nine entries equal the target")
-  st.plain("All checks match the new firmware." if j.get("direction") == "flash" else "All checks match the backup.")
+  st.plain("All checks match the backup." if j.get("direction") == "restore" else "All checks match the new firmware.")
   st.step("final", "done")
   return j
 
@@ -782,7 +869,7 @@ def verify_image(ctx: Ctx, img: bytes, name: str) -> list[str]:
   return bad
 
 
-def expected_targets(ctx: Ctx) -> list[tuple[str, bytes]]:
+def expected_targets(ctx: Ctx) -> list[tuple[str, bytes, dict]]:
   """What a modified unit should hold: each patch applied to this unit's own stock dump, the journal's first."""
   own = ctx.store.restore_entry(result_shas(ctx.patches))
   if own is None:
@@ -793,7 +880,7 @@ def expected_targets(ctx: Ctx) -> list[tuple[str, bytes]]:
   for path, p in sorted(ctx.patches, key=lambda c: c[1]["result_sha256"] != j.get("target_sha256")):
     if p["stock_sha256"] == own["code_sha256"]:
       try:
-        out.append((os.path.basename(path), P.apply(p, img)))
+        out.append((os.path.basename(path), P.apply(p, img), p))
       except P.PatchError:
         continue
   return out
@@ -805,9 +892,14 @@ def identify_full(ctx: Ctx, listen_s: float = 0.0) -> dict:
   ident = identify(ctx, listen_s)
   if ident["where"] == "app" and ident.get("modified"):
     ident["verified"] = False
-    for name, img in expected_targets(ctx):
+    rel = {r.get("result_sha256"): r for r in load_releases()}
+    for name, img, p in expected_targets(ctx):
       if not verify_image(ctx, img, name):
-        ident["verified"], ident["image"] = True, name
+        meta = {**p, **{k: v for k, v in rel.get(p["result_sha256"], {}).items() if v is not None}}
+        ident.update(verified=True, image=name, result_sha256=p["result_sha256"])
+        for k in ("build", "cal_id"):
+          if meta.get(k) is not None:
+            ident[k] = meta[k]
         break
     back = identify(ctx)
     ident["where"] = back["where"]
@@ -821,7 +913,7 @@ def release_writ(ctx: Ctx) -> dict:
   j = ctx.store.journal() or {}
   if j.get("lock_refusal") != "first":
     raise Abort("Release is only for a unit whose first erase was refused")
-  src, _, _ = plan_images(ctx, j["direction"])
+  src, _, _ = plan_images(ctx, j["direction"], j.get("source_sha256"))
   if sha256(src) != j.get("source_sha256"):
     raise Abort("the journal's source image cannot be rebuilt on this device")
   drv, _ = drivers()
@@ -861,27 +953,49 @@ def repair_changed(ctx: Ctx, recovered: bool = False) -> dict:
   own = ctx.store.restore_entry(result_shas(ctx.patches))
   if own is None:
     raise Abort("no dump of this unit to repair from")
-  dump = ctx.store.read_dump(own)
-  c = crc_entries(ctx, dump)
-  outside = [e for e, (g, w) in c.items() if e not in KIT_BLOCKS and g != w]
-  if outside:
-    raise Abort("entries outside 0x30000-0x5FFFF differ from the unit dump: not touching them; send the log " +
-                "(nothing erased)", fatal=True)
-  changed = [e for e in KIT_BLOCKS if c[e][0] != c[e][1]]
-  if not changed:
-    raise Abort("every entry equals the unit dump: run Release instead (nothing erased)", fatal=True)
-  st.plain("Rewriting the damaged parts from the backup.")
-  st.line("rewriting from the unit dump: " + ", ".join(f"0x{a:05X}" for a, _ in changed) + " (0x50000 always)")
+  stock_img = ctx.store.read_dump(own)
+  j0 = ctx.store.journal() or {}
+  # Which image can be completed without erasing the refused block: only blocks this run erased (they took an
+  # erase) plus 0x50000 may be rewritten. The own dump first; after a refused update, the old release too (the
+  # locked block still holds it).
+  erasable = {int(a, 16) for a in j0.get("erased_blocks") or []} | {0x50000}
+  cands = [("own dump " + own["ts"], stock_img)]
+  if j0.get("direction") == "update":
+    old = patch_by_result(ctx.patches, j0.get("source_sha256"))
+    if old is not None:
+      try:
+        cands.append(("old release " + os.path.basename(old[0]), P.apply(old[1], stock_img)))
+      except P.PatchError:
+        pass
+  pick = None
+  for name, img in cands:
+    c = crc_entries(ctx, img)
+    outside = [e for e, (g, w) in c.items() if e not in KIT_BLOCKS and g != w]
+    changed = [e for e in KIT_BLOCKS if c[e][0] != c[e][1]]
+    if outside or not changed:
+      continue
+    if {a for a, _ in changed} <= erasable:
+      pick = (name, img, changed)
+      break
+    st.line(f"{name}: needs {', '.join(f'0x{a:05X}' for a, _ in changed)}, but only " +
+            f"{', '.join(f'0x{a:05X}' for a in sorted(erasable))} took an erase")
+  if pick is None:
+    raise Abort("no image can be completed without the refused block: send the log (nothing erased)", fatal=True)
+  name, dump, changed = pick
+  st.plain("Rewriting the damaged parts from the backup." if dump is stock_img else
+           "Rewriting the damaged parts of the old firmware.")
+  st.line(f"rewriting from the {name}: " + ", ".join(f"0x{a:05X}" for a, _ in changed) + " (0x50000 always)")
   app_vbf = V.build_app_vbf(dump, dump, blocks=[a for a, _ in changed])
   drv, guard = drivers()
   tgt_pn = V.part_number(dump)
-  j = {"direction": "restore", "what": "repair from own dump " + own["ts"], "source_sha256": own["code_sha256"],
-       "target_sha256": own["code_sha256"], "target_f188": tgt_pn, "phase": "started", "resume": True,
-       "repair": [f"0x{a:05X}" for a, _ in changed], "ts": time.strftime("%Y%m%d-%H%M%S")}
+  j = {"direction": "restore" if dump is stock_img else "repair_old", "what": "repair from " + name,
+       "source_sha256": sha256(dump), "target_sha256": sha256(dump), "target_f188": tgt_pn, "phase": "started",
+       "resume": True, "locked": True, "repair": [f"0x{a:05X}" for a, _ in changed],
+       "ts": time.strftime("%Y%m%d-%H%M%S")}
   ctx.store.set_journal(j)
   ctx.set_lock(True)
   st.steps(flash_steps("restore"))
-  for k in ("backup", "image"):
+  for k in ("held", "backup", "image"):
     st.step(k, "done")
   st.step("unlock", "run")
   on_event = _on_event(ctx, j, "restore")

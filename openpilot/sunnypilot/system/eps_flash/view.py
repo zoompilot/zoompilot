@@ -18,6 +18,7 @@ from openpilot.sunnypilot.system.eps_flash.session import ERASE_NEEDS_ENGINE, ST
 TITLES = {
   "backup": "back up",
   "install": "install angle firmware",
+  "update": "update",
   "finish": "finish install",
   "restore_stock": "restore stock",
   "stop": "stop",
@@ -26,7 +27,8 @@ TITLES = {
 ACTIONS = tuple(TITLES)
 
 # the one confirmation of an erasing action: the mici slider
-SLIDER = {"install": "slide to install", "restore_stock": "slide to restore", "finish": "slide to install"}
+SLIDER = {"install": "slide to install", "update": "slide to update", "restore_stock": "slide to restore",
+          "finish": "slide to install"}
 
 LINE_MAX = 26      # characters on one line of a mici card at its font; longer text drops words, never shrinks
 
@@ -36,9 +38,11 @@ GATE_WORDS = (("onroad", "park"), ("controls running", "park"), ("ignition off",
               ("not a Mazda", "not a Mazda"), ("no panda", "wait"), ("no deviceState", "wait"),
               ("flash safety mode", "wait"))
 
-RUNNING = {"identify": "Reading EPS", "backup": "Backing up", "install": "Installing", "finish": "Installing",
+RUNNING = {"identify": "Reading EPS", "backup": "Backing up", "install": "Installing", "update": "Updating",
+           "finish": "Installing",
            "restore_stock": "Restoring"}
-DONE = {"backup": ("Backed up", "copy backup off device"), "install": ("Installed", ""), "finish": ("Installed", ""),
+DONE = {"backup": ("Backed up", "copy backup off device"), "install": ("Installed", ""), "update": ("Updated", ""),
+        "finish": ("Installed", ""),
         "restore_stock": ("Restored", "")}
 MARK = {"done": "ok", "fail": "failed", "todo": ""}
 
@@ -106,6 +110,8 @@ def status(st: dict | None) -> tuple[str, str]:
     return "Stopped", f"power-cycle, then {then}"
   if action != "identify" and state == "failed":
     return "Stopped", "nothing changed"
+  if action == "restore_stock" and state == "done" and _ident(st).get("modified"):
+    return "Kept old firmware", "a block refused its erase"     # repair could only complete the old release
   if action != "identify" and state == "done" and action in DONE:
     return DONE[action]
   fw = firmware(st)
@@ -114,7 +120,11 @@ def status(st: dict | None) -> tuple[str, str]:
     return "Flash unfinished", gate or "no steering assist"
   if fw == "angle":
     i = _ident(st)
+    o = st.get("offers") or {}
     sub = f"build {i['build']:02X}" if isinstance(i.get("build"), int) else short(i.get("image") or "")
+    if o.get("update"):
+      to = o.get("update_to")
+      sub = short(f"{sub}, update to {to:02X}" if isinstance(to, int) else f"{sub}, update available")
     return "Angle firmware", gate or sub
   if fw == "stock":
     return "Stock firmware", gate
@@ -179,9 +189,11 @@ def buttons(st: dict | None) -> list[tuple[str, bool]]:
     else:
       out.append(("backup", bool(o.get("backup")) and ready_backup))
   elif fw == "angle":
+    if o.get("update"):
+      out.append(("update", ready_erase))
     out.append(("restore_stock", bool(o.get("restore")) and ready_erase))
   elif fw == "unfinished":
-    if o.get("resume") and j.get("direction") == "flash" and not j.get("lock_refusal"):
+    if o.get("resume") and j.get("direction") in ("flash", "update") and not j.get("lock_refusal"):
       out.append(("finish", ready_erase))
     if o.get("restore") or o.get("release") or o.get("repair"):
       out.append(("restore_stock", ready_erase))

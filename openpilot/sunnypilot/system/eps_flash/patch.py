@@ -49,7 +49,8 @@ def diff_runs(a: bytes, b: bytes) -> list[tuple[int, bytes]]:
   return runs
 
 
-def make(stock: bytes, result: bytes, name: str, for_car: bool = False) -> dict:
+def make(stock: bytes, result: bytes, name: str, for_car: bool = False, build: int | None = None,
+         cal_id: int | None = None) -> dict:
   if len(stock) != SIZE or len(result) != SIZE:
     raise PatchError("images must be 0x60000 bytes")
   runs = diff_runs(stock, result)
@@ -67,8 +68,18 @@ def make(stock: bytes, result: bytes, name: str, for_car: bool = False) -> dict:
     "result_sha256": sha256(result),
     "result_f188": "KSD5{s}3210X{s}{r}{s}00".format(s=chr(result[F188_SEP_AT]), r=chr(result[F188_REV_AT])),
     "changed_bytes": sum(len(d) for _, d in runs),
+    **({"build": build} if build is not None else {}),
+    **({"cal_id": cal_id} if cal_id is not None else {}),
     "runs": [[f"0x{a:05X}", d.hex()] for a, d in runs],
   }
+
+
+RELEASE_KEYS = ("name", "build", "cal_id", "stock_sha256", "result_sha256", "result_f188")
+
+
+def release_entry(p: dict) -> dict:
+  """A patch as one line of releases.json: hashes and names only, never a byte of the image."""
+  return {k: p.get(k) for k in RELEASE_KEYS}
 
 
 def load(path: str) -> dict:
@@ -86,6 +97,9 @@ def check(p: dict) -> None:
       raise PatchError(f"{k} missing")
   if not isinstance(p.get("test_only"), bool):
     raise PatchError("test_only missing")
+  for k in ("build", "cal_id"):
+    if k in p and not (isinstance(p[k], int) and 0 <= p[k] <= 0xFFFF):
+      raise PatchError(f"{k} must be an integer")
   if not p.get("runs"):
     raise PatchError("no runs")
   for a, d in p["runs"]:
@@ -118,17 +132,21 @@ def main(argv=None):
   ap.add_argument("result")
   ap.add_argument("out")
   ap.add_argument("--for-car", action="store_true", help="only for a proof-stamped car build (never a TEST-ONLY image)")
+  ap.add_argument("--build", type=lambda x: int(x, 0), help="the release's build number, e.g. 0x0A")
+  ap.add_argument("--cal-id", type=lambda x: int(x, 0), help="the calibration's CAL_ID")
   a = ap.parse_args(argv)
   with open(a.stock, "rb") as f:
     stock = f.read()
   with open(a.result, "rb") as f:
     result = f.read()
-  p = make(stock, result, a.result, a.for_car)
+  p = make(stock, result, a.result, a.for_car, a.build, a.cal_id)
   if apply(p, stock) != result:
     raise PatchError("internal: patch does not reproduce the result")
   with open(a.out, "w") as f:
     json.dump(p, f, indent=1)
   print(f"{a.out}: {len(p['runs'])} runs, {p['changed_bytes']} bytes, test_only {p['test_only']}")
+  if not p["test_only"]:
+    print("add to releases.json:", json.dumps(release_entry(p)))
 
 
 if __name__ == "__main__":
