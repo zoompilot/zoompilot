@@ -586,24 +586,55 @@ class TestResolve:
 
 # ------------------------------------------------------------------ daemon
 
+def _declared_keys() -> set[str]:
+  import re
+  from pathlib import Path
+  h = Path(__file__).resolve().parents[4] / "common" / "params_keys.h"
+  return set(re.findall(r'^\s*\{"(\w+)",', h.read_text(), re.M))
+
+
+DECLARED_KEYS = _declared_keys()
+
+
 class FakeParams:
+  """Params with the device's key check: a key not in params_keys.h raises, as the real Params does
+  (UnknownKeyName). A lenient fake once hid epsflashd reading a "CarVin" key that does not exist."""
   def __init__(self, d=None):
-    self.d = dict(d or {})
+    self.d = {}
+    for k, v in (d or {}).items():
+      self.put(k, v)
+
+  def _check(self, k):
+    if k not in DECLARED_KEYS:
+      raise KeyError(f"unknown param {k}")
 
   def get(self, k):
+    self._check(k)
     return self.d.get(k)
 
   def put(self, k, v):
+    self._check(k)
     self.d[k] = v
 
   def get_bool(self, k):
+    self._check(k)
     return bool(self.d.get(k, False))
 
   def put_bool(self, k, v):
+    self._check(k)
     self.d[k] = bool(v)
 
   def remove(self, k):
+    self._check(k)
     self.d.pop(k, None)
+
+
+VIN = "JM3TEST0000000001"
+
+
+def car_params_bytes(brand="mazda", vin=VIN) -> bytes:
+  from opendbc.car.structs import car
+  return car.CarParams.new_message(brand=brand, carVin=vin).to_bytes()
 
 
 class FakeSM:
@@ -626,7 +657,7 @@ class FakeSM:
 
 
 def daemon(tmp_path, monkeypatch, **sm):
-  params = FakeParams({"CarVin": "JM3TEST0000000001"})
+  params = FakeParams({"CarParamsPersistent": car_params_bytes()})
   d = epsflashd.Daemon(params=params, sm=FakeSM(**sm), transport_factory=Recorder, store_root=str(tmp_path),
                        patch_dirs=())
   monkeypatch.setattr(d, "brand", lambda: "mazda")
@@ -779,3 +810,34 @@ class TestBackupFirst:
     assert ctx.store.backups() == [e]
     for k in ("code", "code_2", "data", "data_2"):
       assert os.path.exists(os.path.join(ctx.store.dumps, e[k]))
+
+
+def test_daemon_reads_vin_and_brand_from_the_last_fingerprint(tmp_path):
+  params = FakeParams({"CarParamsPersistent": car_params_bytes()})
+  d = epsflashd.Daemon(params=params, sm=FakeSM(), transport_factory=Recorder, store_root=str(tmp_path), patch_dirs=())
+  assert d.vin() == VIN and d.brand() == "mazda"
+  assert d.store().unit_dir.endswith(VIN)
+
+
+def test_daemon_starts_before_any_fingerprint(tmp_path):
+  # a fresh install: no CarParamsPersistent yet. main()'s first steps must not raise (on the device they did:
+  # UnknownKeyName CarVin, a crash loop, and the page stuck on "reading")
+  params = FakeParams()
+  d = epsflashd.Daemon(params=params, sm=FakeSM(), transport_factory=Recorder, store_root=str(tmp_path), patch_dirs=())
+  assert d.vin() is None and d.brand() is None
+  assert d.store().unit_dir.endswith("unknown-vin")
+  epsflashd.interrupted(d.store().journal())
+  d.step()
+  params.put("EpsFlashStatus", d.snapshot())
+
+
+def test_every_param_the_flasher_names_is_declared():
+  import re
+  from pathlib import Path
+  root = Path(epsflashd.__file__).resolve().parent
+  ui = root.parents[2] / "selfdrive" / "ui" / "sunnypilot" / "mici" / "layouts" / "eps_flash.py"
+  names = set()
+  for f in [*root.glob("*.py"), ui]:
+    names |= set(re.findall(r'params\.(?:get|get_bool|put|put_bool|remove)\("(\w+)"', f.read_text()))
+  names |= {epsflashd.COMMAND, epsflashd.STATUS, epsflashd.SESSION, epsflashd.LOCK}
+  assert names and names <= DECLARED_KEYS, names - DECLARED_KEYS

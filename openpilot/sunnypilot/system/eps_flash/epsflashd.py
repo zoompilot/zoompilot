@@ -129,14 +129,21 @@ class Daemon:
     return {"ignition": bool(p.ignitionLine or p.ignitionCan), "safety": p.safetyModel, "param": p.safetyParam,
             "voltage": p.voltage}
 
-  def brand(self) -> str | None:
+  def _car_params(self):
+    # the last fingerprint, kept across restarts; None before the car has ever been read
     try:
       cp = self.params.get("CarParamsPersistent")
-      if not cp:
-        return None
-      return messaging.log_from_bytes(cp, car.CarParams).brand
+      return messaging.log_from_bytes(cp, car.CarParams) if cp else None
     except Exception:
       return None
+
+  def brand(self) -> str | None:
+    cp = self._car_params()
+    return cp.brand if cp is not None else None
+
+  def vin(self) -> str | None:
+    cp = self._car_params()
+    return cp.carVin if cp is not None else None
 
   def running(self) -> set[str]:
     if self.sm.recv_frame.get("managerState", 0) == 0:
@@ -159,9 +166,7 @@ class Daemon:
 
   # ---- the session
   def store(self) -> S.Store:
-    vin = self.params.get("CarVin")
-    vin = vin.decode() if isinstance(vin, bytes) else vin
-    return S.Store(self.store_root, S.unit_key(vin))
+    return S.Store(self.store_root, S.unit_key(self.vin()))
 
   def _wait_elm327(self, timeout_s=5.0) -> bool:
     end = time.monotonic() + timeout_s
