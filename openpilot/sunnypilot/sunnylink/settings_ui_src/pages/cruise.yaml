@@ -292,6 +292,21 @@ sections:
       max: 10
       step: 1
       unit: seconds
+    - key: SpeedLimitSlowdownProfile
+      widget: multiple_button
+      title: Speed Limit Slowdown
+      description: Choose how early to begin slowing for a lower map speed limit and the maximum deceleration. Gentle starts 150 m early (−0.8 m/s²), Normal 100 m early (−1.2 m/s²), and Sporty 50 m early (−1.8 m/s²).
+      options:
+      - value: 0
+        label: Gentle
+      - value: 1
+        label: Normal
+      - value: 2
+        label: Sporty
+      visibility:
+      - type: capability
+        field: has_speed_limit
+        equals: true
 - id: smart_cruise
   title: Smart Cruise Control
   description: ''
