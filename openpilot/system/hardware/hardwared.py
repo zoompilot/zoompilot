@@ -275,8 +275,9 @@ def hardware_thread(end_event, hw_queue) -> None:
     pandaStates = sm['pandaStates']
     peripheralState = sm['peripheralState']
 
-    # handle requests to cycle system started state
-    if ext.update(started_ts is not None, onroad_conditions["ignition"]):
+    # handle requests to cycle system started state; the EPS firmware page holds offroad once its hand-back is done
+    eps_page = eps_page_holds(params.get("EpsFlashPage"), time.monotonic())
+    if ext.update(started_ts is not None, onroad_conditions["ignition"], eps_page):
       offroad_cycle_count = sm.frame
     onroad_conditions["not_onroad_cycle"] = (sm.frame - offroad_cycle_count) >= ONROAD_CYCLE_TIME * SERVICE_LIST['pandaStates'].frequency
 
@@ -387,9 +388,8 @@ def hardware_thread(end_event, hw_queue) -> None:
     # the EPS firmware page holds the device offroad while it is on screen (its heartbeat, at most 3 s old)
     # also an onroad condition: opened while parked onroad, the page takes the device offroad like Force Offroad
     # (startup conditions are only read before the start)
-    eps_page = eps_page_holds(params.get("EpsFlashPage"), time.monotonic())
-    startup_conditions["not_on_eps_page"] = not eps_page
-    onroad_conditions["not_on_eps_page"] = not eps_page
+    startup_conditions["not_on_eps_page"] = not ext.eps_page_held
+    onroad_conditions["not_on_eps_page"] = not ext.eps_page_held
 
     # user-forced status
     offroad_mode = params.get_bool("OffroadMode")

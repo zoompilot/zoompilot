@@ -29,7 +29,8 @@ class HardwaredExt:
   pandad reads it and drops the panda's ignition within 100 ms, before any hand-back could
   run. Entering waits on the stock ECU hand-back while onroad (stock_ecu_handback.py); a
   failed hand-back keeps the forced-offroad request open (the exit button withdraws it)
-  rather than stopping on a timer.
+  rather than stopping on a timer. The EPS firmware page's offroad hold (its EpsFlashPage heartbeat) takes the
+  same way in and out: eps_page_held is set after the hand-back and cleared, with the same early clear, on exit.
   Exiting with the ignition on clears the previous session's CarParams and readiness first, so
   pandad sequences the fresh session like a boot (ELM327 until the new CarParams is ready) instead of
   applying the old safety and opening the relay seconds before controls come up.
@@ -47,6 +48,8 @@ class HardwaredExt:
     self.now = time.monotonic
     self.accelerator_off_ts: float | None = None
     self.chestnut_seen = params.get_bool("ChestnutSeen")
+    # the EPS firmware page holds the device offroad (EpsFlashPage heartbeat); held from after the hand-back
+    self.eps_page_held = False
 
   @property
   def powering_off(self) -> bool:
@@ -74,23 +77,34 @@ class HardwaredExt:
     ready = jetlink_adapter.shutdown_step(wanted, f"comma shutting down, offroad since {off_ts}")
     return wanted and (ready or self.now() - self.accelerator_off_ts >= ACCELERATOR_OFF_WAIT_T)
 
-  def update(self, started: bool, ignition: bool = True) -> bool:
+  def update(self, started: bool, ignition: bool = True, eps_page: bool = False) -> bool:
     cycle = self.params.get_bool("OnroadCycleRequested")
     offroad_wanted = self.params.get_bool("OffroadModeRequested")
     offroad = self.params.get_bool("OffroadMode")
     if offroad and not offroad_wanted:
       self.on_offroad_exit(ignition)
+    if self.eps_page_held and not eps_page:
+      self.eps_page_held = False
+      cloudlog.warning("leaving the EPS firmware page")
+      # an exit that goes straight onroad, like a forced-offroad exit; after an install the old
+      # CarParams also names the old firmware's safety
+      if ignition and not offroad_wanted:
+        self.prepare_onroad_entry()
     enter = offroad_wanted and not offroad
-    if not (cycle or enter):
+    eps_enter = eps_page and not self.eps_page_held
+    if not (cycle or enter or eps_enter):
       self.handback.reset()
       return False
-    # forced offroad has an exit button to withdraw it, so it may hold on a failed hand-back;
-    # a cycle has no cancel and proceeds on any answer, like a reboot
-    if not self.handback.ready(started, hold_on_failure=enter):
+    # forced offroad and the EPS page each have a way out (exit button, back), so they may hold
+    # on a failed hand-back; a cycle has no cancel and proceeds on any answer, like a reboot
+    if not self.handback.ready(started, hold_on_failure=enter or eps_enter):
       return False
     if enter:
       cloudlog.warning("entering forced offroad")
       self.params.put_bool("OffroadMode", True, block=True)
+    if eps_page and not self.eps_page_held:
+      cloudlog.warning("entering the EPS firmware page")
+      self.eps_page_held = True
     if cycle:
       self.params.put_bool("OnroadCycleRequested", False, block=True)
       self.prepare_onroad_entry()

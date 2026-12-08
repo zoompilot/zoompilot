@@ -142,6 +142,54 @@ class TestForcedOffroad:
     assert params.cleared == [] and params.get(REQUEST_KEY) is None and params.get_bool("OffroadMode")
 
 
+class TestEpsPage:
+  def test_held_at_once_when_offroad(self):
+    ext, params, _ = _ext()
+    assert not ext.update(started=False, eps_page=True)
+    assert ext.eps_page_held and params.get(REQUEST_KEY) is None
+
+  def test_opened_onroad_waits_for_the_handback(self):
+    # the page used to drop onroad directly, with no ordered hand-back of a taken-over radar
+    ext, params, _ = _ext()
+    assert not ext.update(started=True, eps_page=True)
+    assert not ext.eps_page_held and params.get(REQUEST_KEY) == {"id": 1}
+    answer(params, "restored")
+    assert not ext.update(started=True, eps_page=True)  # not a cycle
+    assert ext.eps_page_held
+
+  def test_holds_on_a_failed_handback_until_the_page_closes(self):
+    ext, params, clock = _ext()
+    ext.update(started=True, eps_page=True)
+    answer(params, "failed")
+    clock.t = HANDBACK_WAIT_T * 2
+    for _ in range(5):
+      ext.update(started=True, eps_page=True)
+    assert not ext.eps_page_held
+    ext.update(started=True, eps_page=False)
+    assert not ext.handback.pending and params.get(REQUEST_KEY) is None
+
+  def test_leaving_with_the_ignition_on_clears_the_old_session(self):
+    # after an install the old CarParams names the old firmware's safety: pandad must not apply it
+    ext, params, _ = _ext()
+    ext.update(started=False, eps_page=True)
+    assert not ext.update(started=False, ignition=True, eps_page=False)
+    assert not ext.eps_page_held
+    assert params.cleared == [ParamKeyFlag.CLEAR_ON_ONROAD_TRANSITION]
+
+  def test_leaving_parked_or_into_forced_offroad_clears_nothing(self):
+    for ignition, forced in ((False, False), (True, True)):
+      ext, params, _ = _ext(OffroadMode=forced, OffroadModeRequested=forced)
+      ext.update(started=False, ignition=ignition, eps_page=True)
+      ext.update(started=False, ignition=ignition, eps_page=False)
+      assert not ext.eps_page_held and params.cleared == []
+
+  def test_steady_hold_does_nothing(self):
+    ext, params, _ = _ext()
+    for _ in range(5):
+      assert not ext.update(started=False, eps_page=True)
+    assert ext.eps_page_held and params.cleared == [] and params.get(REQUEST_KEY) is None
+
+
 class FakeAccelerator:
   """The adapter's shutdown_step and offroad reason, as HardwaredExt sees them: a wanted
   power-off may go ahead once `taken`."""
