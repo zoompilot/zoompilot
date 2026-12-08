@@ -87,13 +87,18 @@ PLAIN_TEXT_PARAMS = {"OsmLocationTitle"}
 # device's own toggles do, never while engaged, and onroad a change cycles the onroad state
 ONROAD_CYCLE_PARAMS = {
   "AlphaLongitudinalEnabled",
-  "MazdaEpsAngleMode",  # the angle EPS's steering mode, read at fingerprint (not on the sunnylink settings page)
   "OpenpilotEnabledToggle",
   "RecordAudio",
   "RecordFront",
   "ToyotaEnforceStockLongitudinal",
   "ToyotaStopAndGoHack",
   "ToyotaTSS2Smooth",
+}
+
+# Written offroad only. IsEngaged follows selfdriveState alone, so it misses MADS-only lateral, and a cycle
+# then drops steering mid-drive; onroad the device's own toggle, which checks MADS too, is the way.
+OFFROAD_ONLY_PARAMS = {
+  "MazdaEpsAngleMode",  # the angle EPS's steering mode, read at fingerprint (not on the sunnylink settings page)
 }
 
 
@@ -281,6 +286,9 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
       cloudlog.warning(f"sunnylinkd.saveParams.blocked: Attempted to modify blocked parameter '{key}'")
       continue
     key = REDIRECTED_PARAMS.get(key, key)
+    if key in OFFROAD_ONLY_PARAMS and not Params().get_bool("IsOffroad"):
+      cloudlog.warning(f"sunnylinkd.saveParams.blocked: {key} while onroad")
+      continue
     if key in PLAIN_TEXT_PARAMS:
       value = base64.b64encode(value.encode()).decode()
 

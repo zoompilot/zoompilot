@@ -96,24 +96,23 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
     sunnylinkd.saveParams(dict.fromkeys(keys, on))
     assert self.saved_params == []
 
-  def test_saveParams_angle_mode_takes_the_toggle_path(self):
-    """As the device's toggle: refused while engaged, onroad a change cycles the onroad state."""
+  def test_saveParams_angle_mode_offroad_only(self):
+    """Refused onroad, engaged or not: IsEngaged misses MADS-only lateral, and the cycle would drop it mid-drive."""
     p = Params()
     off, on = base64.b64encode(b"0").decode(), base64.b64encode(b"1").decode()
     sunnylinkd.save_param_from_base64_encoded_string = self.original_save  # ty: ignore[invalid-assignment]
     try:
       p.put_bool("MazdaEpsAngleMode", True, block=True)
       p.put_bool("IsOffroad", False, block=True)
-      p.put_bool("IsEngaged", True, block=True)
-      sunnylinkd.saveParams({"MazdaEpsAngleMode": off})
-      assert p.get_bool("MazdaEpsAngleMode") and not p.get_bool("OnroadCycleRequested")
+      for engaged in (True, False):  # False: MADS-only lateral reads as not engaged
+        p.put_bool("IsEngaged", engaged, block=True)
+        sunnylinkd.saveParams({"MazdaEpsAngleMode": off})
+        assert p.get_bool("MazdaEpsAngleMode") and not p.get_bool("OnroadCycleRequested")
 
       p.put_bool("IsEngaged", False, block=True)
-      sunnylinkd.saveParams({"MazdaEpsAngleMode": off})
-      assert not p.get_bool("MazdaEpsAngleMode") and p.get_bool("OnroadCycleRequested")
-
-      p.remove("OnroadCycleRequested")
       p.put_bool("IsOffroad", True, block=True)
+      sunnylinkd.saveParams({"MazdaEpsAngleMode": off})
+      assert not p.get_bool("MazdaEpsAngleMode") and not p.get_bool("OnroadCycleRequested")
       sunnylinkd.saveParams({"MazdaEpsAngleMode": on})
       assert p.get_bool("MazdaEpsAngleMode") and not p.get_bool("OnroadCycleRequested")
     finally:
