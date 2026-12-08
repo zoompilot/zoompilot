@@ -287,9 +287,9 @@ class TestPermanentCauses:
     """steerUnavailable (no entry, disable) comes from steerFaultPermanent: the car side sets it for each."""
     angle = angle_module()
     fb = angle.AngleFeedback()
-    fb.bad_build, fb.build_bad = angle.BUILD_ID - 1, True
+    fb.bad_build, fb.build_bad = angle.BUILD_IDS[0] - 1, True
     assert fb.cause == angle.Cause.BUILD_OLD and fb.permanent_fault
-    fb.bad_build = angle.BUILD_ID + 1
+    fb.bad_build = angle.BUILD_IDS[-1] + 1
     assert fb.cause == angle.Cause.BUILD_NEW and fb.permanent_fault
     fb = angle.AngleFeedback()
     fb.build_ok, fb.cal_bad = True, True
