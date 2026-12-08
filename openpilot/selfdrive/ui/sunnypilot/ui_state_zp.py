@@ -131,9 +131,12 @@ class UIStateZP:
       self.set_speed_assist(not self.speed_assist)
 
   def set_alpha_longitudinal(self, on: bool) -> None:
-    """The setting, offroad or disengaged onroad. card reads it at fingerprint, so onroad it
-    cycles the onroad state; hardwared holds that cycle for any stock ECU hand-back first."""
-    self.params.put_bool("AlphaLongitudinalEnabled", on, block=True)
+    self.set_car_setup_param("AlphaLongitudinalEnabled", on)
+
+  def set_car_setup_param(self, key: str, on: bool) -> None:
+    """A setting card reads at fingerprint, offroad or disengaged onroad. Onroad it cycles the
+    onroad state; hardwared holds that cycle for any stock ECU hand-back first."""
+    self.params.put_bool(key, on, block=True)
     if self.started:
       self.params.put_bool("OnroadCycleRequested", True, block=True)
 

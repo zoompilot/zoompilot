@@ -6,8 +6,7 @@ See the LICENSE.md file in the root directory for more details.
 
 Developer > EPS firmware: back up, install and restore the Mazda EPS through epsflashd. The page only writes
 EpsFlashCommand and shows EpsFlashStatus; the session runs in epsflashd, never here. What the cards say and
-which buttons appear is eps_flash/view.py. With angle firmware installed, one toggle picks how openpilot steers it:
-by angle, or by torque as on stock firmware (MazdaEpsAngleMode, read when the car starts).
+which buttons appear is eps_flash/view.py. How openpilot steers the angle firmware is a Steering setting.
 
 While the page (or a dialog over it) is on the navigation stack it holds the device offroad (EpsFlashPage, a
 heartbeat hardwared honours while fresh) and keeps the screen from timing out back to home.
@@ -19,7 +18,6 @@ from collections.abc import Callable
 import raylib_nb as rl
 
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton
-from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import BigParamControlSP
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.sunnypilot.system.eps_flash import view
@@ -29,7 +27,6 @@ from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.scroller import NavScroller
 
 COMMAND, STATUS = "EpsFlashCommand", "EpsFlashStatus"
-ANGLE_MODE = "MazdaEpsAngleMode"
 PAGE = "EpsFlashPage"
 HEARTBEAT_S = 0.5
 SCREEN_TIMEOUT_S = 30 * 60     # no kick back to home while the page is open; restarted while a job runs
@@ -110,12 +107,7 @@ class EpsFlashLayoutMici(NavScroller):
       b.set_visible(lambda a=a: a in self._shown)
       b.set_enabled(lambda a=a: self._shown.get(a, False))
       self._buttons[a] = b
-    # how openpilot steers the angle firmware; the car setup reads it at the next start
-    self._angle_mode = BigParamControlSP("steer by angle", ANGLE_MODE,
-                                         description="Off steers by torque, like stock firmware.\nApplies at the next drive.")
-    self._angle_mode.set_visible(lambda: self._status is not None and view.firmware(self._status) == "angle" and not view.busy(self._status))
-    self._angle_mode.set_enabled(lambda: ui_state.is_offroad())
-    self._scroller.add_widgets([self._card, self._steps, *self._buttons.values(), self._angle_mode])
+    self._scroller.add_widgets([self._card, self._steps, *self._buttons.values()])
     self._opened = time.monotonic()
     self._beat = 0.0
     self._holding = False
@@ -177,4 +169,3 @@ class EpsFlashLayoutMici(NavScroller):
       self._last = now
       self._status = self._status_source()
       self._apply(self._status)
-      self._angle_mode.refresh()
