@@ -190,7 +190,7 @@ class SpeedLimitResolver:
     if self._latched_lower_limit > 0.:
       self.limit_solutions[SpeedLimitSource.map] = self._latched_lower_limit
       self.distance_solutions[SpeedLimitSource.map] = distance_to_speed_limit_ahead
-    elif 0. < next_speed_limit < speed_limit and distance_to_speed_limit_ahead <= self.slowdown_distance:
+    elif 0. < next_speed_limit < v_start and (speed_limit <= 0. or next_speed_limit < speed_limit) and distance_to_speed_limit_ahead <= self.slowdown_distance:
       self._latched_lower_limit = next_speed_limit
       self.limit_solutions[SpeedLimitSource.map] = next_speed_limit
       self.distance_solutions[SpeedLimitSource.map] = distance_to_speed_limit_ahead
