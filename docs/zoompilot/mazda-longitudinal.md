@@ -669,6 +669,43 @@ Honda Nidec caps accel by speed in its carcontroller the same way (`NIDEC_MAX_AC
 rate limits the PCM command, and sunnypilot's Hyundai tune runs a jerk-limited integrator in
 the carcontroller; shaping at the wire keeps the shared planner byte-identical to upstream.
 
+### What the PCM does with the command, and the brake release
+
+Read from the Denso PW8G engine firmware (2025 CX-5, same CAN interface) and checked on our own
+Mitsubishi PX2G car over 11 h of logs (427 stock MRCC segments, 240 alpha long); write-up in the
+research repo, `notes/mazda_re/reports/pcm_PW8G_cruise.md`.
+
+- The PCM clamps the request at +2.0 m/s2 and otherwise passes it straight to its torque
+  calculation: no filter, no rate limit, sampled every 50 ms. `ACCEL_MAX` is the car's own limit.
+- It feeds forward mass, road load and an estimated grade (a disturbance observer bounded to
+  -5.0 / +1.4 m/s2, slewed 2 m/s3). That is why the port runs no integrator and no pitch term.
+- The radar never talks to the brakes. The PCM asks the DSC, in CRZ_EVENTS (0x21F): a brake
+  request bit (`BRAKE_REQUEST`) and the request it forwards (`ACCEL_REQUEST`, 13 bits). The bit
+  sets once the command is 0.15 under what coasting gives (a median command of -0.33) and clears
+  once it is 0.3 over (+0.15 to +0.17 on the flat, about +0.2 at 5 to 13 m/s). The DSC answers in
+  0x21E (`BRAKE_ACTIVE`) a median 0.54 s later, 0.34 s at best: that is the brake dead time the
+  maneuver reports measured, and neither radar nor openpilot can shorten it.
+- While the DSC brakes, the forwarded request is slewed -4.0 / +7.0 m/s3. Our
+  `ACCEL_WINDDOWN_LIMIT` of -10 only shapes the first frames before the bit sets.
+- While the DSC reports active the PCM holds the engine at fuel cut. The car then cannot give
+  less than coasting: a held command of -0.05 reads -0.21 m/s2 at 13 to 20 m/s, and -0.15 reads
+  -0.38 at 6 to 13 m/s.
+
+The last point is the one the port acts on. Coming off the brakes, the car keeps coasting down
+until the command passes the release threshold. Stock's radar ramps through it; our plan often
+settles just under it. In 113 engaged minutes the plan was at zero or above with the brake bit
+still set 132 times, half of them for over 0.37 s, a tenth for over 1.45 s and the longest 6.6 s,
+the car reading -0.06 m/s2 against a plan of +0.15.
+
+So when the plan is at zero or above, the car is moving and the DSC still reports braking
+(`CS.friction_braking`: both bits), `AccelShaper` walks the command up at
+`ACCEL_BRAKE_RELEASE_RAMP` (1.5 m/s3) to at most `ACCEL_BRAKE_RELEASE_MAX` (0.45 m/s2, the p90 of
+the command at which the bit cleared at town speeds and under the 5>4 kickdown point) until the
+DSC lets go, then returns to the plan at the lift rate. One attempt lasts at most
+`ACCEL_BRAKE_RELEASE_T` (0.75 s). A plan that still asks to slow is left alone: the PCM's
+hysteresis between -0.33 and the release is what keeps the brakes from chattering. On the car
+pending.
+
 ### The resume button
 
 Under openpilot longitudinal the hold is released in-protocol (stop bits drop, RESUME_UNLATCHING
@@ -824,6 +861,9 @@ the dash lane indicators, so those two stay zeroed.
 | `ACCEL_LIFT_LIMIT` | -2.0 m/s3 | stock throttle lift <= 40 raw per frame in 99.98% of falling positive frames | 158 stock routes |
 | `ACCEL_CEILING_V` | 2.0, 2.0, 0.95, 0.85, 0.65 m/s2 at 0, 11, 14, 18, 25 m/s | `ACCEL_MAX` in town (+2 maneuver never crossed at stock's 1.45); from 14 m/s stock accelerating command p99, 14 m/s eased from 1.05 after 4>3 kickdowns near 3000 rpm (2026-10-31) | 158 stock routes |
 | `ACCEL_WINDDOWN_LIMIT` | -10.0 m/s3 | clips only p99.9+ steps | reporter's route |
+| `ACCEL_BRAKE_RELEASE_MAX` | 0.45 m/s2 | command at which the PCM's brake request cleared, p90 at 5.5 to 13 m/s (0.28 at 13 to 22) | 240 alpha-long segments |
+| `ACCEL_BRAKE_RELEASE_RAMP` | 1.5 m/s3 | reaches the flat-road threshold (0.17) from zero in 0.11 s | same |
+| `ACCEL_BRAKE_RELEASE_T` | 0.75 s | ramp to the ceiling plus the DSC's answer | same |
 | `stopAccel` | -1.0 m/s2 | stock hold raw -1024 | corpus |
 | `longitudinalActuatorDelay` | 0.5 s | friction brake -0.5 m/s2 at 0.75-0.85 s after any step | 0000005f maneuvers, 4 stock steps |
 | `HOLD_PERIOD` | 0.1 s | CRZ_BTNS 10 Hz, 99 to 101 ms for 95% of 7.2k gaps | 0b |
