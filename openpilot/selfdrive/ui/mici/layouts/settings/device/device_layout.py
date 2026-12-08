@@ -17,6 +17,7 @@ from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callba
 from openpilot.system.ui.lib.application import gui_app, MousePos
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.selfdrive.ui.ui_state import device, ui_state
+from openpilot.sunnypilot.livedelay.lag_cache import LAG_CACHE_KEYS
 from openpilot.system.ui.widgets.html_render import HtmlRenderer
 from openpilot.system.athena.registration import UNREGISTERED_DONGLE_ID
 
@@ -163,7 +164,8 @@ class DeviceLayoutMici(NavScroller):
       params.remove("CalibrationParams")
       params.remove("LiveTorqueParameters")
       params.remove("LiveParametersV2")
-      params.remove("LiveDelay")
+      for key in LAG_CACHE_KEYS:
+        params.remove(key)
       params.put_bool("OnroadCycleRequested", True, block=True)
 
     reset_calibration_btn = EngagedConfirmationButton("reset calibration", "reset", gui_app.texture("icons_mici/settings/device/lkas.png", 122, 64),

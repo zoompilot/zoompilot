@@ -15,6 +15,7 @@ from openpilot.common.realtime import config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose, fft_next_good_size, parabolic_peak_interp
 from openpilot.sunnypilot.livedelay.lagd_toggle import LagdToggle
+from openpilot.sunnypilot.livedelay.lag_cache import read_lag_cache, write_lag_cache, remove_lag_cache
 
 BLOCK_SIZE = 100
 BLOCK_NUM = 50
@@ -363,8 +364,7 @@ class LateralLagEstimator:
 
 
 def retrieve_initial_lag(params: Params, CP: car.CarParams):
-  last_lag_data = params.get("LiveDelay")
-  last_carparams_data = params.get("CarParamsPrevRoute")
+  last_lag_data, last_carparams_data, own = read_lag_cache(params, CP)
 
   if last_lag_data is not None:
     try:
@@ -382,7 +382,8 @@ def retrieve_initial_lag(params: Params, CP: car.CarParams):
         return lag, valid_blocks
     except Exception as e:
       cloudlog.error(f"Failed to retrieve initial lag: {e}")
-      params.remove("LiveDelay")
+      if own:
+        remove_lag_cache(params, CP)
 
   return None
 
@@ -396,7 +397,8 @@ def main():
   sm = messaging.SubMaster(['deviceMotion', 'extrinsicsCalibration', 'carState', 'controlsState', 'carControl'], poll='deviceMotion')
 
   params = Params()
-  CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
+  cp_bytes = params.get("CarParams", block=True)
+  CP = messaging.log_from_bytes(cp_bytes, car.CarParams)
 
   lag_learner = LateralLagEstimator(CP, 1. / SERVICE_LIST['deviceMotion'].frequency)
   if (initial_lag_params := retrieve_initial_lag(params, CP)) is not None:
@@ -422,7 +424,7 @@ def main():
       pm.send('lateralDelay', lag_msg_dat)
 
       if sm.frame % 1200 == 0: # cache every 60 seconds
-        params.put("LiveDelay", lag_msg_dat)
+        write_lag_cache(params, CP, cp_bytes, lag_msg_dat)
 
       if sm.frame % 60 == 0:  # read from and write to params every 3 seconds
         lagd_toggle.update(lag_msg)

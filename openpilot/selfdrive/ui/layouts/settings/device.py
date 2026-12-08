@@ -7,6 +7,7 @@ from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.onroad.cabin_camera_dialog import CabinCameraDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.livedelay.lag_cache import LAG_CACHE_KEYS, lag_cache_key
 from openpilot.selfdrive.ui.layouts.training_guide import TrainingGuide
 from openpilot.selfdrive.ui.widgets.pairing_dialog import PairingDialog
 from openpilot.system.ui.lib.application import FontWeight, gui_app
@@ -106,7 +107,8 @@ class DeviceLayout(Widget):
       self._params.remove("CalibrationParams")
       self._params.remove("LiveTorqueParameters")
       self._params.remove("LiveParametersV2")
-      self._params.remove("LiveDelay")
+      for key in LAG_CACHE_KEYS:
+        self._params.remove(key)
       self._params.put_bool("OnroadCycleRequested", True, block=True)
       self._update_calib_description()
 
@@ -130,7 +132,7 @@ class DeviceLayout(Widget):
         cloudlog.exception("invalid CalibrationParams")
 
     lag_perc = 0
-    lag_bytes = self._params.get("LiveDelay")
+    lag_bytes = self._params.get(lag_cache_key(ui_state.CP))
     if lag_bytes:
       try:
         lag_perc = messaging.log_from_bytes(lag_bytes, log.Event).lateralDelay.calPerc
