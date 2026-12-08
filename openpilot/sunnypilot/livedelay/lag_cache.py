@@ -7,7 +7,8 @@ See the LICENSE.md file in the root directory for more details.
 Where lagd keeps its estimate between drives. Each steer control type has its own: an angle EPS image
 switches between torque and angle steering on one fingerprint, and the two are different plants. The
 CarParams an estimate was written under is stored beside it and keys the restore, so a drive steered the
-other way neither restores nor discards it.
+other way neither restores nor discards it. An angle EPS also reports its firmware, whose delay differs
+by law: the firmware an estimate was learnt on is stored beside it too (firmware_lag.py).
 """
 from opendbc.car.structs import car
 from openpilot.common.params import Params
@@ -15,7 +16,8 @@ from openpilot.common.params import Params
 TORQUE_KEY = "LiveDelay"
 ANGLE_KEY = "LiveDelayAngle"
 CAR_PARAMS_SUFFIX = "CarParams"
-LAG_CACHE_KEYS = (TORQUE_KEY, TORQUE_KEY + CAR_PARAMS_SUFFIX, ANGLE_KEY, ANGLE_KEY + CAR_PARAMS_SUFFIX)
+FIRMWARE_SUFFIX = "Firmware"
+LAG_CACHE_KEYS = tuple(k + s for k in (TORQUE_KEY, ANGLE_KEY) for s in ("", CAR_PARAMS_SUFFIX, FIRMWARE_SUFFIX))
 
 
 def lag_cache_key(CP) -> str:
@@ -52,13 +54,21 @@ def _steered_by_torque(cp_bytes: bytes | None) -> bool:
     return False
 
 
-def write_lag_cache(params: Params, CP: car.CarParams, cp_bytes: bytes, lag_msg_dat: bytes) -> None:
+def read_firmware_tag(params: Params, CP: car.CarParams) -> str | None:
+  """The firmware this steer control type's estimate was learnt on; None for one learnt before any was reported"""
+  return params.get(lag_cache_key(CP) + FIRMWARE_SUFFIX)
+
+
+def write_lag_cache(params: Params, CP: car.CarParams, cp_bytes: bytes, lag_msg_dat: bytes, firmware: str | None = None) -> None:
   key = lag_cache_key(CP)
   params.put(key, lag_msg_dat)
   params.put(key + CAR_PARAMS_SUFFIX, cp_bytes)
+  if firmware is not None:
+    params.put(key + FIRMWARE_SUFFIX, firmware)
 
 
 def remove_lag_cache(params: Params, CP: car.CarParams) -> None:
   key = lag_cache_key(CP)
   params.remove(key)
   params.remove(key + CAR_PARAMS_SUFFIX)
+  params.remove(key + FIRMWARE_SUFFIX)

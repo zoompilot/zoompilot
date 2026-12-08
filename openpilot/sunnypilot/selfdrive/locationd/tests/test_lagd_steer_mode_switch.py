@@ -66,7 +66,8 @@ def test_keys():
   assert lag_cache_key(cp(TORQUE)) == "LiveDelay"
   assert lag_cache_key(cp(ANGLE)) == "LiveDelayAngle"
   assert lag_cache_key(None) == "LiveDelay"
-  assert set(LAG_CACHE_KEYS) == {"LiveDelay", "LiveDelayCarParams", "LiveDelayAngle", "LiveDelayAngleCarParams"}
+  assert set(LAG_CACHE_KEYS) == {"LiveDelay", "LiveDelayCarParams", "LiveDelayFirmware",
+                                 "LiveDelayAngle", "LiveDelayAngleCarParams", "LiveDelayAngleFirmware"}
 
 
 def test_each_steer_type_restores_its_own():

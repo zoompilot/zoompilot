@@ -670,6 +670,14 @@ struct CarStateZP @0xc879af11c43cb400 {
     # the EPS's engage-seed count (page TBAR's SEEDS, low byte, AngleFeedback.seeds); 0 until the
     # first TBAR page of the drive
     seeds @5 :UInt8;
+    # the steering delay of the EPS firmware the IDENT page names (opendbc
+    # AngleFeedback.steer_actuator_delay), s; 0 while unknown: before the first IDENT page, on a
+    # firmware this side refuses or has no number for, after a permanent fault. lagd starts from it
+    # in place of CarParams.steerActuatorDelay, the longest of them, and keys its cache on the firmware
+    steerActuatorDelay @6 :Float32;
+    # that firmware: the IDENT page's BUILD and CAL_ID, 0 until the first IDENT page
+    firmwareBuild @7 :UInt8;
+    firmwareCalId @8 :UInt16;
 
     # opendbc angle.Cause, mapped by name (card_ext.py); a cause this schema does not name yet
     # (a later EPS revision) is logged as other; the EPS's own code is in epsReason either way

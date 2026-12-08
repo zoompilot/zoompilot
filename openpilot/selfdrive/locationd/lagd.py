@@ -16,6 +16,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose, fft_next_good_size, parabolic_peak_interp
 from openpilot.sunnypilot.livedelay.lagd_toggle import LagdToggle
 from openpilot.sunnypilot.livedelay.lag_cache import read_lag_cache, write_lag_cache, remove_lag_cache
+from openpilot.sunnypilot.livedelay.firmware_lag import FirmwareLag
 
 BLOCK_SIZE = 100
 BLOCK_NUM = 50
@@ -34,6 +35,7 @@ MAX_LAT_ACCEL = 2.0
 MAX_LAT_ACCEL_DIFF = 0.6
 MIN_LAT_ACCEL_RANGE = 0.5
 MIN_CONFIDENCE = 0.7
+INITIAL_LAG_MARGIN = 0.2  # over the steer actuator delay, until an estimate
 CORR_BORDER_OFFSET = 5
 LAG_CANDIDATE_CORR_THRESHOLD = 0.9
 SMOOTH_K = 5
@@ -184,7 +186,7 @@ class LateralLagEstimator:
     self.window_sec = window_sec
     self.okay_window_sec = okay_window_sec
     self.min_recovery_buffer_sec = min_recovery_buffer_sec
-    self.initial_lag = CP.steerActuatorDelay + 0.2
+    self.initial_lag = CP.steerActuatorDelay + INITIAL_LAG_MARGIN
     self.block_size = block_size
     self.block_count = block_count
     self.min_valid_block_count = min_valid_block_count
@@ -214,6 +216,12 @@ class LateralLagEstimator:
     self.calibrator = PoseCalibrator()
 
     self.reset(self.initial_lag, 0)
+
+  def set_steer_actuator_delay(self, delay: float, keep_estimate: bool):
+    """The EPS firmware's own delay replaces CarParams': the starting point, and the estimate unless it was learnt on that firmware"""
+    self.initial_lag = delay + INITIAL_LAG_MARGIN
+    if not keep_estimate:
+      self.reset(self.initial_lag, 0)
 
   def reset(self, initial_lag: float, valid_blocks: int):
     window_len = int(self.window_sec / self.dt)
@@ -394,7 +402,9 @@ def main():
   DEBUG = bool(int(os.getenv("DEBUG", "0")))
 
   pm = messaging.PubMaster(['lateralDelay'])
-  sm = messaging.SubMaster(['deviceMotion', 'extrinsicsCalibration', 'carState', 'controlsState', 'carControl'], poll='deviceMotion')
+  # carStateSP only for the angle EPS's firmware (FirmwareLag): never part of the checks
+  sm = messaging.SubMaster(['deviceMotion', 'extrinsicsCalibration', 'carState', 'controlsState', 'carControl', 'carStateSP'], poll='deviceMotion',
+                           ignore_alive=['carStateSP'], ignore_avg_freq=['carStateSP'], ignore_valid=['carStateSP'])
 
   params = Params()
   cp_bytes = params.get("CarParams", block=True)
@@ -404,14 +414,18 @@ def main():
   if (initial_lag_params := retrieve_initial_lag(params, CP)) is not None:
     lag, valid_blocks = initial_lag_params
     lag_learner.reset(lag, valid_blocks)
+  firmware_lag = FirmwareLag(params, CP, initial_lag_params is not None)
 
   lagd_toggle = LagdToggle(CP)
 
   while True:
     sm.update()
+    if sm.updated['carStateSP'] and (firmware := firmware_lag.update(sm['carStateSP'].zoompilot.angleEps)) is not None:
+      lag_learner.set_steer_actuator_delay(*firmware)
+      lagd_toggle.steer_actuator_delay = firmware[0]
     if sm.all_checks():
       for which in sorted(sm.updated.keys(), key=lambda x: sm.logMonoTime[x]):
-        if sm.updated[which]:
+        if sm.updated[which] and which != 'carStateSP':
           t = sm.logMonoTime[which] * 1e-9
           lag_learner.handle_log(t, which, sm[which])
       lag_learner.update_points()
@@ -423,8 +437,8 @@ def main():
       lag_msg_dat = lag_msg.to_bytes()
       pm.send('lateralDelay', lag_msg_dat)
 
-      if sm.frame % 1200 == 0: # cache every 60 seconds
-        write_lag_cache(params, CP, cp_bytes, lag_msg_dat)
+      if sm.frame % 1200 == 0 and firmware_lag.may_write(): # cache every 60 seconds
+        write_lag_cache(params, CP, cp_bytes, lag_msg_dat, firmware_lag.tag)
 
       if sm.frame % 60 == 0:  # read from and write to params every 3 seconds
         lagd_toggle.update(lag_msg)
