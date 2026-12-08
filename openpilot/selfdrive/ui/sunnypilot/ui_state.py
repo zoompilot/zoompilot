@@ -18,6 +18,7 @@ from openpilot.sunnypilot.sunnylink.sunnylink_state import SunnylinkState
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.sunnypilot.widgets.screen_saver import ScreenSaverSP
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.helpers import icbm_applicable
+from openpilot.sunnypilot.selfdrive.car.mazda_torque_seed import keeps_torque_settings
 
 OpenpilotState = log.SelfdriveState.OpenpilotState
 MADSState = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState
@@ -229,8 +230,9 @@ class UIStateSP(UIStateZP):
         self.params.put_bool("LateralJerkTorqueController", False, block=True)
         self.params.put_bool("NeuralNetworkLateralControl", False, block=True)
 
-      # Angle or curvature steering: no torque-based lateral controls
-      if CP.steerControlType != car.CarParams.SteerControlType.torque:
+      # Angle or curvature steering: no torque-based lateral controls (kept on a car that steers by torque again
+      # with angle mode off)
+      if CP.steerControlType != car.CarParams.SteerControlType.torque and not keeps_torque_settings(CP):
         self.params.remove("EnforceTorqueControl")
         self.params.remove("NeuralNetworkLateralControl")
         self.params.remove("LateralJerkTorqueController")

@@ -10,7 +10,7 @@ from opendbc.car import structs
 from opendbc.car.interfaces import CarInterfaceBase
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
-from openpilot.sunnypilot.selfdrive.car.mazda_torque_seed import seed_mazda_torque_defaults
+from openpilot.sunnypilot.selfdrive.car.mazda_torque_seed import keeps_torque_settings, seed_mazda_torque_defaults
 from openpilot.sunnypilot.selfdrive.controls.lib.nnlc.helpers import get_nn_model_path
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import set_speed_limit_assist_availability
 
@@ -74,7 +74,8 @@ def _cleanup_unsupported_params(CP: structs.CarParams, CP_SP: structs.CarParamsS
     params.put_bool("LateralJerkTorqueController", False, block=True)
     params.put_bool("NeuralNetworkLateralControl", False, block=True)
 
-  if CP.steerControlType != structs.CarParams.SteerControlType.torque:
+  # (kept on a car that steers by torque again with angle mode off: mazda_torque_seed.keeps_torque_settings)
+  if CP.steerControlType != structs.CarParams.SteerControlType.torque and not keeps_torque_settings(CP):
     cloudlog.warning("SteerControlType is not torque, cleaning up params")
     params.remove("NeuralNetworkLateralControl")
     params.remove("EnforceTorqueControl")
