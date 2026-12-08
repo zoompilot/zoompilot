@@ -18,6 +18,7 @@ from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import PCM_LONG_REQUIRED_MAX_SET_SPEED, CONFIRM_SPEED_THRESHOLD
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import compare_cluster_target, set_speed_limit_assist_availability
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.slowdown_profile import read_profile
 
 ButtonType = car.CarState.ButtonEvent.Type
 EventNameSP = custom.OnroadEventSP.EventName
@@ -63,6 +64,7 @@ class SpeedLimitAssist:
     self.is_metric = self.params.get_bool("IsMetric")
     set_speed_limit_assist_availability(self.CP, self.CP_SP, self.params)
     self.enabled = self.params.get("SpeedLimitMode", return_default=True) == Mode.assist
+    self.slowdown_distance, self.slowdown_decel = read_profile(self.params)
     self.long_enabled = False
     self.long_enabled_prev = False
     self.is_enabled = False
@@ -145,6 +147,7 @@ class SpeedLimitAssist:
       self.is_metric = self.params.get_bool("IsMetric")
       set_speed_limit_assist_availability(self.CP, self.CP_SP, self.params)
       self.enabled = self.params.get("SpeedLimitMode", return_default=True) == Mode.assist
+      self.slowdown_distance, self.slowdown_decel = read_profile(self.params)
 
   def update_buttons(self, release_toggle: int) -> None:
     released = self._release_toggle_prev ^ release_toggle
@@ -204,14 +207,21 @@ class SpeedLimitAssist:
   def get_current_acceleration_as_target(self) -> float:
     return self.a_ego
 
+  def _cap_slowdown_acceleration(self, acceleration: float) -> float:
+    # The profile is a maximum braking magnitude, not a requirement to reach
+    # the target at the sign. Once past the sign, the cap still applies.
+    return max(acceleration, self.slowdown_decel)
+
   def get_adapting_state_target_acceleration(self) -> float:
     if self._distance > 0:
-      return (self._speed_limit_final_last ** 2 - self.v_ego ** 2) / (2. * self._distance)
+      acceleration = (self._speed_limit_final_last ** 2 - self.v_ego ** 2) / (2. * self._distance)
+    else:
+      acceleration = self.v_offset / float(ModelConstants.T_IDXS[CONTROL_N])
 
-    return self.v_offset / float(ModelConstants.T_IDXS[CONTROL_N])
+    return self._cap_slowdown_acceleration(acceleration)
 
   def get_active_state_target_acceleration(self) -> float:
-    return self.v_offset / float(ModelConstants.T_IDXS[CONTROL_N])
+    return self._cap_slowdown_acceleration(self.v_offset / float(ModelConstants.T_IDXS[CONTROL_N]))
 
   def _update_confirmed_state(self):
     if self._has_speed_limit:
