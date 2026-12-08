@@ -86,6 +86,40 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
       for k in ("IsEngaged", "IsOffroad", "AlphaLongitudinalEnabled", "OnroadCycleRequested"):
         p.remove(k)
 
+  def test_saveParams_blocked_eps_flash_and_test_modes(self):
+    on = base64.b64encode(b"1").decode()
+    keys = ("EpsFlashCommand", "EpsFlashLock", "EpsFlashPage", "EpsFlashSession", "EpsFlashStatus",
+            "LateralExcitationMode", "LateralManeuverMode")
+    p = Params()
+    for k in keys:
+      p.check_key(k)  # a real param: a misspelt entry would block nothing
+    sunnylinkd.saveParams(dict.fromkeys(keys, on))
+    assert self.saved_params == []
+
+  def test_saveParams_angle_mode_takes_the_toggle_path(self):
+    """As the device's toggle: refused while engaged, onroad a change cycles the onroad state."""
+    p = Params()
+    off, on = base64.b64encode(b"0").decode(), base64.b64encode(b"1").decode()
+    sunnylinkd.save_param_from_base64_encoded_string = self.original_save  # ty: ignore[invalid-assignment]
+    try:
+      p.put_bool("MazdaEpsAngleMode", True, block=True)
+      p.put_bool("IsOffroad", False, block=True)
+      p.put_bool("IsEngaged", True, block=True)
+      sunnylinkd.saveParams({"MazdaEpsAngleMode": off})
+      assert p.get_bool("MazdaEpsAngleMode") and not p.get_bool("OnroadCycleRequested")
+
+      p.put_bool("IsEngaged", False, block=True)
+      sunnylinkd.saveParams({"MazdaEpsAngleMode": off})
+      assert not p.get_bool("MazdaEpsAngleMode") and p.get_bool("OnroadCycleRequested")
+
+      p.remove("OnroadCycleRequested")
+      p.put_bool("IsOffroad", True, block=True)
+      sunnylinkd.saveParams({"MazdaEpsAngleMode": on})
+      assert p.get_bool("MazdaEpsAngleMode") and not p.get_bool("OnroadCycleRequested")
+    finally:
+      for k in ("IsEngaged", "IsOffroad", "MazdaEpsAngleMode", "OnroadCycleRequested"):
+        p.remove(k)
+
   def test_saveParams_map_download_request(self):
     # as sunnylink sent it: the country title is plain text, the rest base64
     req = {"OsmLocationName": "VVM=", "OsmLocationTitle": "United States", "OsmLocal": "MQ==",

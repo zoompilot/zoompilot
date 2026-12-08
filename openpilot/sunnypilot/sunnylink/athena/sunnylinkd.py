@@ -59,10 +59,17 @@ BLOCKED_PARAMS = {
   "AdbEnabled",
   "CompletedSunnylinkConsentVersion",
   "CompletedTrainingVersion",
+  "EpsFlashCommand",  # EPS flashing is started from the device's own page only (sunnypilot/system/eps_flash)
+  "EpsFlashLock",
+  "EpsFlashPage",
+  "EpsFlashSession",  # set, it holds the device offroad and manager's shutdown waits on it
+  "EpsFlashStatus",
   "GithubUsername",  # Could grant SSH access
   "GithubSshKeys",   # Direct SSH key injection
   "HasAcceptedTerms",
   "HasAcceptedTermsSP",
+  "LateralExcitationMode",  # developer test modes: offroad-only on the device, manager stops their daemon mid-run
+  "LateralManeuverMode",
   "OnroadCycleRequested",      # Prevent remote cycle trigger
   "ParamsVersion",         # Device-managed version counter
 }
@@ -80,6 +87,7 @@ PLAIN_TEXT_PARAMS = {"OsmLocationTitle"}
 # device's own toggles do, never while engaged, and onroad a change cycles the onroad state
 ONROAD_CYCLE_PARAMS = {
   "AlphaLongitudinalEnabled",
+  "MazdaEpsAngleMode",  # the angle EPS's steering mode, read at fingerprint (not on the sunnylink settings page)
   "OpenpilotEnabledToggle",
   "RecordAudio",
   "RecordFront",
