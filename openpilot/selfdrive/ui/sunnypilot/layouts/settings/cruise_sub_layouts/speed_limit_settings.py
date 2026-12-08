@@ -76,6 +76,15 @@ class SpeedLimitSettingsLayout(Widget):
     # cars that report no limit always use the map
     self._source_button.set_visible(lambda: car_shows_limit(ui_state.CP, ui_state.CP_SP))
 
+    self._slowdown_profile = multiple_button_item_sp(
+      title=lambda: tr("Slowdown Profile"),
+      description=lambda: tr("How early and gently to slow for a lower speed limit. Gentle: 150 m / -0.8 m/s². Normal: 100 m / -1.2 m/s². Sporty: 50 m / -1.8 m/s²."),
+      buttons=[lambda: tr("Gentle"), lambda: tr("Normal"), lambda: tr("Sporty")],
+      param="SpeedLimitSlowdownProfile",
+      button_width=280,
+      inline=False,
+    )
+
     self._speed_limit_offset_type = multiple_button_item_sp(
       title=lambda: tr("Speed Limit Offset"),
       description="",
@@ -97,6 +106,8 @@ class SpeedLimitSettingsLayout(Widget):
       self._speed_limit_mode,
       LineSeparatorSP(40),
       self._source_button,
+      LineSeparatorSP(40),
+      self._slowdown_profile,
       LineSeparatorSP(40),
       self._speed_limit_offset_type,
       self._speed_limit_value_offset
