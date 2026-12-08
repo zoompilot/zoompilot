@@ -181,14 +181,15 @@ class SpeedBinLearner:
           return
         with log.Event.from_bytes(cache) as evt:
           cache_ltp = evt.lateralTorqueParameters
+      torqued = _torqued()
       if cache_CP is None:
-        params_cache = self._params.get("CarParamsPrevRoute")
+        # the CarParams the cache was written under, as torqued keys its own restore
+        params_cache = torqued.cache_car_params(self._params)
         if not params_cache:
-          cloudlog.info("speed-dep: no CarParamsPrevRoute, restarting learning")
+          cloudlog.info("speed-dep: no cached CarParams, restarting learning")
           return
         with car.CarParams.from_bytes(params_cache) as msg:
           cache_CP = msg
-      torqued = _torqued()
       restore_key = torqued.TorqueEstimator.get_restore_key
 
       if restore_key(cache_CP, cache_ltp.version) != restore_key(self.CP, torqued.VERSION):

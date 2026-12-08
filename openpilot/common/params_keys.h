@@ -323,6 +323,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"EpsFlashStatus", {CLEAR_ON_MANAGER_START, JSON}},
     {"LaneCenterUI", {PERSISTENT | BACKUP, BOOL, "1"}},  // lane center assist's gauge on the 3X
     {"LaneChangeSmoothing", {PERSISTENT | BACKUP, INT, "0"}},
+    {"LiveTorqueCarParams", {PERSISTENT, BYTES}},  // the CarParams LiveTorqueParameters was written under (torqued keys its restore on it)
     {"LiveTorqueParametersSP", {PERSISTENT | DONT_LOG, BYTES}},
     {"MazdaEpsAngleMode", {PERSISTENT | BACKUP, BOOL, "1"}},  // angle EPS: steer by angle (1) or by torque as on stock (0), read at car start
     {"MazdaTjaButton", {PERSISTENT | BACKUP, BOOL, "0"}},

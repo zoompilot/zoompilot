@@ -529,7 +529,7 @@ struct CustomReserved18 @0xc86a3d38d13eb3ef {
 # zoompilot: the liveTorqueParametersSP message (torqued_ext), on the last of sunnypilot's
 # reserved slots so log.capnp's Event union stays untouched. The service is customReserved19.
 struct CustomReserved19 @0xa4f1eb3323f5f582 {
-  version @0 :Int32;               # torqued VERSION, keys the cache restore with CarParamsPrevRoute
+  version @0 :Int32;               # torqued VERSION, keys the cache restore with the cached CarParams
   speedBinCenters @1 :List(Float32);
   speedBinLatAccelFactors @2 :List(Float32);
   speedBinFrictions @3 :List(Float32);
