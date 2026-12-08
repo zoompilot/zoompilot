@@ -165,6 +165,12 @@ class UIStateZP:
     self.torque_utilization = torque
 
   @property
+  def eps_torque_reported(self) -> bool:
+    """carOutput's torque is what the EPS delivers against a rail, whatever the steer control type: an angle EPS
+    that reports it (Mazda's) shows that on the torque bar rather than the lateral accel estimate."""
+    return self._steer_rail_schedule is not None
+
+  @property
   def jetlink_view(self):
     """jetlink's snapshot when the chestnut icon is the link's: no chestnut
     fitted, and something to show. Presence comes from jetlink: the comma is
