@@ -124,18 +124,19 @@ class RunState:
   result: str = ""
   _accels: list[float] = field(default_factory=list)
 
-  def step(self, lat_accel: float) -> float | None:
-    """lat_accel: lateral acceleration relative to the start of the run, m/s^2, left positive."""
+  def step(self, lat_accel: float, abs_lat_accel: float = 0.) -> float | None:
+    """lat_accel: lateral acceleration relative to the start of the run, m/s^2, left positive. abs_lat_accel: the
+    car's whole lateral acceleration, unsigned, m/s^2 (ISO 11270's limit is on this, not on the change)."""
     self.vy += lat_accel * self.dt
     self.y += self.vy * self.dt
     self._accels.append(lat_accel)
     n = round(JERK_WINDOW_S / self.dt)
     jerk = abs(lat_accel - self._accels[-n - 1]) / JERK_WINDOW_S if len(self._accels) > n else 0.
-    self.peak_accel = max(self.peak_accel, abs(lat_accel))
+    self.peak_accel = max(self.peak_accel, abs(lat_accel), abs_lat_accel)
     self.peak_jerk = max(self.peak_jerk, jerk)
     self.peak_offset = max(self.peak_offset, abs(self.y))
 
-    if abs(lat_accel) > ABORT_LAT_ACCEL:
+    if max(abs(lat_accel), abs_lat_accel) > ABORT_LAT_ACCEL:
       self.result = "lat accel limit"
     elif jerk > ABORT_LAT_JERK:
       self.result = "lat jerk limit"

@@ -12,7 +12,7 @@ Touching the wheel, the brake or a blinker ends a run at once and steering goes 
    The setting clears itself when the car is switched off.
 2. Start the car, engage, and hold one of the speeds on screen with cruise: 30, 50, 70, 90, 110 km/h
    (19, 31, 43, 56, 68 mph). Any order; the screen lists the speeds that still have runs left.
-3. After 2 s of straight, steady driving a run starts by itself: "Active step 50% L". Between runs
+3. After 2 s of straight, steady driving (under 0.3 m/s² of lateral acceleration, at any speed) a run starts by itself: "Active step 50% L". Between runs
    openpilot steers normally and brings the car back to the lane centre.
 4. Each speed takes 4 to 5 minutes (23 to 29 runs). A run that is stopped is tried again, three times at most.
 5. "Excitation finished": pull over, switch off, upload the route with all logs.
@@ -33,7 +33,9 @@ The ceiling is 1117 counts up to 30 km/h and 622 from 50 km/h (`opendbc/car/mazd
 ISO 11270 allows 3 m/s² of lateral acceleration and 5 m/s³ of lateral jerk (0.5 s average). A run ends at
 2.8 m/s², at 4.5 m/s³, or 1.3 m from the line the car was on; a step turns back at 2.4 m/s² or when its
 projected path reaches 0.8 m. Lateral acceleration here is steering-angle curvature times speed squared,
-which leads the car's own. `test_lateral_excitation.py` plays every run against cars up to 4 times as
+which leads the car's own; the shape, the jerk and the path use the change since the run started, and the
+2.8 m/s² limit also applies to the whole value, taking the larger of the steering angle's and the yaw rate
+times speed (the angle offset can absorb a sustained turn). `test_lateral_excitation.py` plays every run against cars up to 4 times as
 responsive as this one and checks the limits hold.
 
 Expect up to about 1 m of sideways movement on the strongest steps and 1.3 m on the 0.21 Hz sine.

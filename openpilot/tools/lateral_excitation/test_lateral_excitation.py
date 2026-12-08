@@ -175,3 +175,75 @@ class TestExcitation:
     assert 50 not in ex.pending and ex.done > 20 and ex.aborted == 0
     assert peak < P.ISO_LAT_ACCEL
     assert math.isfinite(peak)
+
+
+class TestAbsoluteGuards:
+  """ISO 11270's 3 m/s^2 is on the car's whole lateral acceleration, not on the change since the run started."""
+
+  def _wait(self, ex, v_kph, curv, yaw=0., desired=None):
+    """Frames enough to start from a fresh Excitation; True if a run started."""
+    for _ in range(round((READY_S + PAUSE_S) / DT_CTRL) + 5):
+      if ex.update(cs(v_kph), True, curv if desired is None else desired, curv, 0., yaw)[0]:
+        return True
+    return False
+
+  def test_a_curve_at_110_is_refused(self):
+    """0.0012 1/m at 110 km/h is 1.1 m/s^2 of cornering (a 830 m radius): straight enough before, not now."""
+    assert not self._wait(Excitation(cp()), 110, 0.0012)
+
+  def test_the_start_gate_is_speed_independent(self):
+    v = 110 * CV.KPH_TO_MS
+    assert self._wait(Excitation(cp()), 110, 0.25 / v ** 2)
+    assert not self._wait(Excitation(cp()), 110, 0.35 / v ** 2)
+    v = 30 * CV.KPH_TO_MS
+    assert self._wait(Excitation(cp()), 30, 0.25 / v ** 2)
+    assert not self._wait(Excitation(cp()), 30, 0.35 / v ** 2)
+
+  def test_a_turn_the_steering_angle_misses_is_refused(self):
+    """paramsd's offset has soaked up the curve: the wheel reads straight, the gyro does not."""
+    v = 110 * CV.KPH_TO_MS
+    assert not self._wait(Excitation(cp()), 110, 0., yaw=0.5 / v)
+
+  def test_the_model_asking_for_a_curve_is_refused(self):
+    v = 110 * CV.KPH_TO_MS
+    assert not self._wait(Excitation(cp()), 110, 0., desired=0.5 / v ** 2)
+
+  def test_aborts_on_absolute_lateral_accel(self):
+    """Started at 0.25 m/s^2: the change since the start is still under the limit when the whole is over it."""
+    v = 110 * CV.KPH_TO_MS
+    ex = Excitation(cp())
+    base = 0.25 / v ** 2
+    assert self._wait(ex, 110, base)
+    a = P.ABORT_LAT_ACCEL - 0.2 + 0.25 + 0.1      # relative 2.7, absolute 2.9
+    assert (a - 0.25) < P.ABORT_LAT_ACCEL < a
+    assert ex.update(cs(110), True, 0., a / v ** 2, 0.) == (False, 0., a / v ** 2)
+    assert ex.state is None and ex.aborted == 1 and "lat accel limit" in ex.text[1]
+
+  def test_aborts_on_yaw_rate_when_the_angle_under_reads(self):
+    v = 90 * CV.KPH_TO_MS
+    ex = Excitation(cp())
+    assert self._wait(ex, 90, 0.)
+    assert ex.update(cs(90), True, 0., 1. / v ** 2, 0., 1. / v)[0]          # 1 m/s^2 on both: running
+    assert not ex.update(cs(90), True, 0., 1. / v ** 2, 0., 3. / v)[0]      # 3 m/s^2 on the gyro: stopped
+    assert ex.aborted == 1
+
+  def test_runstate_absolute_guard(self):
+    st = P.RunState(P.runs_for(50)[0], DT_CTRL)
+    assert st.step(0.1, 2.0) is not None
+    assert st.step(0.1, P.ABORT_LAT_ACCEL + 0.01) is None and st.result == "lat accel limit"
+    assert st.peak_accel == pytest.approx(P.ABORT_LAT_ACCEL + 0.01)
+
+
+def test_alert_text_is_ascii():
+  """The mici UI loads only the glyphs it lists (EXTRA_FONT_CHARS and the .po files): no superscripts."""
+  from openpilot.tools.lateral_excitation import lateral_excitationd
+  src = open(lateral_excitationd.__file__, encoding="utf-8").read()
+  assert src.isascii()
+  ex, car, v = Excitation(cp()), Car(1.4, 622.), 50 * CV.KPH_TO_MS
+  a = 0.
+  for _ in range(round(120 / DT_CTRL)):
+    ov, torque, _ = ex.update(cs(50), True, 0., a / v ** 2, 0.)
+    a = car.step(torque * 1200 / 622. if ov else 0., DT_CTRL)
+    if ex.done:
+      break
+  assert ex.done and ex.text[0] == "Done" and ex.text[1].isascii() and "m/s^2" in ex.text[1]

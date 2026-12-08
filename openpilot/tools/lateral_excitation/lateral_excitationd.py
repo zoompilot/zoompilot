@@ -24,7 +24,7 @@ from openpilot.tools.lateral_excitation.profiles import DEFAULT_SLEW, MAX_ATTEMP
 
 SPEED_TOL = 1.2          # m/s around the target, to start and to stay in a run
 READY_S = 2.0            # s of steady conditions before a run
-READY_CURV = 0.0015      # 1/m, |desired| and |measured|: straighter than a 670 m radius
+READY_LAT_ACCEL = 0.3    # m/s^2, |desired| and |measured| curvature * v^2 and |yaw rate| * v: straight at any speed
 READY_ROLL = 0.06        # rad
 READY_RATE = 3.0         # deg/s of wheel
 PAUSE_S = 2.5            # s after a run or an abort before the next may start
@@ -79,7 +79,7 @@ class Excitation:
       self.pending[self.group].pop(0)
       self.attempts = 0
       self.done += 1
-      self._say("Done", f"{run.name}  {st.peak_accel:.1f} m/s²  {st.peak_offset:.1f} m", hold=True)
+      self._say("Done", f"{run.name}  {st.peak_accel:.1f} m/s^2  {st.peak_offset:.1f} m", hold=True)
     else:
       self.aborted += 1
       self.attempts += 1
@@ -95,19 +95,23 @@ class Excitation:
     self.ready_frames = 0
     self.pause_frames = round(PAUSE_S / DT_CTRL)
 
-  def update(self, CS, lat_active: bool, desired_curv: float, curv: float, roll: float) -> tuple[bool, float, float]:
-    """(override, actuators.torque, desired curvature to hold) for this frame."""
+  def update(self, CS, lat_active: bool, desired_curv: float, curv: float, roll: float,
+             yaw_rate: float = 0.) -> tuple[bool, float, float]:
+    """(override, actuators.torque, desired curvature to hold) for this frame. curv is the steering angle's curvature,
+    yaw_rate (rad/s) the calibrated gyro's: the guards take the larger lateral acceleration of the two, since paramsd's
+    angle offset absorbs a sustained turn and can make the steering angle under-read."""
     self.text_frames = max(self.text_frames - 1, 0)
     self.pause_frames = max(self.pause_frames - 1, 0)
     v = max(CS.vEgo, 0.)
     hands = CS.steeringPressed
     disturbed = hands or CS.brakePressed or CS.leftBlinker or CS.rightBlinker
+    abs_accel = max(abs(curv) * v * v, abs(yaw_rate) * v)
 
     if self.state is not None:
       run = self.state.run
       why = ("wheel touched" if hands else "brake" if CS.brakePressed else "blinker" if disturbed else
              "steering off" if not lat_active else "speed" if abs(v - run.speed_kph * CV.KPH_TO_MS) > SPEED_TOL else "")
-      u = None if why else self.state.step((curv - self.base_curv) * v * v)
+      u = None if why else self.state.step((curv - self.base_curv) * v * v, abs_accel)
       if u is None:
         self._end(why or self.state.result)
         return False, 0., curv
@@ -131,7 +135,7 @@ class Excitation:
     run = self.pending[self.group][0]
     n_left = len(self.pending[self.group])
     reason = ("engage steering" if not lat_active else "hands off the wheel" if hands else "release brake / blinker" if disturbed else
-              "road not straight" if max(abs(desired_curv), abs(curv)) > READY_CURV else "road not flat" if abs(roll) > READY_ROLL else
+              "road not straight" if max(abs(desired_curv) * v * v, abs_accel) > READY_LAT_ACCEL else "road not flat" if abs(roll) > READY_ROLL else
               "wheel moving" if abs(CS.steeringRateDeg) > READY_RATE else "")
     if reason or self.pause_frames > 0:
       self.ready_frames = 0
@@ -160,7 +164,9 @@ def main():
     sm.update()
     CC = sm['carControl']
     roll = CC.orientationNED[0] if len(CC.orientationNED) == 3 else 0.
-    override, torque, curv = ex.update(sm['carState'], CC.latActive, sm['controlsState'].desiredCurvature, sm['controlsState'].curvature, roll)
+    yaw_rate = CC.angularVelocity[2] if len(CC.angularVelocity) == 3 else 0.
+    override, torque, curv = ex.update(sm['carState'], CC.latActive, sm['controlsState'].desiredCurvature, sm['controlsState'].curvature,
+                                       roll, yaw_rate)
 
     plan = messaging.new_message('lateralManeuverPlan')
     plan.valid = override
