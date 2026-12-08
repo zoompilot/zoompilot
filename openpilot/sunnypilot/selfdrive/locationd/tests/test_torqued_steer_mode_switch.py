@@ -123,3 +123,19 @@ def test_another_tune_is_not_restored(fake_params, monkeypatch):
   drive(fake_params, est, torque_CP)
   est = start_route(fake_params, torque_cp(lat_accel_factor=2.0))
   assert est.filtered_params['latAccelFactor'].x == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_angle_mode_never_uses_params(fake_params, live):
+  """Enforce Torque Control still set at an angle-mode start: torqued does not publish useParams, as for any
+  car not steered by torque. Before, the toggle path set it from Self-Tune alone."""
+  fake_params.put_bool("LiveTorqueParamsToggle", live)
+  est = start_route(fake_params, angle_cp())
+  for _ in range(3):
+    torqued.TorqueEstimatorExt.update_use_params(est)
+    assert not est.use_params
+    assert not est.get_msg(valid=True).lateralTorqueParameters.useParams
+  # the same toggles on the torque path: self-tune runs
+  est = start_route(fake_params, torque_cp())
+  torqued.TorqueEstimatorExt.update_use_params(est)
+  assert est.use_params == live

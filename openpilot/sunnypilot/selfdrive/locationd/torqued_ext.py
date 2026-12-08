@@ -24,7 +24,10 @@ class TorqueEstimatorExt(SpeedBinLearner):
     self._params = Params()
     self.frame = -1
 
-    self.enforce_torque_control_toggle = self._params.get_bool("EnforceTorqueControl")  # only during init
+    # only during init; a car not steered by torque has no torque control to enforce (card clears the toggle
+    # for one at start, this holds if it is set again: an angle EPS's torque toggle must not light useParams)
+    self.enforce_torque_control_toggle = (self._params.get_bool("EnforceTorqueControl") and
+                                          CP.steerControlType == car.CarParams.SteerControlType.torque)
     self.use_params = self.CP.brand in ALLOWED_CARS and self.CP.lateralTuning.which() == 'torque'
     self.use_live_torque_params = self._params.get_bool("LiveTorqueParamsToggle")
     self.custom_torque_params = self._params.get_bool("CustomTorqueParams")
