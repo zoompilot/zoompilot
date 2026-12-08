@@ -9,6 +9,7 @@ import numpy as np
 import openpilot.cereal.messaging as messaging
 
 from opendbc.car import structs
+from openpilot.cereal import custom
 from opendbc.sunnypilot.car.lateral_tune import get_steer_slew_schedule
 from openpilot.common.realtime import DT_CTRL
 from openpilot.common.swaglog import cloudlog
@@ -19,6 +20,9 @@ from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_v2 import Lat
 from openpilot.sunnypilot.selfdrive.controls.lib.maneuver_plan import maneuver_plan_live
 from openpilot.sunnypilot.selfdrive.controls.lib.steer_limit import classify
 from openpilot.sunnypilot.selfdrive.controls.lib.torque_tune import resolved_tune_versions
+
+# CarStateZP.angleEps.cause while the angle sender is in DRIVE (or lateral is inactive)
+ANGLE_EPS_DRIVING = custom.CarStateZP.AngleEps.Cause.none
 
 # how long lateral control has to be inactive, continuously, before the torque tune follows
 # a model change: a one-frame drop (a steer fault flicker) would otherwise swap and resume
@@ -125,6 +129,15 @@ class ControlsLateralZP:
     self.steer_limited_by_safety = limit.limited
     self._applied_torque_prev = applied
 
+  def angle_eps_steer_limit(self, sm: messaging.SubMaster) -> None:
+    """An angle EPS's sender out of DRIVE (CarStateZP.angleEps.cause set while lateral is active) reports the
+    wheel's angle as carOutput's, not a command it limited: controlsd's flag is then the plan's distance from the
+    wheel, and would raise steerSaturated ("Turn Exceeds Steering Limit") while the EPS is simply not steering.
+    Not limited, for the next frame; the angle path's own fault events say why it is not steering."""
+    if (self.CP.steerControlType == structs.CarParams.SteerControlType.angle and
+        sm['carStateSP'].zoompilot.angleEps.cause.raw != ANGLE_EPS_DRIVING):
+      self.steer_limited_by_safety = False
+
   def lane_change_curvature(self, sm: messaging.SubMaster, lat_active: bool, v_ego: float,
                             new_desired_curvature: float, prev_desired_curvature: float) -> float:
     """new_desired_curvature held to lane-change smoothing's curvature rate, for upstream's
@@ -160,5 +173,6 @@ class ControlsLateralZP:
   def run_lateral_zp(self, sm: messaging.SubMaster) -> None:
     """run_ext's tail: the steer-limit flag for the next frame, the speed bins, then the tune swap."""
     self.reclassify_steer_limit(sm)
+    self.angle_eps_steer_limit(sm)
     self.dispatch_speed_bins(sm)
     self.select_lateral_control(sm)
