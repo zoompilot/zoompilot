@@ -13,7 +13,7 @@ from openpilot.common.gps import get_gps_location_service
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD, get_sanitize_int_param
-from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.limits import COMMIT_FRAC, OP_LONG_COAST_A, get_planning_limits
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.slowdown_profile import read_profile
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MAP_DATA_AGE, LIMIT_ADAPT_ACC,\
                                                                     MAP_LOOKAHEAD_MAX
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy, OffsetType
@@ -39,13 +39,8 @@ class SpeedLimitResolver:
   def __init__(self, CP=None, CP_SP=None):
     self.params = Params()
     self.frame = -1
-    # swap to the upcoming lower limit once we are inside the braking distance the
-    # platform can actually deliver (openpilot long coasts to it); the fixed LIMIT_ADAPT_ACC remains the no-CP fallback
-    if CP is None:
-      self._adapt_acc = LIMIT_ADAPT_ACC
-    else:
-      a_budget = OP_LONG_COAST_A if CP.openpilotLongitudinalControl else get_planning_limits(CP).a_budget
-      self._adapt_acc = -COMMIT_FRAC * a_budget
+    self.slowdown_distance, self.slowdown_decel = read_profile(self.params)
+    self._latched_lower_limit = 0.
 
     self._car_reports = car_shows_limit(CP, CP_SP)
     self._car_hold = CarLimitHold()
@@ -113,6 +108,7 @@ class SpeedLimitResolver:
       self.offset_value = self.params.get("SpeedLimitValueOffset", return_default=True)
       self.tier_offsets = self._read_tier_offsets()
       self.lookahead_higher = self._read_map_lookahead()
+      self.slowdown_distance, self.slowdown_decel = read_profile(self.params)
 
   def _read_tier_offsets(self) -> list[int]:
     return [int(self.params.get(p, return_default=True)) for p in TIER_PARAMS]
@@ -164,6 +160,7 @@ class SpeedLimitResolver:
     # recv_time is on the time.monotonic() clock; the fix's unixTimestampMillis is Unix time
     gps_fix_age = time.monotonic() - sm.recv_time[self._gps_location_service]
     if gps_fix_age > LIMIT_MAX_MAP_DATA_AGE:
+      self._latched_lower_limit = 0.
       return
 
     speed_limit = map_data.speedLimit if map_data.speedLimitValid else 0.
@@ -181,19 +178,25 @@ class SpeedLimitResolver:
     self.limit_solutions[SpeedLimitSource.map] = speed_limit
     self.distance_solutions[SpeedLimitSource.map] = 0.
 
-    # Calculate the distance needed to adapt to the upcoming speed limit.
-    # Start from the higher of current ego speed and current speed limit,
-    # so the switch holds once the car has slowed below the limit ahead.
+    # The map's current limit catching up confirms that the transition happened.
+    # Until then, retain the selected lower limit even if the 1 Hz ahead-distance
+    # estimate jitters upward or the ahead field briefly drops out.
+    if self._latched_lower_limit > 0.:
+      if speed_limit > 0. and speed_limit <= self._latched_lower_limit + 0.1:
+        self._latched_lower_limit = 0.
+      elif next_speed_limit > 0. and next_speed_limit < self._latched_lower_limit:
+        self._latched_lower_limit = next_speed_limit
+
     v_start = max(self.v_ego, speed_limit)
-    if 0. < next_speed_limit < v_start:
-      adapt_time = (next_speed_limit - v_start) / self._adapt_acc
-      adapt_distance = v_start * adapt_time + 0.5 * self._adapt_acc * adapt_time ** 2
+    if self._latched_lower_limit > 0.:
+      self.limit_solutions[SpeedLimitSource.map] = self._latched_lower_limit
+      self.distance_solutions[SpeedLimitSource.map] = distance_to_speed_limit_ahead
+    elif 0. < next_speed_limit < speed_limit and distance_to_speed_limit_ahead <= self.slowdown_distance:
+      self._latched_lower_limit = next_speed_limit
+      self.limit_solutions[SpeedLimitSource.map] = next_speed_limit
+      self.distance_solutions[SpeedLimitSource.map] = distance_to_speed_limit_ahead
 
-      if distance_to_speed_limit_ahead <= adapt_distance:
-        self.limit_solutions[SpeedLimitSource.map] = next_speed_limit
-        self.distance_solutions[SpeedLimitSource.map] = distance_to_speed_limit_ahead
-
-    # A higher limit ahead, SpeedLimitMapLookaheadHigher seconds early; driving away from the change point gives it back
+    # Preserve the existing higher-limit lookahead behavior unchanged.
     elif next_speed_limit > speed_limit and 0 < self.lookahead_higher and distance_to_speed_limit_ahead <= self.lookahead_higher * v_start:
       self.limit_solutions[SpeedLimitSource.map] = next_speed_limit
       self.distance_solutions[SpeedLimitSource.map] = distance_to_speed_limit_ahead
