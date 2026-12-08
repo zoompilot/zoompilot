@@ -16,6 +16,7 @@ from openpilot.sunnypilot.selfdrive.locationd.speed_bin_learner import LIVE_TORQ
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_change_smoothing import LaneChangeSmoothing, clip_curvature_rate
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_v0 import LatControlTorque as LatControlTorqueV0
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_v2 import LatControlTorque as LatControlTorqueV2
+from openpilot.sunnypilot.selfdrive.controls.lib.maneuver_plan import maneuver_plan_live
 from openpilot.sunnypilot.selfdrive.controls.lib.steer_limit import classify
 from openpilot.sunnypilot.selfdrive.controls.lib.torque_tune import resolved_tune_versions
 
@@ -131,7 +132,7 @@ class ControlsLateralZP:
     mode's scripted commands pass through the stock clip. Called once a frame with
     CC.latActive, which select_lateral_control waits on."""
     self.note_lat_active(lat_active)
-    if sm.valid['lateralManeuverPlan']:
+    if maneuver_plan_live(sm):
       # a lane-change unwind armed before maneuver mode must not resume stale after it
       self.lane_change_smoothing.reset()
       return new_desired_curvature
