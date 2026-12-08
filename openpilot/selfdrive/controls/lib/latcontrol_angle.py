@@ -12,6 +12,10 @@ class LatControlAngle(LatControl):
     super().__init__(CP, CP_SP, CI, dt)
     self.sat_check_min_speed = 5.
     self.use_steer_limited_by_safety = CP.brand in ("tesla", "hyundai", "mazda")
+    # Mazda angle EPS: paramsd's fast offset takes up the vehicle model's error through a long curve (to -6 deg on
+    # the 2026-12-08 drives, within +-1.1 on Tesla and MEB) and then pulls the wheel back into the curve on the way
+    # out. Only the average goes into its target.
+    self.use_fast_angle_offset = CP.brand != "mazda"
 
   def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, calibrated_pose, curvature_limited, lat_delay):
     angle_log = log.ControlsState.LateralAngleState.new_message()
@@ -22,7 +26,7 @@ class LatControlAngle(LatControl):
     else:
       angle_log.active = True
       angle_steers_des = math.degrees(VM.get_steer_from_curvature(-desired_curvature, CS.vEgo, params.roll))
-      angle_steers_des += params.angleOffsetDeg
+      angle_steers_des += params.angleOffsetDeg if self.use_fast_angle_offset else params.angleOffsetAverageDeg
 
     if self.use_steer_limited_by_safety:
       # these cars' carcontrollers calculate max lateral accel and jerk, so we can rely on carOutput for saturation
