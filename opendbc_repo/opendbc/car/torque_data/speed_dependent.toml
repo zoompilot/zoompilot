@@ -1,0 +1,58 @@
+# Per-platform speed-binned torque parameters learned from comma 4 data. Breakpoints are
+# bin centers in m/s. LAF and friction seed per-bin SVD fits and their +/-30% sanity bounds.
+# Learned bins persist across boots. Increment seed_version when new seeds must invalidate
+# existing caches and restart learning; an omitted version is zero.
+# min_speed is the first bin's lower edge in m/s, 5 when omitted; slower points are not learned.
+
+[MAZDA_CX5_2022]
+# Delivered torque (the carcontroller commands LKAS_EFFECTIVE, eps_model.py), version 4: the same
+# car's filtered values pulled 2026-12-05 (every bin but the 3.5 m/s crawl bin learned; it keeps its
+# seed), learned on the 1200-count request scale and converted at each center with the EPS map's
+# gain (LAF / gain, friction x gain; 1.41 below 40 km/h, 0.94 from 50). The bend the request-scale
+# table had below 16 m/s was that gain step; on delivered torque the LAF rises with speed.
+# Provenance and the older fits: docs/zoompilot/lateral-tune.md, "Seeds".
+speed_bp    = [3.5, 6.5, 9.5, 12.0, 16.4, 21.0, 28.0, 34.5, 37.0]
+laf_bp      = [1.28, 1.47, 1.62, 1.66, 1.79, 1.70, 2.21, 2.31, 2.55]
+friction_bp = [0.176, 0.208, 0.206, 0.155, 0.111, 0.100, 0.088, 0.083, 0.078]
+min_speed = 2.0
+seed_version = 4
+
+[MAZDA_CX9_2021]
+# Learned on a CX-9 with a CX-5 2022 donor EPS; the stock EPS keeps the 45 kph steering floor
+# and receives only the bins above it. Measured from this car's LiveTorqueParameters cache on
+# 2026-08-25 (the unlearned 35 m/s LAF extrapolated from the CX-9/CX-5 highway offset). The
+# bins from 16.4 m/s up were learned at 800 counts and are converted to the 1200-count
+# STEER_MAX exactly (LAF x 1.5, friction / 1.5): no CX-9 drive above 32 mph exists to refit
+# them. Version 2: converted to delivered torque like the CX-5 2022's version 4 (LAF / gain,
+# friction x gain at each center).
+speed_bp    = [6.5, 9.5, 12.0, 16.4, 21.0, 28.0, 35.0]
+laf_bp      = [1.89, 1.91, 2.03, 2.45, 2.04, 2.74, 3.15]
+friction_bp = [0.227, 0.217, 0.146, 0.102, 0.086, 0.080, 0.068]
+seed_version = 2
+
+[MAZDA_CX8_2023]
+# The CX-9 2021 seeds stand in until a CX-8 has learned its own.
+substitute = "MAZDA_CX9_2021"
+
+# Chassis behind a CX-5 2022 donor EPS: the KE, and any the engine-firmware swap fallback
+# names. They take the CX-5 2022 table, learned behind that EPS, until one learns its own; the
+# stock EPS on each keeps the steering floor and gets none.
+[MAZDA_CX5_KE]
+substitute = "MAZDA_CX5_2022"
+requires_steer_to_zero = true
+
+[MAZDA_CX5]
+substitute = "MAZDA_CX5_2022"
+requires_steer_to_zero = true
+
+[MAZDA_CX9]
+substitute = "MAZDA_CX5_2022"
+requires_steer_to_zero = true
+
+[MAZDA_3]
+substitute = "MAZDA_CX5_2022"
+requires_steer_to_zero = true
+
+[MAZDA_6]
+substitute = "MAZDA_CX5_2022"
+requires_steer_to_zero = true
