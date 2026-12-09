@@ -90,14 +90,13 @@ class UIStateZP:
 
   @property
   def long_engaged(self) -> bool:
-    """openpilot is driving longitudinal right now. Not under MADS lateral-only, and not on a car
-    whose stock radar is still in charge (Mazda alpha long before the takeover blocks engaging)."""
+    """openpilot is driving longitudinal right now. Not under MADS lateral-only."""
     return self.has_longitudinal_control and self.cruise_engaged
 
   @property
   def stock_ecu_owned(self) -> bool:
-    """No stock ECU that openpilot longitudinal stands in for is still in charge (Mazda's radar
-    before the takeover, or handed back)."""
+    """No stock ECU that openpilot longitudinal stands in for is still in charge (before a takeover,
+    or handed back)."""
     if self.started and self.received_since_started('carStateSP'):
       return str(self.sm['carStateSP'].zoompilot.stockEcu) in OWNED
     # offroad and until card's first report: a car that takes over every drive has not yet, and
@@ -106,7 +105,7 @@ class UIStateZP:
 
   @property
   def stock_cruise_on(self) -> bool:
-    """The car's own cruise is engaged ahead of the takeover (Mazda's MRCC, which holds it off)."""
+    """The car's own cruise is engaged ahead of a takeover, which holds it off."""
     return (self.started and self.received_since_started('carStateSP') and
             str(self.sm['carStateSP'].zoompilot.stockEcu) == StockEcuState.STOCK_CRUISE_ON)
 
