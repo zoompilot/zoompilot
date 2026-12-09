@@ -29,6 +29,7 @@ zoompilot v2026.12.09-24
 * Mazda alpha longitudinal
   * Until openpilot takes over gas and brake, the screen and distance button work like stock cruise.
   * Better wording for status when longitudinal enabling.
+  * Brakes let go sooner once openpilot is done braking.
   * Car and distance bars no longer show while parked.
   * Hands-on-wheel message is back on the dash; no more chime with no message on cars without a head-up display.
 * Volkswagen ID.4 (MEB)
