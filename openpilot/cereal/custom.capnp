@@ -705,6 +705,9 @@ struct CarStateZP @0xc879af11c43cb400 {
       buildNew @19;
       calInvalid @20;
       protocol @21;
+      plausibility @22;
+      yawCheck @23;
+      senderCheck @24;
     }
   }
 
