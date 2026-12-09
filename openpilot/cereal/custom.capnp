@@ -675,7 +675,8 @@ struct CarStateZP @0xc879af11c43cb400 {
     # firmware this side refuses or has no number for, after a permanent fault. lagd starts from it
     # in place of CarParams.steerActuatorDelay, the longest of them, and keys its cache on the firmware
     steerActuatorDelay @6 :Float32;
-    # that firmware: the IDENT page's BUILD and CAL_ID, 0 until the first IDENT page
+    # that firmware: the BUILD and CAL_ID of the latest IDENT page whose pair this side accepts, 0
+    # until the first one
     firmwareBuild @7 :UInt8;
     firmwareCalId @8 :UInt16;
 

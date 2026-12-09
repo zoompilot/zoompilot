@@ -79,9 +79,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LiveDelay", {PERSISTENT | BACKUP, BYTES}},
     {"LiveDelayAngle", {PERSISTENT | BACKUP, BYTES}},  // lagd's estimate for a car not steered by torque (sunnypilot/livedelay/lag_cache.py)
     {"LiveDelayAngleCarParams", {PERSISTENT, BYTES}},  // the CarParams LiveDelayAngle was written under
-    {"LiveDelayAngleFirmware", {PERSISTENT | BACKUP, STRING}},  // the EPS firmware LiveDelayAngle was learnt on (sunnypilot/livedelay/firmware_lag.py)
+    {"LiveDelayAngleFirmware", {PERSISTENT, STRING}},  // the EPS firmware LiveDelayAngle was learnt on (sunnypilot/livedelay/firmware_lag.py)
     {"LiveDelayCarParams", {PERSISTENT, BYTES}},  // the CarParams LiveDelay was written under (lagd keys its restore on it)
-    {"LiveDelayFirmware", {PERSISTENT | BACKUP, STRING}},  // the EPS firmware LiveDelay was learnt on
+    {"LiveDelayFirmware", {PERSISTENT, STRING}},  // the EPS firmware LiveDelay was learnt on
     {"LiveParameters", {PERSISTENT, JSON}},
     {"LiveParametersV2", {PERSISTENT, BYTES}},
     {"LivestreamEncoderBitrate", {CLEAR_ON_MANAGER_START | DONT_LOG, INT}},
