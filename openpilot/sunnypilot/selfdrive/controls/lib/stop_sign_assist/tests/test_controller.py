@@ -210,17 +210,19 @@ def test_stop_position_setting():
   assert margin_from_feet(0) == 0.0
   assert abs(margin_from_feet(5) - 1.524) < 1e-6
   assert abs(margin_from_feet(-1) + 0.3048) < 1e-6
-  assert margin_from_feet(9) == margin_from_feet(5) and margin_from_feet(-4) == margin_from_feet(-1)
+  assert abs(margin_from_feet(-3) + 3 * 0.3048) < 1e-6
+  assert margin_from_feet(9) == margin_from_feet(5) and margin_from_feet(-7) == margin_from_feet(-3)
   assert margin_from_feet(None) == 0.0
 
   targets = {}
-  for ft in (-1, 0, 5):
+  for ft in (-3, -1, 0, 5):
     ssa = StopSignAssist(DT, params=FakeParams(True, ft))
     for _ in range(10):
       ssa.update(True, True, 12.0, False, False, plan(12.0, 60.0), no_lead())
     targets[ft] = ssa.remaining
   assert abs((targets[0] - targets[5]) - 1.524) < 0.05   # 5 ft further back
   assert abs((targets[-1] - targets[0]) - 0.3048) < 0.05  # a foot past the line
+  assert abs((targets[-3] - targets[0]) - 3 * 0.3048) < 0.05  # 3 ft past the line
 
 
 def test_stop_position_is_reread_while_driving():

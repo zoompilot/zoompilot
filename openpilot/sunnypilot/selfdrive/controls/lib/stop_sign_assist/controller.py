@@ -38,8 +38,8 @@ from enum import IntEnum
 import numpy as np
 
 PARAM = "StopSignAssist"
-DISTANCE_PARAM = "StopSignDistance"  # whole feet before the line: -1 (creep a foot past) to 5
-DISTANCE_MIN_FT, DISTANCE_MAX_FT = -1, 5
+DISTANCE_PARAM = "StopSignDistance"  # whole feet before the line: -3 (creep 3 ft past) to 5
+DISTANCE_MIN_FT, DISTANCE_MAX_FT = -3, 5
 FT_TO_M = 0.3048
 PARAMS_PERIOD = 1.0  # s between toggle re-reads
 

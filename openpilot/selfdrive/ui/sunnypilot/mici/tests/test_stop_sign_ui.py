@@ -53,7 +53,7 @@ def test_mici_cruise_render_and_picker(params, monkeypatch, on):
   monkeypatch.setattr(ui_state, "CP_SP", custom.CarParamsSP.new_message())
   monkeypatch.setattr(ui_state, "has_longitudinal_control", True)
   params.put_bool("StopSignAssist", on, block=True)
-  params.put("StopSignDistance", -1, block=True)
+  params.put("StopSignDistance", -3, block=True)
   cruise = CruiseLayoutMici()
   cruise.show_event()
   for _ in range(3):
@@ -62,7 +62,7 @@ def test_mici_cruise_render_and_picker(params, monkeypatch, on):
   for _ in range(3):
     render(picker)
   # every step, the off step included, labels and stores without error
-  for value in (SWITCH_VALUE, -1, 0, 5):
+  for value in (SWITCH_VALUE, -3, -1, 0, 5):
     label = cruise._stop_sign._picker_label_callback(value) if value != SWITCH_VALUE else "off"
     assert label
   cruise._stop_sign.refresh()
