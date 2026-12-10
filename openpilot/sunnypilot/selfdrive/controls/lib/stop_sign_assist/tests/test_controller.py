@@ -2,7 +2,8 @@ from types import SimpleNamespace as NS
 
 import numpy as np
 
-from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import PARAM, StopSignAssist, State, find_stop_dip
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import (DISTANCE_PARAM, PARAM, StopSignAssist, State, find_stop_dip,
+                                                                                   margin_from_feet)
 
 DT = 0.05
 T_IDXS = np.array([10.0 * (i / 32) ** 2 for i in range(33)])  # same spacing as ModelConstants.T_IDXS
@@ -115,12 +116,17 @@ def test_gas_press_cancels():
 
 
 class FakeParams:
-  def __init__(self, on):
+  def __init__(self, on, ft=0):
     self.on = on
+    self.ft = ft
 
   def get_bool(self, key):
     assert key == PARAM
     return self.on
+
+  def get(self, key, return_default=False):
+    assert key == DISTANCE_PARAM
+    return self.ft
 
 
 def test_toggle_is_reread_once_a_second():
@@ -197,3 +203,42 @@ def test_stopped_short_by_something_else_still_counts():
   for _ in range(int(3.0 / DT) + 2):
     ssa.update(True, True, 0.0, True, False, plan(0.0, None), no_lead())
   assert ssa.state == State.HOLDING
+
+
+def test_stop_position_setting():
+  assert margin_from_feet(0) == 0.0
+  assert abs(margin_from_feet(5) - 1.524) < 1e-6
+  assert abs(margin_from_feet(-1) + 0.3048) < 1e-6
+  assert margin_from_feet(9) == margin_from_feet(5) and margin_from_feet(-4) == margin_from_feet(-1)
+  assert margin_from_feet(None) == 0.0
+
+  targets = {}
+  for ft in (-1, 0, 5):
+    ssa = StopSignAssist(DT, params=FakeParams(True, ft))
+    for _ in range(10):
+      ssa.update(True, True, 12.0, False, False, plan(12.0, 60.0), no_lead())
+    targets[ft] = ssa.remaining
+  assert abs((targets[0] - targets[5]) - 1.524) < 0.05   # 5 ft further back
+  assert abs((targets[-1] - targets[0]) - 0.3048) < 0.05  # a foot past the line
+
+
+def test_stop_position_is_reread_while_driving():
+  p = FakeParams(True, 0)
+  ssa = StopSignAssist(DT, params=p)
+  p.ft = 3
+  for _ in range(20):
+    ssa.refresh()
+  assert abs(ssa.stop_margin - 3 * 0.3048) < 1e-6
+
+
+def test_leaves_the_early_slowdown_to_the_model():
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import A_START
+  ssa = StopSignAssist(DT)
+  out = None
+  for _ in range(10):
+    out = ssa.update(True, True, 12.0, False, False, plan(12.0, 90.0), no_lead())
+  assert ssa.state == State.TRACKING
+  assert out is None  # 12 m/s with ~90 m left needs ~0.8 m/s^2: the model's own curve handles that
+  ssa.odom = ssa.target_s - 40.0  # same speed, much closer: now it takes over, firmly
+  out = ssa.update(True, True, 12.0, False, False, plan(12.0, None), no_lead())
+  assert out is not None and out[0] <= -A_START + 1e-6

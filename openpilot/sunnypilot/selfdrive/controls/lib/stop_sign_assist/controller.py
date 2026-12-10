@@ -38,6 +38,9 @@ from enum import IntEnum
 import numpy as np
 
 PARAM = "StopSignAssist"
+DISTANCE_PARAM = "StopSignDistance"  # whole feet before the line: -1 (creep a foot past) to 5
+DISTANCE_MIN_FT, DISTANCE_MAX_FT = -1, 5
+FT_TO_M = 0.3048
 PARAMS_PERIOD = 1.0  # s between toggle re-reads
 
 # --- detection ---------------------------------------------------------------
@@ -55,7 +58,7 @@ CONFIRM_FRAMES = 6         # 0.3 s at 20 Hz
 CONFIRM_MAX = 12
 
 # --- target tracking ---------------------------------------------------------
-STOP_MARGIN_DEFAULT = -0.25  # m, stop this far before the estimated line (negative: the soft roll-off settles ~0.25 m short of its point)
+STOP_MARGIN_DEFAULT = 0.0  # m before the line (the model's slowest point); the Stop Position setting sets it
 REFINE_ALPHA_FAR, REFINE_ALPHA_NEAR = 0.1, 0.5  # low-pass when refining; closer estimates are trusted more
 REFINE_NEAR_X, REFINE_FAR_X = 15.0, 70.0
 REFINE_MAX_JUMP = 12.0     # m, ignore refinements that disagree more than this
@@ -64,7 +67,9 @@ TARGET_MAX_AGE = 30.0      # s, latch expires if we never get there
 COOLDOWN_DIST = 20.0       # m after a completed stop with no re-trigger
 
 # --- braking -----------------------------------------------------------------
-A_START = 0.5              # m/s^2, begin our own braking once this decel is needed
+A_START = 1.2              # m/s^2, take over from the model's own slowdown once this decel is needed:
+                           # late and a little firm, so the approach follows the model's curve
+A_KEEP = 0.4               # m/s^2, once braking, keep at it until less than this is needed
 A_MIN = -2.5               # m/s^2, firmest decel this feature will ask for
 STOP_ZONE = 4.0            # m, final approach: creep the rest of the way in
 STOP_DONE = 0.5            # m, close enough to the stop point to count as stopped at it
@@ -92,6 +97,15 @@ def creep_profile(d: float) -> tuple[float, float]:
   """Speed to have d meters before the stop point, and its slope dv/dd."""
   d = max(d, 0.02)
   return CREEP_C * d ** CREEP_P, CREEP_P * CREEP_C * d ** (CREEP_P - 1.0)
+
+
+def margin_from_feet(ft) -> float:
+  """Stop Position setting (whole feet before the line) to meters; unset or bad values mean 0."""
+  try:
+    ft = int(ft)
+  except (TypeError, ValueError):
+    ft = 0
+  return min(max(ft, DISTANCE_MIN_FT), DISTANCE_MAX_FT) * FT_TO_M
 
 
 class State(IntEnum):
@@ -164,15 +178,22 @@ class StopSignAssist:
     self.params = params
     self.params_frames = max(int(round(PARAMS_PERIOD / dt)), 1)
     self.frame = 0
-    self.toggle = params.get_bool(PARAM) if params is not None else False
+    self.toggle = False
+    self._read_params()
     self.enabled = False
     self.reset()
 
   def refresh(self) -> None:
     """Re-read the toggle on its period (one planner frame per call)."""
     self.frame += 1
-    if self.params is not None and self.frame % self.params_frames == 0:
-      self.toggle = self.params.get_bool(PARAM)
+    if self.frame % self.params_frames == 0:
+      self._read_params()
+
+  def _read_params(self) -> None:
+    if self.params is None:
+      return
+    self.toggle = self.params.get_bool(PARAM)
+    self.stop_margin = margin_from_feet(self.params.get(DISTANCE_PARAM, return_default=True))
 
   def fill(self, msg) -> None:
     """Report into LongitudinalPlanZP.stopSign."""
@@ -192,6 +213,7 @@ class StopSignAssist:
     self.hold_t = 0.0
     self.stall_t = 0.0
     self.a_prev = None             # last frame's accel when this feature was braking, for the jerk limit
+    self.braking = False           # main braking engaged for this stop (A_START in, A_KEEP out)
     self.cooldown_until = 0.0
     self.confirm = 0
     self.dip_visible = False
@@ -250,6 +272,7 @@ class StopSignAssist:
         self.target_s = self.odom + dip.x - self.stop_margin
         self.target_age = 0.0
         self.stall_t = 0.0
+        self.braking = False
 
     elif self.state == State.TRACKING:
       self.target_age += dt
@@ -288,11 +311,12 @@ class StopSignAssist:
         # main braking: arrive at the creep's entry (CREEP_D out) at creep speed, not at zero
         d_brake = max(d - CREEP_D, 0.2)
         a_req = max(v_ego ** 2 - CREEP_V_MAX ** 2, 0.0) / (2.0 * d_brake)
-        if a_req >= A_START:
+        self.braking = a_req >= (A_KEEP if self.braking else A_START)
+        if self.braking:
           self.a_target = self._limit_jerk(float(max(-a_req, A_MIN)), dt)
           return self.a_target, False
         self.a_prev = None
-        return None  # far enough away: let the normal planner slow down first
+        return None  # the model's own slowdown is doing it: follow its curve
 
     if self.state == State.HOLDING:
       self.hold_t += dt

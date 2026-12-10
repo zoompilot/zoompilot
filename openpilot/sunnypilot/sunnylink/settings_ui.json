@@ -763,16 +763,45 @@
                   "equals": true
                 }
               ]
-            },
+            }
+          ]
+        },
+        {
+          "id": "stop_signs",
+          "title": "Stop Signs",
+          "description": "",
+          "items": [
             {
               "key": "StopSignAssist",
               "widget": "toggle",
               "title": "Full Stop at Stop Signs",
-              "description": "Come to a full stop at stop signs instead of the driving model's rolling stop. The stop is remembered after the sign leaves view, and the car stops before the first line. Holds for 2 seconds, then drives on. Below 49 mph (79 km/h). Requires zoompilot longitudinal control. Always be ready to brake.",
+              "description": "Come to a full stop at stop signs instead of the driving model's rolling stop. The stop is remembered after the sign leaves view. Holds for 2 seconds, then drives on. Below 49 mph (79 km/h). Requires zoompilot longitudinal control. Always be ready to brake.",
               "enablement": [
                 {
                   "type": "capability",
                   "field": "has_longitudinal_control",
+                  "equals": true
+                }
+              ]
+            },
+            {
+              "key": "StopSignDistance",
+              "widget": "option",
+              "title": "Stop Position",
+              "description": "How far back from the line zoompilot sees to stop. 0 stops at the line, 5 stops 5 ft (1.5 m) short of it, -1 creeps 1 ft (0.3 m) past it.",
+              "min": -1,
+              "max": 5,
+              "step": 1,
+              "unit": "ft",
+              "enablement": [
+                {
+                  "type": "capability",
+                  "field": "has_longitudinal_control",
+                  "equals": true
+                },
+                {
+                  "type": "param",
+                  "key": "StopSignAssist",
                   "equals": true
                 }
               ]

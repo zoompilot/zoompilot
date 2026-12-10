@@ -11,6 +11,8 @@ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.cruise_sub_layouts.speed
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.cruise_zp import CurveSpeed
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.helpers import icbm_moves_speed_limits
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import DISTANCE_MAX_FT, DISTANCE_MIN_FT, DISTANCE_PARAM, FT_TO_M
+from openpilot.system.ui.sunnypilot.lib.switch import Switch
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.system.ui.sunnypilot.lib.styles import style
 from openpilot.system.ui.sunnypilot.widgets.list_view import toggle_item_sp, option_item_sp, simple_button_item_sp
@@ -27,9 +29,17 @@ ACC_ENABLED_DESCRIPTION = tr_noop("Enable custom Short & Long press increments f
 ACC_NOLONG_DESCRIPTION = tr_noop("This feature can only be used with zoompilot longitudinal control enabled.")
 ACC_PCMCRUISE_DISABLED_DESCRIPTION = tr_noop("This feature is not supported on this platform due to vehicle limitations.")
 ONROAD_ONLY_DESCRIPTION = tr_noop("Start the vehicle to check vehicle compatibility.")
-STOP_SIGN_DESCRIPTION = tr_noop("Come to a full stop at stop signs instead of the driving model's rolling stop. " +
-                                "The stop is remembered after the sign leaves view, and the car stops before the first line. " +
-                                "Holds for 2 seconds, then drives on. Below 49 mph (79 km/h). Always be ready to brake.")
+STOP_SIGN_DESCRIPTION = tr_noop("Come to a full stop at stop signs instead of the driving model's rolling stop, this far back " +
+                                "from the line zoompilot sees: 0 stops at the line, 5 ft (1.5 m) stops short of it, -1 ft " +
+                                "(-0.3 m) creeps a foot past. The stop is remembered after the sign leaves view. Holds for 2 " +
+                                "seconds, then drives on. Below 49 mph (79 km/h). Always be ready to brake.")
+
+
+def stop_distance_label(ft: int) -> str:
+  """StopSignDistance is whole feet; shown in meters on metric."""
+  if ui_state.is_metric:
+    return f"{ft * FT_TO_M:+.1f} m" if ft else "0 m"
+  return f"{ft:+d} ft" if ft else "0 ft"
 
 
 class CruiseLayout(Widget):
@@ -56,10 +66,17 @@ class CruiseLayout(Widget):
 
     self.curve_speed = CurveSpeed(self.scc_v_toggle, self.scc_m_toggle)
 
-    self.stop_sign_toggle = toggle_item_sp(
+    # zoompilot: StopSignAssist is the step below the closest stop position, as Lane Turn Desires does it
+    self.stop_sign_control = option_item_sp(
       title=tr("Full Stop at Stop Signs"),
+      param=DISTANCE_PARAM,
+      min_value=DISTANCE_MIN_FT,
+      max_value=DISTANCE_MAX_FT,
       description=tr(STOP_SIGN_DESCRIPTION),
-      param="StopSignAssist")
+      label_width=style.BUTTON_ACTION_WIDTH,
+      label_callback=stop_distance_label,
+      inline=True,
+      switch=Switch("StopSignAssist", False, tr("Off")))
 
     self.custom_acc_toggle = toggle_item_sp(
       title=tr("Custom ACC Speed Increments"),
@@ -91,7 +108,7 @@ class CruiseLayout(Widget):
       self.scc_v_toggle,
       self.scc_m_toggle,
       self.curve_speed.item,
-      self.stop_sign_toggle,
+      self.stop_sign_control,
       self.sla_settings_button,
       self.custom_acc_toggle,
       self.custom_acc_short_increment,
@@ -144,7 +161,7 @@ class CruiseLayout(Widget):
       has_icbm = has_long = False
 
     # needs openpilot longitudinal: ICBM can't hold the car at a stop
-    self.stop_sign_toggle.action_item.set_enabled(has_long)
+    self.stop_sign_control.action_item.set_enabled(has_long)
     self.curve_speed.update_state(has_long or has_icbm)
 
     show_custom_acc_desc = False
