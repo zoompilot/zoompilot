@@ -189,10 +189,13 @@ def test_rolls_onto_the_brakes_gently_at_the_end():
     tracking = rows[(rows[:, 3] == State.TRACKING) & rows[:, 5].astype(bool)]
     last_meter = tracking[tracking[:, 4] < 1.0]
     assert len(last_meter)
-    assert last_meter[:, 2].min() > -0.45, v0  # braking fades out toward the stop instead of lurching
+    assert last_meter[:, 2].min() > -0.8, v0  # rolling onto the brake: firm enough to stop, never a lurch
+    last_foot = tracking[tracking[:, 4] < 0.3]
+    assert last_foot[:, 2].min() > last_meter[:, 2].min(), v0  # and it eases off into the stop
     ours = rows[:, 6]
     steps = np.diff(ours)[~np.isnan(ours[:-1]) & ~np.isnan(ours[1:])]  # consecutive frames it braked
-    assert np.abs(steps).max() / DT <= 1.5 + 1e-6, v0  # its braking never changes faster than J_MAX
+    assert (-steps).max() / DT <= 1.5 + 1e-6, v0  # its braking never firms up faster than J_BUILD
+    assert steps.max() / DT <= 3.0 + 1e-6, v0  # nor eases off faster than J_RELEASE
 
 
 def test_stopped_short_by_something_else_still_counts():
@@ -236,15 +239,18 @@ def test_stop_position_is_reread_while_driving():
 
 def test_leaves_the_early_slowdown_to_the_model():
   ssa = StopSignAssist(DT)
-  out = None
   for _ in range(10):
-    out = ssa.update(True, True, 10.0, False, False, plan(10.0, 35.0), no_lead())
-  assert ssa.state == State.TRACKING
-  assert out is None  # ~35 m out at 22 mph: the model's own curve is doing the slowing
-  ssa.odom = ssa.target_s - 16.0  # just outside 50 ft
-  assert ssa.update(True, True, 6.0, False, False, plan(6.0, None), no_lead()) is None
+    ssa.update(True, True, 10.0, False, False, plan(10.0, 35.0), no_lead())
+  assert ssa.state == State.TRACKING and ssa.proven
+  ssa.v_spotted = 7.0  # spotted under 30 mph: takes over at 50 ft
+  ssa.braking = False  # (latching at 10 m/s, 35 m out, was over the curve and engaged; start over)
+  ssa.odom = ssa.target_s - 33.0
+  # under the stop curve and outside 50 ft: the model's own slowdown is doing it
+  assert ssa.update(True, True, 7.0, False, False, plan(7.0, None), no_lead()) is None
+  ssa.odom = ssa.target_s - 16.0
+  assert ssa.update(True, True, 5.0, False, False, plan(5.0, None), no_lead()) is None
   ssa.odom = ssa.target_s - 15.0  # inside 50 ft: takes over
-  out = ssa.update(True, True, 6.0, False, False, plan(6.0, None), no_lead())
+  out = ssa.update(True, True, 5.0, False, False, plan(5.0, None), no_lead())
   assert out is not None and out[0] < 0.0
 
 
@@ -256,13 +262,18 @@ def test_takeover_distance_by_speed():
   assert takeover_distance(48 * 0.447) == 100 * ft
 
 
-def test_takes_over_firmly_sooner_when_the_model_isnt_slowing():
+def test_takes_over_sooner_when_the_model_isnt_slowing():
   ssa = StopSignAssist(DT)
   for _ in range(10):
-    ssa.update(True, True, 13.0, False, False, plan(13.0, 70.0), no_lead())
-  ssa.odom = ssa.target_s - 45.0  # 29 mph, 45 m out, model not braking: 50 ft would be too late
+    ssa.update(True, True, 13.0, False, False, plan(13.0, 45.0), no_lead())
+  assert ssa.proven
+  ssa.braking, ssa.a_prev = False, None  # (latching was over the curve too; start over)
+  ssa.odom = ssa.target_s - 45.0  # 29 mph, 45 m out, model not braking: over the curve, 50 ft would be too late
   out = ssa.update(True, True, 13.0, False, False, plan(13.0, None), no_lead())
-  assert out is not None and out[0] <= -1.9
+  assert out is not None and out[0] > -0.1  # takes over from what the car is doing (coasting), no jump
+  for _ in range(20):  # then builds at J_BUILD while the car stays over the curve
+    out = ssa.update(True, True, 13.0, False, False, plan(13.0, None), no_lead())
+  assert -2.5 <= out[0] <= -1.2
 
 
 def light_plan(v0, d):
@@ -315,3 +326,42 @@ def test_far_unproven_stop_is_treated_as_a_light():
   for _ in range(6):  # and if it vanishes before proving itself a sign, it's let go
     ssa.update(True, True, 12.0, False, False, plan(12.0, None), no_lead())
   assert ssa.state == State.IDLE
+
+
+def test_unproven_slowdown_is_never_braked_for():
+  # 2026-12-10 drive, 147.5 s: the plan slowed to ~5.5 mph at 11 mph, neither a sign's roll-through
+  # nor a full stop. It latched and braked at 1.1-1.5 m/s^2 inside 50 ft until the driver hit the gas.
+  t = list(T_IDXS)
+  v = [4.9 - (4.9 - 2.44) * min(ti / 6.0, 1.0) for ti in t]  # slows to 2.44 m/s at the end of the plan
+  x = list(np.cumsum([0.0] + [vi * (t[i + 1] - t[i]) for i, vi in enumerate(v[:-1])]))
+  slowdown = NS(position=NS(t=t, x=x), velocity=NS(x=v), orientationRate=NS(z=[0.0] * 33))
+  ssa = StopSignAssist(DT)
+  outs = [ssa.update(True, True, 4.9, False, False, slowdown, no_lead()) for _ in range(40)]
+  assert ssa.state == State.TRACKING and not ssa.proven
+  assert all(o is None for o in outs)
+
+
+def test_late_light_car_logged_stop():
+  # 2026-12-10 drive: an ID.4 answers ~0.35 s late with ~86% of the ask. Taking over 48 ft out at 11.6 mph,
+  # the old decel-for-distance-left ran to the 2.5 m/s^2 limit below 6 mph and stopped 6.7 ft short.
+  ssa = StopSignAssist(DT, lag=0.35)
+  for _ in range(10):
+    ssa.update(True, True, 6.5, False, False, plan(6.5, 30.0), no_lead())
+  ssa.odom = ssa.target_s - 48 * 0.3048
+  v, a_car, hist, rows = 11.6 * 0.447, -0.54, [-0.54 / 0.86] * 7, []
+  for _ in range(400):
+    out = ssa.update(True, True, v, v < 0.05, False, plan(v, None), no_lead(), a_ego=a_car)
+    cmd = out[0] if out else 0.0
+    if ssa.state == State.HOLDING:
+      cmd = min(cmd, -0.55)
+    hist.append(cmd)
+    a_car = 0.86 * hist.pop(0)
+    rows.append((v, a_car))
+    v = max(v + a_car * DT, 0.0)
+    if v == 0.0 and ssa.state == State.HOLDING:
+      break
+  rows = np.array(rows)
+  low = rows[rows[:, 0] < 6.0 * 0.447]
+  assert abs(ssa.remaining) < 0.3                  # on the point, not feet short
+  assert -low[:, 1].min() < 1.2                    # no hard braking below 6 mph
+  assert len(low) * DT > 3.0                       # 6 mph to stopped takes a few seconds, not one

@@ -57,7 +57,7 @@ class LongitudinalPlannerSP:
   def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParamsSP, mpc):
     self.events_sp = EventsSP()
     self.e2e_set_speed = E2ESetSpeedController()
-    self.stop_sign = StopSignAssist(DT_MDL, params=self.e2e_set_speed.params)
+    self.stop_sign = StopSignAssist(DT_MDL, params=self.e2e_set_speed.params, lag=CP.longitudinalActuatorDelay + DT_MDL)
     self.scc = make_smart_cruise_control(CP)
     self.CP = CP
     self.CP_SP = CP_SP
@@ -190,7 +190,7 @@ class LongitudinalPlannerSP:
     return self.stop_sign.update(enabled=self.stop_sign.toggle and self.CP.openpilotLongitudinalControl,
                                  long_active=not reset_state and sm['carControl'].enabled,
                                  v_ego=CS.vEgo, standstill=CS.standstill, gas_pressed=CS.gasPressed,
-                                 model=sm['modelV2'], lead=sm['radarState'].leadOne)
+                                 model=sm['modelV2'], lead=sm['radarState'].leadOne, a_ego=CS.aEgo)
 
   def _update_curve_speed(self) -> None:
     # with Smart Cruise Control vision on, curve slowdown is its job, not upstream's e2e curve offset

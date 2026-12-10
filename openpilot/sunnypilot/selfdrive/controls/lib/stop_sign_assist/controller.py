@@ -32,6 +32,7 @@ without cereal / acados.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -74,34 +75,41 @@ COOLDOWN_DIST = 20.0       # m after a completed stop with no re-trigger
 # 50 ft under 30 mph, 75 ft to 45 mph, 100 ft above. Until then the approach follows the model's curve.
 TAKEOVER_BP = [13.41, 20.12]          # m/s (30, 45 mph)
 TAKEOVER_D = [15.24, 22.86, 30.48]    # m (50, 75, 100 ft)
-A_FORCE = 2.0              # m/s^2, ...or sooner if waiting would take firmer braking than this
 A_MIN = -2.5               # m/s^2, firmest decel this feature will ask for
-STOP_ZONE = 4.0            # m, final approach: creep the rest of the way in
+STOP_ZONE = 4.0            # m, inside this a car stopped short by something else still counts (STALL_TIME)
 STOP_DONE = 0.5            # m, close enough to the stop point to count as stopped at it
-CREEP_V_MAX = 1.5          # m/s (~3.4 mph), speed the main braking hands over at
-CREEP_A = 0.6              # m/s^2, braking as the final approach takes over, fading to ~0 at the stop
-CREEP_GAIN = 1.5           # 1/s, speed error to accel while creeping
-CREEP_A_MAX = 0.5          # m/s^2, never pull forward harder than this
-J_MAX = 1.5                # m/s^3, how fast this feature's braking may change once it's braking
 STALL_TIME = 3.0           # s stopped short inside the zone (something else holds us) -> count it
 STOPPED_V = 0.3            # m/s
 SETTLED_V = 0.1            # m/s, at the stop point: roll on down to this before handing over to the hold
 HOLD_TIME = 2.0            # s full stop before releasing
 FINAL_ACCEL = -0.6         # m/s^2 commanded while holding
+CREEP_A_MAX = 0.5          # m/s^2, never pull forward harder than this (a slow arrival creeps in)
+
+# The stop is a speed-for-distance curve the car is steered onto, not a decel recomputed from the distance
+# left: when the car brakes late or light (the ID.4 answers ~0.35 s late with ~86% of the ask), the error
+# builds gradually instead of the needed decel running away to the limit as the distance shrinks.
+#   main:  constant A_MAIN down to V_FADE, FADE_D before the stop point
+#   fade:  v = C * d^FADE_P. Its braking, FADE_P * C^2 * d^(2 FADE_P - 1), eases from A_FADE to ~0.4 m/s^2
+#          over the last few feet: rolling onto the brake, about 4 s from 6 mph to stopped
+A_MAIN = 1.2               # m/s^2
+V_FADE = 2.7               # m/s (6 mph)
+A_FADE = 1.0               # m/s^2 as the fade starts
+FADE_P = 0.6
+FADE_D = FADE_P * V_FADE ** 2 / A_FADE   # m (~14 ft)
+FADE_C = V_FADE / FADE_D ** FADE_P
+TRACK_GAIN = 1.0           # 1/s, speed error (at the predicted speed) to accel
+V_BEHIND = 0.5             # m/s over the curve: take over early, the model's own slowdown isn't enough
+J_BUILD = 1.5              # m/s^3, how fast this feature's braking may firm up
+J_RELEASE = 3.0            # m/s^3, ...and ease off: never hang on to braking it no longer needs
 
 
-# Final approach: v = C * d^0.75. Its braking, 0.75 * C^2 * sqrt(d), fades smoothly to zero at the
-# stop point: a rolling stop on the brakes with no lurch. It takes over at CREEP_V_MAX, where its
-# braking equals CREEP_A.
-CREEP_P = 0.75
-CREEP_D = CREEP_P * CREEP_V_MAX ** 2 / CREEP_A     # m, where the main braking hands over (~2.8 m)
-CREEP_C = CREEP_V_MAX / CREEP_D ** CREEP_P
-
-
-def creep_profile(d: float) -> tuple[float, float]:
-  """Speed to have d meters before the stop point, and its slope dv/dd."""
+def stop_profile(d: float) -> tuple[float, float]:
+  """Speed to have d meters before the stop point, and the curve's slope dv/dd there."""
   d = max(d, 0.02)
-  return CREEP_C * d ** CREEP_P, CREEP_P * CREEP_C * d ** (CREEP_P - 1.0)
+  if d > FADE_D:
+    v = math.sqrt(V_FADE ** 2 + 2.0 * A_MAIN * (d - FADE_D))
+    return v, A_MAIN / v
+  return FADE_C * d ** FADE_P, FADE_P * FADE_C * d ** (FADE_P - 1.0)
 
 
 def margin_from_feet(ft) -> float:
@@ -211,8 +219,9 @@ def takeover_distance(v_spotted: float) -> float:
 
 
 class StopSignAssist:
-  def __init__(self, dt: float, stop_margin: float = STOP_MARGIN_DEFAULT, params=None):
+  def __init__(self, dt: float, stop_margin: float = STOP_MARGIN_DEFAULT, params=None, lag: float = 0.35):
     self.dt = dt
+    self.lag = lag                 # s the car's accel trails the command (CP.longitudinalActuatorDelay)
     self.stop_margin = stop_margin
     self.params = params
     self.params_frames = max(int(round(PARAMS_PERIOD / dt)), 1)
@@ -257,6 +266,7 @@ class StopSignAssist:
     self.kind = Kind.SIGN
     self.v_spotted = 0.0           # m/s when the stop was latched: picks the takeover distance
     self.light_lost = 0            # frames a light's full stop has been missing from the plan
+    self.proven = False            # seen as a sign's rolling stop or a full stop: only then does it brake
     self.cooldown_until = 0.0
     self.confirm = 0
     self.dip_visible = False
@@ -281,12 +291,12 @@ class StopSignAssist:
     """Ease into and out of this feature's braking. The first frame it brakes takes the value as is:
     the planner's minimum already holds the car at whatever the other candidates ask."""
     if self.a_prev is not None:
-      a = float(np.clip(a, self.a_prev - J_MAX * dt, self.a_prev + J_MAX * dt))
+      a = float(np.clip(a, self.a_prev - J_BUILD * dt, self.a_prev + J_RELEASE * dt))
     self.a_prev = a
     return a
 
   def update(self, enabled: bool, long_active: bool, v_ego: float, standstill: bool,
-             gas_pressed: bool, model, lead=None, dt: float | None = None):
+             gas_pressed: bool, model, lead=None, dt: float | None = None, a_ego: float = 0.0):
     """Run one model frame. Returns (a_target, should_stop) or None when not braking."""
     dt = self.dt if dt is None else dt
     self.enabled = enabled
@@ -319,6 +329,7 @@ class StopSignAssist:
         self.kind = Kind.SIGN if dip.kind == Kind.SIGN else Kind.LIGHT
         self.v_spotted = v_ego
         self.light_lost = 0
+        self.proven = dip.kind is not None
 
     elif self.state == State.TRACKING:
       self.target_age += dt
@@ -329,11 +340,14 @@ class StopSignAssist:
           self.target_s += alpha * (new_s - self.target_s)
         if dip.kind == Kind.SIGN:
           self.kind = Kind.SIGN  # once a rolling stop shows, it's a sign for good
+        self.proven = self.proven or dip.kind is not None
       # else: sign out of view -> keep the remembered target (dead reckoning)
 
       if self.kind == Kind.LIGHT:
         # a light is only honored while the model still plans to stop for it: never remembered
-        still_stopping = dip is not None or plan_holds_stop(model)
+        holds = plan_holds_stop(model)
+        self.proven = self.proven or holds
+        still_stopping = dip is not None or holds
         self.light_lost = 0 if still_stopping else self.light_lost + 1
         if self.light_lost >= LIGHT_LOST_FRAMES:
           self._clear(cooldown=False)
@@ -356,24 +370,24 @@ class StopSignAssist:
       if (settled and d < STOP_DONE) or (stopped and self.stall_t >= STALL_TIME):
         self.state = State.HOLDING
         self.hold_t = 0.0
-      elif d < STOP_ZONE and v_ego < CREEP_V_MAX + 0.3:
-        # final approach: track a speed profile that eases the brake off as it reaches zero right at
-        # the stop point. A slow arrival creeps the rest of the way in instead of stopping short.
-        v_ref, slope = creep_profile(d)
-        a = -slope * v_ego + CREEP_GAIN * (v_ref - v_ego)  # dv_ref/dt along the profile, plus feedback
+      elif not self.proven:
+        self.a_prev = None
+        return None  # a slowdown not yet shown to be a stop: watch it, never brake for it
+      else:
+        # steer onto the stop curve from where the car will be once this command lands
+        v_pred = max(v_ego + a_ego * self.lag, 0.0)
+        d_pred = d - v_ego * self.lag
+        v_ref, slope = stop_profile(d_pred)
+        self.braking = self.braking or d <= takeover_distance(self.v_spotted) or v_pred > v_ref + V_BEHIND
+        if not self.braking:
+          self.a_prev = None
+          return None  # the model's own slowdown is doing it: follow its curve
+        a = -slope * v_pred + TRACK_GAIN * (v_ref - v_pred)  # along the curve, plus feedback
+        if self.a_prev is None:
+          self.a_prev = min(a_ego, 0.0)  # take over from what the car is doing, then build at J_BUILD
         self.a_target = self._limit_jerk(float(np.clip(a, A_MIN, CREEP_A_MAX)), dt)
         self.should_stop = d < STOP_DONE and settled
         return self.a_target, self.should_stop
-      else:
-        # main braking: arrive at the creep's entry (CREEP_D out) at creep speed, not at zero
-        d_brake = max(d - CREEP_D, 0.2)
-        a_req = max(v_ego ** 2 - CREEP_V_MAX ** 2, 0.0) / (2.0 * d_brake)
-        self.braking = self.braking or d <= takeover_distance(self.v_spotted) or a_req >= A_FORCE
-        if self.braking:
-          self.a_target = self._limit_jerk(float(max(-a_req, A_MIN)), dt)
-          return self.a_target, False
-        self.a_prev = None
-        return None  # the model's own slowdown is doing it: follow its curve
 
     if self.state == State.HOLDING:
       self.hold_t += dt
