@@ -60,6 +60,14 @@ LEAD_STOPPED_V = 4.0       # m/s, a lead slower than this near the dip explains 
 LEAD_X_MARGIN = 8.0        # m
 ROLL_ON_DV = 1.0           # m/s the plan speeds back up after its slowest point: a rolling stop (sign)
 LIGHT_STOP_V = 0.5         # m/s, a plan that gets below this and stays there plans a full stop (light)
+LINE_X_MIN = 1.0           # m: re-finding the line after a lead leaves, the nearest it may be
+ROLL_IN_DV = 0.5           # m/s: ...and the plan must slow into it by at least this (speed up, crawl, pull away)
+LEAD_LENGTH = 4.5          # m: a car stopped at the sign has its front bumper about here past its rear (dRel):
+                           # roughly the line. Radar's dRel runs from our front bumper, the stop point from the camera,
+                           # and a stop at the line puts our front bumper there: the camera-to-bumper offset cancels.
+LEAD_STOPPED_V = 1.0       # m/s: a car ahead this slow is stopped at (or queued for) the line
+LINE_FORWARD_MAX = 12.0    # m: ...and the farthest past the remembered point (two car lengths): a crawl planned for
+                           # somewhere further on (a turn across the intersection) mustn't drag the stop into it
 LIGHT_LOST_FRAMES = 6      # 0.3 s without the full stop in the plan: the light changed, let go
 CONFIRM_FRAMES = 6         # 0.3 s at 20 Hz
 CONFIRM_MAX = 12
@@ -89,6 +97,9 @@ STOP_ZONE = 4.0            # m, inside this a car stopped short by something els
 STOP_DONE = 0.5            # m, close enough to the stop point to count as stopped at it
 STALL_TIME = 3.0           # s stopped short inside the zone (something else holds us) -> count it...
 STALL_LEAD_D = 10.0        # m ...unless a car this close ahead is what holds us: then the stop is still at the line
+LEAD_YIELD_D = 8.0         # m: a car ahead closer than the stop point plus this is what the car stops for first:
+                           # the lead planner's job, this feature waits (2026-12-10 drive 0000000c, 214 s: it held a
+                           # car 2 s behind another at a green light)
 STOPPED_V = 0.3            # m/s
 SETTLED_V = 0.1            # m/s, at the stop point: roll on down to this before handing over to the hold
 HOLD_TIME = 2.0            # s full stop before releasing
@@ -124,6 +135,8 @@ TAIL_FIRM_MAX = (1.25, 1.6)  # x the tail's braking at most when short of room, 
 SOFTEN_MAX = 1.0           # m/s^2
 SOFTEN_FLOOR = -2.0        # m/s^2
 SOFTEN_LEAD_CLEAR = 5.0    # m past the stop point a lead must be beyond
+A_JOIN_MAX = 2.3           # m/s^2, the firmest main curve a late join may pick
+JOIN_BEHIND = 0.6          # m/s over the picked curve before it's picked again (only ever firmer)
 J_BUILD = 1.5              # m/s^3, how fast this feature's braking may firm up
 J_RELEASE = 3.0            # m/s^3, ...and ease off: never hang on to braking it no longer needs
 
@@ -144,12 +157,13 @@ _TAIL_V = np.linspace(0.0, V_FADE, 200)
 _TAIL_D = np.array([tail_distance(v) for v in _TAIL_V])
 
 
-def stop_profile(d: float) -> tuple[float, float]:
-  """Speed to have d meters before the stop point, and the curve's slope dv/dd there."""
+def stop_profile(d: float, a_main: float = A_MAIN) -> tuple[float, float]:
+  """Speed to have d meters before the stop point, and the curve's slope dv/dd there. a_main: the main phase's
+  decel (A_MAIN, or firmer for a stop joined late)."""
   d = max(d, 0.0)
   if d > FADE_D:
-    v = math.sqrt(V_FADE ** 2 + 2.0 * A_MAIN * (d - FADE_D))
-    return v, A_MAIN / v
+    v = math.sqrt(V_FADE ** 2 + 2.0 * a_main * (d - FADE_D))
+    return v, a_main / v
   v = float(np.interp(d, _TAIL_D, _TAIL_V))
   return v, tail_accel(v) / max(v, 0.05)
 
@@ -242,6 +256,29 @@ def find_stop_dip(model, v_ego: float, lead=None) -> Dip | None:
   return Dip(x=x_stop, v=v_min, kind=kind)
 
 
+def find_line_after_lead(model) -> float | None:
+  """At any speed, a stop sign's crawl in the plan once the car ahead has gone: the plan's slowest point under
+  DIP_SPEED_MAX that it then pulls away from. Returns metres ahead, or None. (find_stop_dip needs the car moving
+  above V_EGO_MIN and slowing relative to it; behind a car that just left a stop sign it's crawling or stopped.)"""
+  x = np.asarray(model.position.x, dtype=float)
+  v = np.asarray(model.velocity.x, dtype=float)
+  n = min(len(x), len(v))
+  if n < 3:
+    return None
+  x, v = x[:n], v[:n]
+  ahead = np.nonzero(x >= LINE_X_MIN)[0]
+  if not len(ahead):
+    return None
+  i_min = int(ahead[np.argmin(v[ahead])])
+  v_min = float(v[i_min])
+  if v_min > DIP_SPEED_MAX or i_min >= n - 2 or v[i_min:].max() < v_min + ROLL_ON_DV:
+    return None
+  if v[:i_min + 1].max() < v_min + ROLL_IN_DV:
+    return None  # it has to slow into it: a plan that only pulls away from here has no line in it
+  slow = ahead[(v[ahead] <= v_min + DIP_SLOW_BAND) & (ahead <= i_min)]
+  return float(x[int(slow[0]) if len(slow) else i_min])
+
+
 def plan_holds_stop(model) -> bool:
   """The plan brings the car to a stop and keeps it there, at any speed including standstill: a red
   light (or anything else the model is stopping for). False once it plans to go."""
@@ -311,6 +348,10 @@ class StopSignAssist:
     self.stall_t = 0.0
     self.a_prev = None             # last frame's accel when this feature was braking, for the jerk limit
     self.braking = False           # main braking engaged for this stop
+    self.a_main = A_MAIN           # this stop's main-curve decel: A_MAIN, or firmer when joined late
+    self.lead_tainted = False      # a car ahead near the stop point: the remembered point may be its bumper
+    self.tainted_s = 0.0           # the remembered point when a lead was first seen near it
+    self.lead_line_s = None        # where the line looked to be from a car stopped at it (its front bumper)
     self.kind = Kind.SIGN
     self.v_spotted = 0.0           # m/s when the stop was latched: picks the takeover distance
     self.light_lost = 0            # frames a light's full stop has been missing from the plan
@@ -433,6 +474,10 @@ class StopSignAssist:
         return None
 
     dip = find_stop_dip(model, v_ego, lead)
+    if dip is None and self.state == State.IDLE and self.camera_required and self.clock - self.camera_seen_t <= CAMERA_MEMORY:
+      # the cameras saw a stop sign: a slowdown a car ahead explains may be a queue for it. Remember it (its point
+      # marked as maybe that car's bumper); it waits behind the car and finds the line once it's gone.
+      dip = find_stop_dip(model, v_ego, None)
     self.dip_visible = dip is not None
 
     # --- detection / latching ---
@@ -450,6 +495,10 @@ class StopSignAssist:
         self.target_age = 0.0
         self.stall_t = 0.0
         self.braking = False
+        self.a_main = A_MAIN
+        self.lead_tainted = lead is not None and getattr(lead, 'status', False) and lead.dRel < dip.x + LEAD_YIELD_D
+        self.tainted_s = self.target_s
+        self.lead_line_s = None
         self.kind = Kind.SIGN if dip.kind == Kind.SIGN else Kind.LIGHT
         self.v_spotted = v_ego
         self.light_lost = 0
@@ -470,6 +519,27 @@ class StopSignAssist:
         self.proven = self.proven or dip.kind is not None
       # else: sign out of view -> keep the remembered target (dead reckoning)
       self.camera_ok = self.camera_ok or self.clock - self.camera_seen_t <= CAMERA_MEMORY
+
+      # A car ahead near the stop: the model slows for it, so the point may be its rear bumper, not the line
+      # (drive 0000000c, 371 s: stopped a car length back once the car at the sign had gone). Once it's gone,
+      # the line the model shows moves the point forward (never back).
+      lead_near = lead is not None and getattr(lead, 'status', False) and lead.dRel < self.remaining + LEAD_YIELD_D
+      if lead_near:
+        if not self.lead_tainted:
+          self.lead_tainted, self.tainted_s = True, self.target_s
+        if lead.vLead < LEAD_STOPPED_V:  # stopped at (or queued for) the line: its front bumper is about the line
+          self.lead_line_s = max(self.lead_line_s or -1e9, self.odom + lead.dRel + LEAD_LENGTH)
+      elif self.lead_tainted and self.kind == Kind.SIGN:
+        # a car that stopped there is evidence of where the line is (a longer queue moves it on, car by car);
+        # the plan's crawl is a guess, held to two car lengths past the remembered point
+        found = []
+        if self.lead_line_s is not None:
+          found.append(self.lead_line_s - self.stop_margin)
+        line_x = find_line_after_lead(model)
+        if line_x is not None:
+          found.append(min(self.odom + line_x - self.stop_margin, self.tainted_s + LINE_FORWARD_MAX))
+        if found:
+          self.target_s = max(self.target_s, *found)
 
       if self.kind == Kind.LIGHT:
         # a light is only honored while the model still plans to stop for it: never remembered
@@ -509,12 +579,32 @@ class StopSignAssist:
         v_pred = max(v_ego + a_ego * self.lag, 0.0)
         d_pred = d - v_ego * self.lag
         v_ref, slope = stop_profile(d_pred)
-        # meets the curve: allow for the braking still building up (A_MAIN / J_BUILD) once it starts
-        v_meet, _ = stop_profile(d_pred - 0.5 * v_ego * A_MAIN / J_BUILD)
-        self.braking = self.braking or d <= takeover_distance(self.v_spotted) or v_pred > v_meet + V_BEHIND
+        lead_first = lead is not None and getattr(lead, 'status', False) and lead.dRel < d + LEAD_YIELD_D
+        if lead_first:
+          self.a_prev = None
+          return None  # a car ahead before the stop: the lead planner stops for it; this waits until it's gone
+        if self.kind == Kind.LIGHT:
+          # the model stops for lights itself (drive 0000000c: adding this curve on top at 28 mph surged its
+          # braking 1.3-1.8 m/s^2 and back). Here only the tail: where the car ends up and how it settles.
+          self.braking = self.braking or d <= FADE_D
+        else:
+          # The model drives the approach; this takes over only once the car is faster than the stop curve allows,
+          # allowing for the braking still building up (A_MAIN / J_BUILD) once it starts. With the model slowing
+          # normally that's the last few feet, where it would roll through at ~4 mph; when it stops slowing (the
+          # sign out of view) the car meets the curve sooner. (Fixed 50/75/100 ft takeovers braked on this curve
+          # while the model's own was still fine: slowing a touch early.)
+          v_meet, _ = stop_profile(d_pred - 0.5 * v_ego * A_MAIN / J_BUILD)
+          self.braking = self.braking or v_pred > v_meet + V_BEHIND
         if not self.braking:
           self.a_prev = None
           return None  # the model's own slowdown is doing it: follow its curve
+        if d_pred > FADE_D and v_pred > stop_profile(d_pred, self.a_main)[0] + (0.0 if self.a_main == A_MAIN else JOIN_BEHIND):
+          # over the curve (joined late, or the car well behind it): pick the curve that makes the stop from here
+          # and follow that. Feedback chasing the gentle curve from 3 m/s over it (drive 0000000c, 109 ft out at
+          # 26 mph) asked the 2.5 limit for 3 s, then eased off as the car fell under it.
+          need = (v_pred ** 2 - V_FADE ** 2) / (2.0 * max(d_pred - FADE_D, 0.5))
+          self.a_main = float(np.clip(need, self.a_main, A_JOIN_MAX))
+        v_ref, slope = stop_profile(d_pred, self.a_main)
         if d <= FADE_D and v_ego >= stop_profile(d)[0] - TAIL_UNDER:
           # on the tail: its braking for this speed, firmer in proportion if short of room (from where the car
           # will be once this lands), never softer. Speed feedback here chases a curve that drops steeply in the

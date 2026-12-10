@@ -296,29 +296,20 @@ def test_stop_position_is_reread_while_driving():
   assert abs(ssa.stop_margin - 3 * 0.3048) < 1e-6
 
 
-def test_leaves_the_early_slowdown_to_the_model():
+def test_follows_the_model_until_the_stop_needs_it():
   ssa = StopSignAssist(DT)
   for _ in range(10):
     ssa.update(True, True, 10.0, False, False, plan(10.0, 35.0), no_lead())
   assert ssa.state == State.TRACKING and ssa.proven
-  ssa.v_spotted = 7.0  # spotted under 30 mph: takes over at 50 ft
-  ssa.braking = False  # (latching at 10 m/s, 35 m out, was over the curve and engaged; start over)
-  ssa.odom = ssa.target_s - 33.0
-  # under the stop curve and outside 50 ft: the model's own slowdown is doing it
-  assert ssa.update(True, True, 7.0, False, False, plan(7.0, None), no_lead()) is None
-  ssa.odom = ssa.target_s - 16.0
-  assert ssa.update(True, True, 5.0, False, False, plan(5.0, None), no_lead()) is None
-  ssa.odom = ssa.target_s - 15.0  # inside 50 ft: takes over
-  out = ssa.update(True, True, 5.0, False, False, plan(5.0, None), no_lead())
+  ssa.braking, ssa.a_prev = False, None
+  # under the stop curve, at any distance: the model's own slowdown is doing it
+  for d, v in ((33.0, 7.0), (15.0, 4.0), (8.0, 2.8)):
+    ssa.odom = ssa.target_s - d
+    assert ssa.update(True, True, v, False, False, plan(v, None), no_lead()) is None, (d, v)
+  # the model rolling on at ~4 mph into the last feet: over the curve, so it takes over to stop at the line
+  ssa.odom = ssa.target_s - 2.0
+  out = ssa.update(True, True, 2.2, False, False, plan(2.2, None), no_lead())
   assert out is not None and out[0] < 0.0
-
-
-def test_takeover_distance_by_speed():
-  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import takeover_distance
-  ft = 0.3048
-  assert takeover_distance(25 * 0.447) == 50 * ft
-  assert takeover_distance(35 * 0.447) == 75 * ft
-  assert takeover_distance(48 * 0.447) == 100 * ft
 
 
 def test_takes_over_sooner_when_the_model_isnt_slowing():
@@ -614,5 +605,92 @@ def test_lights_dont_need_the_cameras():
   for _ in range(10):
     ssa.update(True, True, 12.0, False, False, light_plan(12.0, 40.0), no_lead())
   assert ssa.kind == Kind.LIGHT and ssa.proven
-  ssa.odom = ssa.target_s - 10.0
-  assert ssa.update(True, True, 5.0, False, False, light_plan(5.0, 10.0), no_lead()) is not None
+  ssa.odom = ssa.target_s - 10.0  # 33 ft out: the model's own braking does the approach to a light
+  assert ssa.update(True, True, 5.0, False, False, light_plan(5.0, 10.0), no_lead()) is None
+  ssa.odom = ssa.target_s - 3.0   # the last feet: where it ends up and how it settles
+  assert ssa.update(True, True, 3.0, False, False, light_plan(3.0, 3.0), no_lead()) is not None
+
+
+def _queue_plan(v0, line_x):
+  """After the car ahead has gone: the model pulls away, crawls through the line at ~4 mph, pulls away again."""
+  t = list(T_IDXS)
+  xs, vs, x, v = [], [], 0.0, v0
+  for i, ti in enumerate(t):
+    dt = ti - (t[i - 1] if i else 0.0)
+    target = 1.8 if x < line_x + 1.0 else 4.0
+    a = 1.0 if v < target and x < line_x - 3.0 else (-0.8 if v > target else 0.6)
+    v = max(v + a * dt, 0.0)
+    x += v * dt
+    xs.append(x)
+    vs.append(v)
+  return NS(position=NS(t=t, x=xs), velocity=NS(x=vs), orientationRate=NS(z=[0.0] * 33))
+
+
+def _queue_stop(ssa, lead):
+  for _ in range(10):  # latched with a car near the stop: the point may be its bumper
+    ssa.update(True, True, 10.0, False, False, plan(10.0, 30.0), lead)
+  assert ssa.state == State.TRACKING and ssa.lead_tainted
+
+
+def _queue_drive(ssa, point_before, v, x0):
+  for _ in range(400):  # it's gone; the model shows the line 6 m ahead
+    line_x = 6.0 - (ssa.odom - x0)
+    out = ssa.update(True, True, v, v < 0.05, False, _queue_plan(v, max(line_x, 0.5)), no_lead())
+    v = max(v + min(out[0] if out else 0.6, 0.6) * DT, 0.0)
+    if ssa.state == State.HOLDING and v < 0.05:
+      break
+  assert ssa.state == State.HOLDING
+  assert ssa.target_s > point_before + 3.0                 # the point moved forward to the line
+  assert abs((ssa.odom - x0) - 6.0) < 1.5                  # and it stopped there, not a car length back
+
+
+def _queue_setup(ssa, lead):
+  _queue_stop(ssa, lead)
+  ssa.odom = ssa.target_s - 1.0
+  for _ in range(40):  # waiting behind it: nothing asked of the car
+    assert ssa.update(True, True, 0.0, True, False, plan(0.0, None), NS(status=True, dRel=3.0, vLead=0.0)) is None
+  return ssa.target_s, 0.0, ssa.odom
+
+
+def test_a_queue_at_the_sign_stops_at_the_line_not_behind_the_car():
+  # drive 0000000c, 371 s: a car at the sign, still moving; the stop point was its rear bumper, and once it had
+  # gone the car stopped a car length back. Now, once it's gone, the line the model shows moves the point forward.
+  ssa = StopSignAssist(DT, lag=0.35)
+  _queue_drive(ssa, *_queue_setup(ssa, NS(status=True, dRel=9.0, vLead=5.0)))
+
+
+def test_a_queue_behind_a_stopped_car_needs_the_cameras():
+  stopped_car = NS(status=True, dRel=9.0, vLead=0.0)
+  ssa = StopSignAssist(DT, lag=0.35)  # no camera: a slowdown a stopped car explains isn't taken for a sign
+  for _ in range(10):
+    ssa.update(True, True, 10.0, False, False, plan(10.0, 30.0), stopped_car)
+  assert ssa.state == State.IDLE
+  ssa = StopSignAssist(DT, params=FakeParams(True, camera=True), lag=0.35)  # the cameras saw the sign
+  ssa.camera_saw_sign()
+  _queue_drive(ssa, *_queue_setup(ssa, stopped_car))
+
+
+def test_the_line_is_never_pulled_past_two_car_lengths():
+  ssa = StopSignAssist(DT, lag=0.35)
+  lead = NS(status=True, dRel=9.0, vLead=1.0)
+  for _ in range(10):
+    ssa.update(True, True, 10.0, False, False, plan(10.0, 30.0), lead)
+  ssa.odom = ssa.target_s - 1.0
+  first = ssa.target_s
+  for _ in range(5):  # a crawl the model plans 30 m on (a turn across the intersection)
+    ssa.update(True, True, 0.5, False, False, _queue_plan(0.5, 30.0), no_lead())
+  assert ssa.target_s <= first + 12.0 + 1e-6
+
+
+def test_a_longer_queue_moves_the_line_on_car_by_car():
+  ssa = StopSignAssist(DT, lag=0.35)
+  _queue_stop(ssa, NS(status=True, dRel=9.0, vLead=5.0))
+  ssa.odom = ssa.target_s - 1.0
+  first = ssa.target_s
+  for gap in (3.0, 3.0, 3.0):  # three cars ahead, each pulling up to the sign and leaving in turn
+    for _ in range(20):
+      ssa.update(True, True, 0.0, True, False, plan(0.0, None), NS(status=True, dRel=gap, vLead=0.0))
+    ssa.update(True, True, 0.0, True, False, plan(0.0, None), no_lead())  # it's gone
+    ssa.odom = ssa.target_s - 1.0  # this car pulls up behind where it was
+    assert ssa.state == State.TRACKING
+  assert ssa.target_s > first + 12.0  # past two car lengths: real cars stopped there
