@@ -122,7 +122,7 @@ def _transfer_line(frac: float, total_mb: int | None, speed: float) -> str:
 
 # the comma's own download (jetlink's fetch record) while it moves bytes, and while it waits
 _FETCH_ACTIVE = ('downloading', 'verifying', 'retrying')
-_FETCH_WAITING = ('waiting_wifi', 'offline', 'failed')
+_FETCH_WAITING = ('offline', 'failed')
 
 
 def _fetch_record(jetlink) -> dict | None:
@@ -130,19 +130,12 @@ def _fetch_record(jetlink) -> dict | None:
   return record if isinstance(record, dict) and record.get('state') else None
 
 
-def fetch_state() -> str | None:
-  """The comma's own download of the pick: its record's state, or None."""
-  record = _fetch_record(ui_state.jetlink)
-  return str(record['state']) if record else None
-
-
 def _retrying(name: str, retry_s, frac: float) -> BigModelTask:
   return BigModelTask(tr("retrying"), name, tr("again in {}").format(_minutes(retry_s or 0)), frac, 'warn')
 
 
-def _paused(name: str, reason: str, frac: float | None) -> BigModelTask:
-  line = tr("waiting for wi-fi") if reason == 'waiting_wifi' else tr("no internet")
-  return BigModelTask(tr("paused"), name, line, frac or None, 'warn')
+def _paused(name: str, frac: float | None) -> BigModelTask:
+  return BigModelTask(tr("paused"), name, tr("no internet"), frac or None, 'warn')
 
 
 def _failed(name: str) -> BigModelTask:
@@ -159,8 +152,8 @@ def _fetch_task(record: dict, name: str) -> BigModelTask:
     return BigModelTask(tr("checking"), name, f"{frac * 100:.0f}%", frac, 'busy')
   if state == 'retrying':
     return _retrying(name, record.get('retry_s'), frac)
-  if state in ('waiting_wifi', 'offline'):
-    return _paused(name, state, frac)
+  if state == 'offline':
+    return _paused(name, frac)
   return _failed(name)
 
 
@@ -220,8 +213,8 @@ def big_model_task() -> BigModelTask | None:
     return BigModelTask(tr("downloaded"), name, tr("builds when device is on"), 1.0, 'warn')
   if code == 'waiting_for_host':
     return BigModelTask(tr("waiting"), name, tr("turn on the device"), None, 'warn')
-  if code in ('waiting_wifi', 'offline'):
-    return _paused(name, code, None)
+  if code == 'offline':
+    return _paused(name, None)
   if code == 'reconnecting' or drops:
     # on iOS the phone app is the other suspect
     hint = tr("check cable or app") if jetlink.mode == 'ios' else tr("check cable")

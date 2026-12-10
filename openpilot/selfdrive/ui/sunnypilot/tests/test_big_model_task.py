@@ -70,10 +70,10 @@ class TestTheCard(CardTest):
                                                                       'code': 'ready_waiting_window'})
     assert self.task().title == "downloading"
 
-  def test_waiting_for_wifi_is_paused_in_amber(self):
-    self.link(fetch=fetching('waiting_wifi', got=200 << 20, pid=2 ** 22 + 7))
+  def test_no_internet_is_paused_in_amber(self):
+    self.link(fetch=fetching('offline', got=200 << 20, pid=2 ** 22 + 7))
     task = self.task()
-    assert (task.title, task.detail, task.tone) == ("paused", "waiting for wi-fi", 'warn')
+    assert (task.title, task.detail, task.tone) == ("paused", "no internet", 'warn')
     assert task.frac == pytest.approx(200 / 470, abs=0.01), "the bar keeps what it has"
 
   def test_a_waiting_download_says_more_than_a_parked_run_waiting(self):
@@ -124,24 +124,29 @@ class TestThePanel(CardTest):
       render(layout, 536, 240)
     return layout
 
-  def test_cellular_is_offered_only_while_it_waits_for_wifi(self):
-    self.link(fetch=fetching('waiting_wifi'))
-    assert self.panel().use_cellular_btn.is_visible
-    self.link(fetch=fetching('downloading'))
-    assert not self.panel().use_cellular_btn.is_visible
-
   def test_cancel_is_offered_parked_with_something_to_go_back_to(self):
     self.link(standin="Cinque Terre V3", standin_ref="c" * 40, fetch=fetching('downloading'))
     layout = self.panel()
     assert layout.cancel_install_btn.is_visible
-    assert layout.cancel_install_btn.value == "back to cinque terre v3"
+    assert (layout.cancel_install_btn.text, layout.cancel_install_btn.value) == ("cancel download", "")
+    shown = [item for item in layout.main_items[1:] if item.is_visible]
+    assert shown[0] is layout.cancel_install_btn, "first, ahead of select model"
     with mock.patch.object(self.ui.params, "put") as put:
       layout._cancel_install()
     put.assert_called_once_with("ModelManager_DownloadRef", "c" * 40)
 
+  def test_the_card_says_what_drives_meanwhile(self):
+    self.link(standin="Cinque Terre V3", standin_ref="c" * 40, fetch=fetching('downloading'))
+    assert self.panel().current_model_info.driving_text.text == "cinque terre v3 drives"
+    self.link(fetch=fetching('downloading'))
+    from openpilot.selfdrive.ui.sunnypilot.home_model import carrying_short_name
+    assert self.panel().current_model_info.driving_text.text == f"{carrying_short_name().lower()} drives", "no stand-in: the small model"
+    self.link(ready=True)
+    assert self.panel().current_model_info.driving_text.text == "", "nothing on its way"
+
   def test_every_step_draws(self):
     # the card's own layout, bar and no bar, at the comma 4's size
-    for fields in ({'fetch': fetching('downloading', got=1 << 20)}, {'fetch': fetching('waiting_wifi')},
+    for fields in ({'fetch': fetching('downloading', got=1 << 20)}, {'fetch': fetching('offline')},
                    {'progress': {'stage': 'build', 'frac': 0.5, 'msg': '', 'code': 'build'}}, {'downloaded': True}, {}):
       with self.subTest(fields=fields):
         self.link(**fields)
