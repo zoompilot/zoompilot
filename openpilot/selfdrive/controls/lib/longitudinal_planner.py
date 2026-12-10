@@ -128,12 +128,16 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.a_cruise = LongitudinalPlannerSP.update_cruise_accel(self, self.a_cruise)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
+    # zoompilot: Stop Sign Assist turns the model's rolling stop into a full stop at the line, and while it does,
+    # may ease the model's own braking toward its curve (never the lead planner's). It reports as e2e upstream;
+    # longitudinalPlanSP.zoompilot.stopSign says when it's the one braking.
+    stop_sign = LongitudinalPlannerSP.update_stop_sign(self, sm, reset_state)
+    output_a_target_e2e, output_should_stop_e2e = LongitudinalPlannerSP.soften_e2e_for_stop(self, output_a_target_e2e,
+                                                                                             output_should_stop_e2e)
+
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
                   (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)]
-    # zoompilot: Stop Sign Assist turns the model's rolling stop into a full stop at the line.
-    # It reports as e2e upstream; longitudinalPlanSP.zoompilot.stopSign says when it's the one braking.
-    stop_sign = LongitudinalPlannerSP.update_stop_sign(self, sm, reset_state)
     if stop_sign is not None:
       candidates.append((stop_sign[0], LongitudinalPlanSource.e2e, stop_sign[1]))
 

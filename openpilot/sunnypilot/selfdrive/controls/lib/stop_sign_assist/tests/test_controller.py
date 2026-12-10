@@ -534,3 +534,41 @@ def test_stopped_behind_a_lead_near_the_line_still_stops_at_the_line():
     if ssa.state == State.HOLDING:
       break
   assert ssa.state == State.HOLDING and abs(ssa.remaining) < 0.3
+
+
+def _braking_sign():
+  ssa = _tracked_sign()
+  ssa.odom = ssa.target_s - 3.0
+  out = ssa.update(True, True, 2.0, False, False, plan(2.0, None), no_lead())
+  assert out is not None and ssa.braking
+  return ssa
+
+
+def test_eases_the_models_braking_at_the_stop():
+  ssa = _braking_sign()
+  assert ssa.soften_ok
+  a, stop = ssa.soften_model(-1.2, True)
+  assert ssa.a_target > -1.2 and abs(a - max(-1.2, min(ssa.a_target, -1.2 + 1.0))) < 1e-9  # eased toward ours
+  assert a >= -1.2 and a <= -1.2 + 1.0                                     # by at most SOFTEN_MAX
+  assert stop == ssa.should_stop                                           # the model's own stop call too
+
+
+def test_never_eases_hard_model_braking_or_with_a_lead_before_the_stop():
+  ssa = _braking_sign()
+  assert ssa.soften_model(-2.5, True) == (-2.5, True)  # the model braking hard: not a stop's ending
+  ssa = _tracked_sign()
+  ssa.odom = ssa.target_s - 3.0
+  lead = NS(status=True, dRel=6.0, vLead=0.0)  # a car at the stop
+  ssa.update(True, True, 2.0, False, False, plan(2.0, None), lead)
+  assert not ssa.soften_ok and ssa.soften_model(-1.2, True) == (-1.2, True)
+
+
+def test_never_eases_when_not_braking_for_a_stop_or_past_a_lights_point():
+  ssa = StopSignAssist(DT)
+  ssa.update(True, True, 10.0, False, False, plan(10.0, None), no_lead())
+  assert ssa.soften_model(-1.2, False) == (-1.2, False)  # nothing being stopped for
+  ssa = _braking_sign()
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import Kind
+  ssa.kind, ssa.stop_margin = Kind.LIGHT, -0.9  # a light, stopping 3 ft past the model's own point
+  ssa.update(True, True, 2.0, False, False, plan(2.0, None), no_lead())
+  assert not ssa.soften_ok

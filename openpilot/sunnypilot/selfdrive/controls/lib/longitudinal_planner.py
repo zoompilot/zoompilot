@@ -192,6 +192,10 @@ class LongitudinalPlannerSP:
                                  v_ego=CS.vEgo, standstill=CS.standstill, gas_pressed=CS.gasPressed,
                                  model=sm['modelV2'], lead=sm['radarState'].leadOne, a_ego=CS.aEgo)
 
+  def soften_e2e_for_stop(self, a_e2e: float, should_stop_e2e: bool) -> tuple[float, bool]:
+    """While Stop Sign Assist brings the car to a stop, the model's own braking may be eased toward its curve."""
+    return self.stop_sign.soften_model(a_e2e, should_stop_e2e)
+
   def _update_curve_speed(self) -> None:
     # with Smart Cruise Control vision on, curve slowdown is its job, not upstream's e2e curve offset
     scc_curves = self.scc.vision.enabled and self.openpilot_longitudinal

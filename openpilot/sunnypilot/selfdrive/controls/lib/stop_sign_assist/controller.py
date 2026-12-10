@@ -89,35 +89,66 @@ STALL_LEAD_D = 10.0        # m ...unless a car this close ahead is what holds us
 STOPPED_V = 0.3            # m/s
 SETTLED_V = 0.1            # m/s, at the stop point: roll on down to this before handing over to the hold
 HOLD_TIME = 2.0            # s full stop before releasing
-FINAL_ACCEL = -0.6         # m/s^2 commanded while holding
+FINAL_ACCEL = -0.65        # m/s^2 commanded while holding: the tail's own end, so it carries straight in
 CREEP_A_MAX = 0.5          # m/s^2, never pull forward harder than this (a slow arrival creeps in)
 
 # The stop is a speed-for-distance curve the car is steered onto, not a decel recomputed from the distance
 # left: when the car brakes late or light (the ID.4 answers ~0.35 s late with ~86% of the ask), the error
 # builds gradually instead of the needed decel running away to the limit as the distance shrinks.
 #   main:  constant A_MAIN down to V_FADE, FADE_D before the stop point
-#   fade:  v = C * d^FADE_P. Its braking, FADE_P * C^2 * d^(2 FADE_P - 1), eases from A_FADE to ~0.4 m/s^2
-#          over the last few feet: rolling onto the brake, about 4 s from 6 mph to stopped
+#   tail:  the braking tapers with speed, A_FADE at V_FADE down to A_END at standstill, and carries straight
+#          into the hold. It never fades to nothing: a brake eased to zero a few inches out and then grabbed
+#          again by the hold is a dip-and-rebound at the stop (seen in replays of the 2026-12-10 drives; the
+#          same shape eyezenheim2's stop-line assist settled on: ~1.6 to 0.7 m/s^2 over the last 7 mph)
 A_MAIN = 1.2               # m/s^2
 V_FADE = 2.7               # m/s (6 mph)
-A_FADE = 1.0               # m/s^2 as the fade starts
-FADE_P = 0.6
-FADE_D = FADE_P * V_FADE ** 2 / A_FADE   # m (~14 ft)
-FADE_C = V_FADE / FADE_D ** FADE_P
+A_FADE = 1.0               # m/s^2 as the tail starts
+A_END = 0.65               # m/s^2 at standstill: enough to settle, not creep
+_TAIL_K = (A_FADE - A_END) / V_FADE
 TRACK_GAIN = 1.0           # 1/s, speed error (at the predicted speed) to accel
 V_BEHIND = 0.0             # m/s over the curve: take over as soon as the car reaches it (the model's own
                            # slowdown isn't enough); waiting any longer makes the catch-up firm
+TAIL_UNDER = 0.3           # m/s: on the tail and no slower than this under the curve, never brake softer than it
+TAIL_SETTLE = 0.3          # m the tail aims past the point: it never brakes softer than itself, so it settles
+                           # about this much early, landing on the point
+TAIL_FIRM_MAX = (1.25, 1.6)  # x the tail's braking at most when short of room, at standstill / at V_FADE: a few
+                             # inches past the point beats a jab at walking pace
+# Easing the model's own braking at the stop: the planner takes the firmest of every request, so a model asking
+# ~1.2 m/s^2 for the last feet (the 2026-12-10 logs) would otherwise set the end of every stop. While this stop is
+# being braked for or held, with no lead at or before it, and it stops at or before the model's own stop point, the
+# model's request may be eased toward this feature's, by at most SOFTEN_MAX. A model braking harder than
+# SOFTEN_FLOOR is left alone: that's not a stop's ending. Leads (the lead planner) are never touched.
+SOFTEN_MAX = 1.0           # m/s^2
+SOFTEN_FLOOR = -2.0        # m/s^2
+SOFTEN_LEAD_CLEAR = 5.0    # m past the stop point a lead must be beyond
 J_BUILD = 1.5              # m/s^3, how fast this feature's braking may firm up
 J_RELEASE = 3.0            # m/s^3, ...and ease off: never hang on to braking it no longer needs
 
 
+def tail_accel(v: float) -> float:
+  """Braking (positive m/s^2) on the tail at speed v."""
+  return A_END + _TAIL_K * min(max(v, 0.0), V_FADE)
+
+
+def tail_distance(v: float) -> float:
+  """Distance to standstill from speed v (<= V_FADE) on the tail: the integral of u / a(u) du."""
+  v = min(max(v, 0.0), V_FADE)
+  return v / _TAIL_K - A_END / _TAIL_K ** 2 * math.log1p(_TAIL_K * v / A_END)
+
+
+FADE_D = tail_distance(V_FADE)  # m (~14 ft)
+_TAIL_V = np.linspace(0.0, V_FADE, 200)
+_TAIL_D = np.array([tail_distance(v) for v in _TAIL_V])
+
+
 def stop_profile(d: float) -> tuple[float, float]:
   """Speed to have d meters before the stop point, and the curve's slope dv/dd there."""
-  d = max(d, 0.02)
+  d = max(d, 0.0)
   if d > FADE_D:
     v = math.sqrt(V_FADE ** 2 + 2.0 * A_MAIN * (d - FADE_D))
     return v, A_MAIN / v
-  return FADE_C * d ** FADE_P, FADE_P * FADE_C * d ** (FADE_P - 1.0)
+  v = float(np.interp(d, _TAIL_D, _TAIL_V))
+  return v, tail_accel(v) / max(v, 0.05)
 
 
 def margin_from_feet(ft) -> float:
@@ -261,6 +292,7 @@ class StopSignAssist:
     msg.aTarget = float(self.a_target)
     msg.shouldStop = bool(self.should_stop)
     msg.kind = int(self.kind)
+    msg.softening = bool(self.soften_ok)
 
   def reset(self):
     self.state = State.IDLE
@@ -277,6 +309,7 @@ class StopSignAssist:
     self.proven = False            # seen as a sign's rolling stop or a full stop: only then does it brake
     self.cooldown_until = 0.0
     self.overriding = False        # the driver's foot is on the gas (zoompilot long paused, still engaged)
+    self.soften_ok = False         # this frame, the model's braking may be eased toward this feature's
     self.slowed = False            # this stop has had the car under V_CREEP_GAS
     self.confirm = 0
     self.dip_visible = False
@@ -324,6 +357,21 @@ class StopSignAssist:
     dt = self.dt if dt is None else dt
     self.enabled = enabled
     self.a_target, self.should_stop = 0.0, False
+    self.soften_ok = False
+    out = self._update(enabled, long_active, v_ego, standstill, gas_pressed, model, lead, dt, a_ego, engaged)
+    if out is not None and self.state in (State.TRACKING, State.HOLDING) and (self.braking or self.state == State.HOLDING):
+      lead_before = lead is not None and getattr(lead, 'status', False) and lead.dRel < self.remaining + SOFTEN_LEAD_CLEAR
+      at_or_before_model = self.kind == Kind.SIGN or self.stop_margin >= 0.0
+      self.soften_ok = not lead_before and at_or_before_model
+    return out
+
+  def soften_model(self, a_model: float, should_stop_model: bool) -> tuple[float, bool]:
+    """The model's (e2e) request, eased toward this stop's own while soften_ok (see SOFTEN_MAX)."""
+    if not self.soften_ok or a_model < SOFTEN_FLOOR:
+      return a_model, should_stop_model
+    return max(a_model, min(self.a_target, a_model + SOFTEN_MAX)), self.should_stop
+
+  def _update(self, enabled, long_active, v_ego, standstill, gas_pressed, model, lead, dt, a_ego, engaged):
 
     if not enabled or not engaged:
       # disengaged (brake, cancel) or the feature off: forget the stop
@@ -444,7 +492,15 @@ class StopSignAssist:
         if not self.braking:
           self.a_prev = None
           return None  # the model's own slowdown is doing it: follow its curve
-        a = -slope * v_pred + TRACK_GAIN * (v_ref - v_pred)  # along the curve, plus feedback
+        if d <= FADE_D and v_ego >= stop_profile(d)[0] - TAIL_UNDER:
+          # on the tail: its braking for this speed, firmer in proportion if short of room (from where the car
+          # will be once this lands), never softer. Speed feedback here chases a curve that drops steeply in the
+          # last inches into a jab; letting go would roll the last inches and get grabbed again by the hold.
+          short = tail_distance(v_pred) / max(d_pred + TAIL_SETTLE, 0.05)
+          firm_max = float(np.interp(v_ego, [0.0, V_FADE], TAIL_FIRM_MAX))
+          a = -tail_accel(v_ego) * float(np.clip(short, 1.0, firm_max))
+        else:
+          a = -slope * v_pred + TRACK_GAIN * (v_ref - v_pred)  # along the curve, plus feedback
         if self.a_prev is None:
           self.a_prev = min(a_ego, 0.0)  # take over from what the car is doing, then build at J_BUILD
         self.a_target = self._limit_jerk(float(np.clip(a, A_MIN, CREEP_A_MAX)), dt)
