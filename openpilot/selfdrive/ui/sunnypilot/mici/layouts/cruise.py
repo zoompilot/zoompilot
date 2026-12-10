@@ -150,7 +150,7 @@ class CruiseLayoutMici(NavScroller):
     for toggle in (self._scc_v_toggle, self._scc_m_toggle):
       toggle.set_superseded(not (has_long or has_icbm))
     # needs openpilot longitudinal: ICBM can't hold the car at a stop
-    self._stop_sign.set_superseded(not has_long)
+    self._stop_sign.set_enabled(has_long)
     # nothing reads it with both curve features off
     self._curve_speed.set_superseded(not (has_long or has_icbm) or not (self._scc_v_toggle._checked or self._scc_m_toggle._checked))
     # has_long and has_icbm are False until CP is ready, so CP is not read before then
