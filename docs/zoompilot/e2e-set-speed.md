@@ -35,9 +35,10 @@ case. With a lead the MPC only binds near its own ~2 s gap, while the model pace
 
 ```
 e2e   = a_model + lift
-lift -> gain * fade * gap,  gap = max(0, floor - a_model)    e2e rises at most 0.2 m/s^3 (or as a_model does), lift falls max(2.4 m/s^3, (1 - gain) * lift per frame)
+lift -> gain * fade * gap,  gap = max(0, floor - a_model)    e2e rises at most 0.2 m/s^3 (0.6 at launch = 1, or as a_model does), lift falls max(2.4 m/s^3, (1 - gain) * lift per frame)
 floor = min(a_mpc, a_cruise, approach_accel(v_ego, v_target, personality))
-gain  = min(interp(a_model, GAIN_BP, [0, 1]), planFade) * fade-in over 5-8 m/s,  GAIN_BP = [-0.3, -0.1] m/s^2
+gain  = min(interp(a_model, GAIN_BP, [0, 1]), planFade) * (at_speed + launch),  GAIN_BP = [-0.3, -0.1] m/s^2
+at_speed = fade-in over 5-8 m/s,  launch = (1 - at_speed) * lead_launch, 0 while the model asks for a stop or a blinker is on ("Launch")
 planFade = interp(-slowdown / 10 s, GAIN_BP, [0, 1])
 slowdown = max(v_ego - min(plan v over 10 s), closing speed * interp(time to contact, [15, 25] s, [1, 0]))
 fade  = interp(max(steer lat accel, v_ego^2 * max path curvature over 10 s), [0.6, 1.0] m/s^2, [1, 0]),
@@ -55,7 +56,8 @@ e2e' = (1 - k) * a_model' + k * floor' + k' * gap
 
 Everything that raises it comes through there: `k` coming back (the gain, the fade), the floor (a
 lead pulling away, a higher set speed, the cruise candidate after engaging), the model. Since
-2026-11-21 one limit covers them: the candidate rises at most `RISE_JERK` over its last value, and
+2026-11-21 one limit covers them: the candidate rises at most `RISE_JERK` over its last value
+(`LAUNCH_RISE_JERK` behind a lead driving off, "Launch"), and
 faster only as the model's own acceleration does (the lift is never negative, so the model is never
 held back). The limit is on the candidate, not the lift, so under a steady candidate the lift still
 takes up the model's wander at once. Falls are untouched: the gain lets go at once, a lead that
@@ -148,10 +150,45 @@ Under 14 m/s the jerk rises to 0.1 at 8 m/s, so pulling away from a stop behind 
 pace: in the 12 s after leaving a stop (9b-ab, lead ahead) the plan at 5-8 and 8-12 m/s is 0.79 and
 0.92 m/s^2 (0.76 and 0.91 with 0.065 everywhere, 0.72 and 0.84 with 0.035 everywhere, 0.70 and 0.80
 with the assist off). Stock is brisker in town too (about 1.05 m/s^2 5 m/s under, 2026-10-30).
-Under 5 m/s the lift is off and the lead MPC binds under the model (plan 0.42 against the model's
-0.65), so the first car lengths are the MPC's (then with Lead Forecast's launch gate). Nothing from 14 m/s
-up moves with it. A faster rise at low speed instead changed nothing (0.84 to 0.85): the pace, not
-the rise, is what binds there.
+Under 5 m/s the lift was off and, on those drives (camera leads only), the lead MPC bound under the
+model (plan 0.42 against the model's 0.65), so the first car lengths were the MPC's. Nothing from
+14 m/s up moves with it. A faster rise at 5-12 m/s instead changed nothing (0.84 to 0.85): the pace,
+not the rise, is what binds there. Under 5 m/s behind a radar lead it is the other way round, see
+"Launch".
+
+## Launch
+
+With a live radar (the Mazda's, from 2026-12-09) the lead MPC follows a lead that drives off at
+once, and the model does not. On the three launches behind a lead on routes 185 and 189 the model
+asked for -0.3 to +0.3 m/s^2 for 1.5 to 4 s while the lead MPC asked for +0.3 to +1.3 and the stock
+radar cruise, still computing its own command, for +0.3 to +1.7. The model was the plan's source
+throughout; the car sat at 0.8 m/s for about 3 s on one and the driver pressed the gas on the other
+two. Upstream's answer to a slow model is its accel boost, which is off with this feature on and
+adds 0.3 m/s^2 at most.
+
+So under walking pace the lift is let in for that one case, to the same floor (never more than
+chill would do):
+
+```
+lead_launch = min of four ramps on radarState.leadOne, 0 unless it is a radar track with modelProb >= 0.5:
+  vLead 1-2 m/s (under way), vRel 0.3-1 m/s (pulling away), aLeadK -0.3-0 m/s^2 (not slowing),
+  dRel - 1 s * v_ego 4-5 m (room behind it, whatever the lead MPC says)
+```
+
+and not at all while the model asks for a stop or a blinker is on (a turn across a crossing is the
+model's). The candidate rises at `LAUNCH_RISE_JERK` there: at `RISE_JERK` a floor of 1 m/s^2 over a
+model at 0 would take 5 s. Losing any condition takes the gain to 0 under 5 m/s, so the lift is gone
+on that frame, as when the model brakes.
+
+Open-loop screen, 2026-12-09: the rule over 12.4 h of driving with 4.8 h under 5 m/s behind a radar
+lead, manual driving included (treated as engaged whenever the brake was off): 204 launches. In the
+4 s after: no FCW; the model asked for a stop after 2; the lead was back under 0.5 m/s within 3 s
+after 5 (creeping queues; on the one read frame by frame the lift was gone 1 s before the driver
+braked); one hard brake by the driver, with the model itself asking +1.3 to +1.7. On stock-cruise
+frames the lifted candidate was within 0.1 of the radar's own command or under it 34% of the time
+(median 0.2 over): the ceiling is chill's, not the stock cruise's. Limits of the screen: open loop;
+4 of the 204 are openpilot long with a live radar; on manual frames the logged MPC plan follows the
+driver's own acceleration, so the counts hold there and the lift sizes do not.
 
 Behind a lead at speed, by how far the car sits from the MPC's gap for the personality (9b-ab,
 v > 12 m/s, plan mean / jerk RMS, assist off -> 0.065 with the authority -> now):
@@ -267,6 +304,8 @@ add under DEC.
 | `GAIN_BP` | -0.3, -0.1 | above |
 | `HORIZON`, `LEAD_TTC_BP` | 10 s; 15-25 s to contact | the plan's horizon; a lead past 25 s out is the MPC's |
 | `FADE_LAT_BP`, `LAT_HORIZON` | 0.6-1.0 m/s^2, 10 s | the envelope's 1.0 bend ceiling, as a ramp |
+| `LAUNCH_PROB`, `LAUNCH_V_LEAD_BP`, `LAUNCH_V_REL_BP`, `LAUNCH_A_LEAD_BP`, `LAUNCH_GAP_BP` | 0.5; 1-2 m/s; 0.3-1 m/s; -0.3-0 m/s^2; 4-5 m past 1 s of travel | "Launch": later than the stock cruise from a dead stop (it asks as soon as the lead creeps) to stay out of creeping-queue false starts; 5 of 204 in the screen |
+| `LAUNCH_RISE_JERK` | 0.6 m/s^3 | stock MRCC's rising limit; the stock radar's own launch command rose at about 0.5 on routes 185 and 189 |
 | `RISE_JERK` | 0.2 m/s^3 | the most the lifted candidate rises, unless the model's own acceleration does ("Rise"): inside stock MRCC's rising jerk (0.08 median, 0.31 p90, 0.6 limit) |
 | `APPROACH_V` over `APPROACH_BP` | 1.5, 1.75, 1.45, 1.05, 0.85, 0.65 m/s^2 at 0, 4, 9, 14, 18, 25 m/s | the CX-5's stock MRCC accelerating command p99 by speed, no lead (its wire ceiling eases 14 m/s to 0.95 for a 4>3 kickdown; that stays in the Mazda port) |
 | `APPROACH_JERK_V` over `APPROACH_JERK_BP` | 0.1, 0.035 m/s^3 at 8, 14 m/s | at speed, stock MRCC's median command by shortfall with no lead, 12-38 m/s (table above); in town, the pull-away pace of the 0.065 it replaced |
@@ -284,6 +323,8 @@ deficit near the set speed p50 under 1 mph, no frames with `boost` over 0.2 whil
 past -0.5, lift under 0.1 within 1 s of the model passing -0.3. Then compare apex lateral
 acceleration (about 30 apexes) and yellow-light approaches against the toggle off on the same
 roads. If bends come in fast, lower `FADE_LAT_BP`; if it surges at the set speed, look at `gain`.
+Launches behind a radar lead: `launch` at 1 within about 1 s of the lead passing 2 m/s, no gas
+presses to get going, and in a creeping queue no `boost` left once the lead slows.
 Behind leads: lead frames under 1 s gap against chill, and closing on a car the model sees but
 radarState drops (on a camera-only car the MPC then reads the road as clear; chill does the same, and
 the lift lets go only once the model brakes).

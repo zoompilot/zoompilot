@@ -770,6 +770,7 @@ struct LongitudinalPlanZP @0xc3b0556e1118c2db {
     added @6 :Float32;         # retired 2026-10-27; m/s the envelope had put on the car
     fade @7 :Float32;          # 0..1 from the bend ahead at the current speed
     planFade @8 :Float32;      # 0..1 from the slowdown the plan or a closing lead sets over 10 s; caps gain
+    launch @9 :Float32;        # 0..1: a radar lead is driving off, the lift is let in under walking pace; 0 from 8 m/s up
 
     enum Inhibit {
       disabled @0;      # the ExperimentalModeSetSpeed toggle is off (and logs from before it)

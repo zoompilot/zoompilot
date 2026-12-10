@@ -20,8 +20,9 @@ floor is chill mode's answer, the lower of the planner's own lead MPC and cruise
 drives and follows as chill does, closing on the target speed no harder than a production ACC
 (approach.py, a step gentler on Relaxed and firmer on Aggressive). gain fades the lift out as
 the model eases off, now or over its plan (a stop, a light, a closing lead), and below walking
-pace, and fade as the road bends, now or ahead, at the current speed. The lifted candidate rises
-on a comfort jerk (RISE_JERK), from engaging on, and lets go for the model at once. Every slowdown
+pace unless a radar lead drives off (lead_launch), and fade as the road bends, now or ahead, at
+the current speed. The lifted candidate rises on a comfort jerk (RISE_JERK, LAUNCH_RISE_JERK
+behind that lead), from engaging on, and lets go for the model at once. Every slowdown
 is the model's: the lift only lets go of it, and a lead that brakes binds through the MPC candidate
 at once.
 
@@ -50,6 +51,16 @@ PARAM = "ExperimentalModeSetSpeed"
 # The lift fades in above walking pace: stop-and-go stays the model's.
 MIN_SPEED = 5.0  # m/s
 FULL_SPEED = 8.0  # m/s
+# Except behind a radar lead the model also sees that drives off: the model starts seconds late
+# there, so the lift comes in at any speed, up to the same floor. Not while the model asks for a
+# stop or a blinker is on. docs/zoompilot/e2e-set-speed.md, "Launch".
+LAUNCH_PROB = 0.5  # modelProb of the radar lead
+LAUNCH_V_LEAD_BP = [1.0, 2.0]  # m/s, under way
+LAUNCH_V_REL_BP = [0.3, 1.0]  # m/s, pulling away
+LAUNCH_A_LEAD_BP = [-0.3, 0.]  # m/s^2, not slowing
+LAUNCH_GAP_BP = [4., 5.]  # m to the lead beyond 1 s of travel, whatever the lead MPC says
+# The candidate's rise there, stock ACC's limit: RISE_JERK would take 5 s to a floor of 1 m/s^2.
+LAUNCH_RISE_JERK = 0.6  # m/s^3
 
 # The model's acceleration wanders +-0.15 m/s^2 below 0.3 Hz in cruise and settles near -0.05..-0.1
 # at the set speed, where it pushes back toward its own pace; the gain ramps below both.
@@ -62,8 +73,9 @@ HORIZON = 10.0  # s
 # fast. A lead counts in full under 15 s to contact and not at all past 25 s.
 LEAD_TTC_BP = [15., 25.]  # s
 
-# The lifted candidate rises at most this fast, whatever raises it: engaging, the gain or the fade
-# coming back, the floor (a lead pulling away, a higher set speed). Stock ACC builds at 0.08 m/s^3
+# The lifted candidate rises at most this fast (LAUNCH_RISE_JERK behind a lead driving off),
+# whatever raises it: engaging, the gain or the fade coming back, the floor (a lead pulling away,
+# a higher set speed). Stock ACC builds at 0.08 m/s^3
 # (median rising jerk, the CX-5's MRCC) to 0.6 (its limit). Faster only as the model's own
 # acceleration rises: that is never held back. docs/zoompilot/e2e-set-speed.md, "Rise".
 RISE_JERK = 0.2  # m/s^3
@@ -90,6 +102,17 @@ def planned_slowdown(v_ego: float, plan_v: np.ndarray, lead) -> float:
   return drop
 
 
+def lead_launch(lead, v_ego: float) -> float:
+  """0..1: a lead both the radar and the model see is driving off with room behind it."""
+  if not (lead.present and lead.radar and lead.modelProb >= LAUNCH_PROB and
+          all(math.isfinite(x) for x in (lead.dRel, lead.vLead, lead.vRel, lead.aLeadK))):
+    return 0.
+  return float(min(np.interp(lead.vLead, LAUNCH_V_LEAD_BP, [0., 1.]),
+                   np.interp(lead.vRel, LAUNCH_V_REL_BP, [0., 1.]),
+                   np.interp(lead.aLeadK, LAUNCH_A_LEAD_BP, [0., 1.]),
+                   np.interp(lead.dRel - v_ego, LAUNCH_GAP_BP, [0., 1.])))
+
+
 class E2ESetSpeedController:
   def __init__(self, params=None, dt: float = DT_MDL):
     self.params = params or Params()
@@ -104,6 +127,7 @@ class E2ESetSpeedController:
     self.gain = 0.
     self.fade = 0.
     self.plan_fade = 0.
+    self.launch = 0.
     self.floor = 0.
     self.lift = 0.
     self.e2e = -math.inf  # nothing to rise from yet: the next frame starts at the model's
@@ -123,6 +147,7 @@ class E2ESetSpeedController:
     msg.gain = float(self.gain)
     msg.fade = float(self.fade)
     msg.planFade = float(self.plan_fade)
+    msg.launch = float(self.launch)
     msg.floor = float(self.floor)
     msg.boost = float(self.lift)
     msg.inhibit = self.inhibit
@@ -145,7 +170,9 @@ class E2ESetSpeedController:
       return a_model
 
     md = sm['modelV2']
-    v_ego = sm['carState'].vEgo
+    cs = sm['carState']
+    lead = sm['radarState'].leadOne
+    v_ego = cs.vEgo
     vel = np.asarray(md.velocity.x, dtype=float)
     yaw_rate = np.asarray(md.orientationRate.z, dtype=float)
     if (len(vel) != ModelConstants.IDX_N or len(yaw_rate) != ModelConstants.IDX_N or
@@ -161,10 +188,13 @@ class E2ESetSpeedController:
 
     self.floor = a_chill
     # the model's decision, now and over its plan: a gentle coast toward a stop still lets go
-    self.plan_fade = float(np.interp(-planned_slowdown(v_ego, vel, sm['radarState'].leadOne) / HORIZON, GAIN_BP, [0., 1.]))
-    # stop-and-go stays the model's: the gain fades in above walking pace
-    self.gain = (min(float(np.interp(a_model, GAIN_BP, [0., 1.])), self.plan_fade) *
-                 float(np.interp(v_ego, [MIN_SPEED, FULL_SPEED], [0., 1.])))
+    self.plan_fade = float(np.interp(-planned_slowdown(v_ego, vel, lead) / HORIZON, GAIN_BP, [0., 1.]))
+    # stop-and-go stays the model's: the gain fades in above walking pace, or behind a lead driving
+    # off, unless the model asks for a stop or the car signals a turn
+    at_speed = float(np.interp(v_ego, [MIN_SPEED, FULL_SPEED], [0., 1.]))
+    held = at_speed >= 1. or md.action.shouldStop or cs.leftBlinker or cs.rightBlinker
+    self.launch = 0. if held else (1. - at_speed) * lead_launch(lead, v_ego)
+    self.gain = min(float(np.interp(a_model, GAIN_BP, [0., 1.])), self.plan_fade) * (at_speed + self.launch)
     gap = max(0., self.floor - a_model)
     fade = float(np.interp(lat_ahead, FADE_LAT_BP, [1., 0.]))
     self.fade = max(fade, self.fade - FADE_JERK * self.dt / max(gap, MIN_GAP))
@@ -178,7 +208,8 @@ class E2ESetSpeedController:
     target = self.gain * self.fade * gap if self.inhibit == Inhibit.none else 0.
     # The candidate, not the lift, is what rises on the jerk: the lift is free to take up the
     # model's wander under a steady candidate, and gives way as the model's own acceleration rises.
-    rise = max(self.e2e + RISE_JERK * self.dt - a_model, 0.)
+    rise_jerk = float(np.interp(self.launch, [0., 1.], [RISE_JERK, LAUNCH_RISE_JERK]))
+    rise = max(self.e2e + rise_jerk * self.dt - a_model, 0.)
     # Normally the lift eases off at LIFT_FALL. When the model starts to brake the gain drops, and
     # the lift may drop with it in one frame, so at gain 0 the model's braking is not delayed.
     fall = max(LIFT_FALL * self.dt, (1. - self.gain) * self.lift)
