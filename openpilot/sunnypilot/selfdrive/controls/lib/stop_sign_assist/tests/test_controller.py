@@ -149,11 +149,13 @@ def test_gas_while_braking_skips_this_stop_only():
   assert ssa.state == State.TRACKING
 
 
-def test_gas_at_the_line_skips_the_hold():
+def test_gas_at_the_line_skips_the_hold_once_over_5_mph():
   ssa = _tracked_sign()
   ssa.state, ssa.hold_t = State.HOLDING, 0.5
   assert ssa.update(True, False, 0.0, True, True, plan(0.0, None), no_lead()) is None
-  assert ssa.state == State.COOLDOWN
+  assert ssa.state == State.HOLDING  # a touch of gas at the line is a creep, not going
+  ssa.update(True, False, 2.5, False, True, plan(2.5, None), no_lead())
+  assert ssa.state == State.COOLDOWN  # pulling away over 5 mph is going
 
 
 def test_catch_up_that_overruns_the_stop_leaves_it_to_the_model():
@@ -463,3 +465,72 @@ def test_takes_over_when_it_reaches_the_curve():
   assert took_over_ft is not None and took_over_ft > 60   # meets the curve well before 50 ft
   assert peak < 1.6                                        # no 2 m/s^2 catch-up
   assert abs(ssa.remaining) < 0.3
+
+
+def _drive(ssa, v, steps=800, gas=False):
+  for _ in range(steps):
+    out = ssa.update(True, not gas, v, v < 0.05, gas, plan(v, None), no_lead())
+    if not gas:
+      v = max(v + (out[0] if out else 0.0) * DT, 0.0)
+      if ssa.state == State.HOLDING and v < 0.05:
+        break
+  return v
+
+
+def test_creeping_up_behind_a_lead_keeps_the_stop():
+  ssa = _tracked_sign()
+  ssa.odom = ssa.target_s - 8.0
+  for _ in range(5):  # stopped behind a lead short of the line
+    ssa.update(True, True, 0.0, True, False, plan(0.0, None), no_lead())
+  for _ in range(20):  # a little gas to close up, never over 5 mph
+    ssa.update(True, False, 1.5, False, True, plan(1.5, None), no_lead())
+  assert ssa.state == State.TRACKING
+  _drive(ssa, 1.5)  # foot off: it rolls on to the line and stops there
+  assert ssa.state == State.HOLDING and abs(ssa.remaining) < 0.3
+
+
+def test_nosing_out_from_the_hold_stops_again():
+  ssa = _tracked_sign()
+  ssa.odom = ssa.target_s
+  ssa.update(True, True, 0.0, True, False, plan(0.0, None), no_lead())
+  ssa.state, ssa.hold_t, ssa.slowed = State.HOLDING, 0.5, True
+  for _ in range(20):  # creep past the line to see around something, under 5 mph
+    ssa.update(True, False, 1.0, False, True, plan(1.0, None), no_lead())
+  assert ssa.state != State.COOLDOWN
+  _drive(ssa, 1.0)  # foot off: stops where it is, holds again
+  assert ssa.state == State.HOLDING and ssa.remaining < 0.0
+
+
+def test_going_over_5_mph_on_the_gas_skips_it():
+  ssa = _tracked_sign()
+  ssa.odom = ssa.target_s - 3.0
+  ssa.update(True, True, 1.0, False, False, plan(1.0, None), no_lead())
+  assert ssa.slowed
+  ssa.update(True, False, 1.8, False, True, plan(1.8, None), no_lead())
+  assert ssa.state == State.TRACKING
+  ssa.update(True, False, 2.6, False, True, plan(2.6, None), no_lead())  # 5.8 mph: going
+  assert ssa.state == State.COOLDOWN
+
+
+def test_waiting_in_a_queue_does_not_expire_the_stop():
+  ssa = _tracked_sign()
+  ssa.odom = ssa.target_s - 20.0
+  for _ in range(int(60 / DT)):  # a minute stopped in line for the sign
+    ssa.update(True, True, 0.0, True, False, plan(0.0, None), no_lead())
+  assert ssa.state == State.TRACKING
+
+
+def test_stopped_behind_a_lead_near_the_line_still_stops_at_the_line():
+  ssa = _tracked_sign()
+  ssa.odom = ssa.target_s - 2.5  # stopped 8 ft short, behind the car at the sign
+  lead = NS(status=True, dRel=4.0, vLead=0.0)
+  for _ in range(int(5.0 / DT)):
+    ssa.update(True, True, 0.0, True, False, plan(0.0, None), lead)
+  assert ssa.state == State.TRACKING  # not counted as the stop
+  v = 0.0
+  for _ in range(400):  # the lead goes; the model pulls up and this feature stops it at the line
+    out = ssa.update(True, True, v, v < 0.05, False, plan(v, None), no_lead())
+    v = max(v + min(out[0] if out else 0.5, 0.5) * DT, 0.0)
+    if ssa.state == State.HOLDING:
+      break
+  assert ssa.state == State.HOLDING and abs(ssa.remaining) < 0.3

@@ -67,9 +67,11 @@ REFINE_ALPHA_FAR, REFINE_ALPHA_NEAR = 0.1, 0.5  # low-pass when refining; closer
 REFINE_NEAR_X, REFINE_FAR_X = 15.0, 70.0
 REFINE_MAX_JUMP = 12.0     # m, ignore refinements that disagree more than this
 OVERSHOOT_ABORT = 3.0      # m past the target while still moving -> give up
-TARGET_MAX_AGE = 30.0      # s, latch expires if we never get there
+TARGET_MAX_AGE = 30.0      # s of driving (not waiting stopped), latch expires if we never get there
 COOLDOWN_DIST = 20.0       # m after a completed stop with no re-trigger
 SKIP_PAST = 5.0            # m past a skipped stop's point before stops are looked for again
+V_CREEP_GAS = 2.235        # m/s (5 mph): once a stop has slowed the car below this, gas only skips it above it;
+                           # under it the driver is creeping up (behind a lead, to see past something)
 
 # --- braking -----------------------------------------------------------------
 # Take over from the model's own slowdown this far from the stop point, by the speed it was spotted at:
@@ -82,7 +84,8 @@ A_RESUME_MAX = 1.8         # m/s^2, ...and right after the driver's own gas pres
                            # didn't ask for, the moment they lift off, is the surprise to avoid
 STOP_ZONE = 4.0            # m, inside this a car stopped short by something else still counts (STALL_TIME)
 STOP_DONE = 0.5            # m, close enough to the stop point to count as stopped at it
-STALL_TIME = 3.0           # s stopped short inside the zone (something else holds us) -> count it
+STALL_TIME = 3.0           # s stopped short inside the zone (something else holds us) -> count it...
+STALL_LEAD_D = 10.0        # m ...unless a car this close ahead is what holds us: then the stop is still at the line
 STOPPED_V = 0.3            # m/s
 SETTLED_V = 0.1            # m/s, at the stop point: roll on down to this before handing over to the hold
 HOLD_TIME = 2.0            # s full stop before releasing
@@ -274,6 +277,7 @@ class StopSignAssist:
     self.proven = False            # seen as a sign's rolling stop or a full stop: only then does it brake
     self.cooldown_until = 0.0
     self.overriding = False        # the driver's foot is on the gas (zoompilot long paused, still engaged)
+    self.slowed = False            # this stop has had the car under V_CREEP_GAS
     self.confirm = 0
     self.dip_visible = False
     self.a_target = 0.0
@@ -330,12 +334,21 @@ class StopSignAssist:
 
     self.odom += max(v_ego, 0.0) * dt
 
+    if self.state in (State.TRACKING, State.HOLDING) and v_ego < V_CREEP_GAS:
+      self.slowed = True
+
     if gas_pressed or not long_active:
-      # The driver is on the gas. Once this stop is being braked for (or held), that's a decision about
-      # the stop: skip it until past it. Before then it's a catch-up press (a gap the model left, a slow
-      # model): keep the stop remembered and do nothing until the foot comes off.
-      if self.state == State.HOLDING or (self.state == State.TRACKING and self.braking):
-        self._skip()
+      # The driver is on the gas. Once the stop has slowed the car under 5 mph, pressing is creeping up
+      # (behind a lead, to see past something) unless it takes the car back over 5 mph: that's going.
+      # Before then, a press while this stop is being braked for is a decision about the stop: skip it
+      # until past it. Earlier still it's a catch-up (a gap the model left, a slow model): keep the stop
+      # remembered and do nothing until the foot comes off.
+      if self.state in (State.TRACKING, State.HOLDING):
+        if self.slowed:
+          if v_ego > V_CREEP_GAS:
+            self._skip()
+        elif self.state == State.HOLDING or self.braking:
+          self._skip()
       self.overriding = True
       self.confirm = 0
       self.a_prev = None
@@ -343,8 +356,12 @@ class StopSignAssist:
 
     if self.overriding:
       self.overriding = False
-      # after a catch-up: a stop now too close to make gently is the driver's, not a hard brake to spring
-      if self.state == State.TRACKING and self._required_decel(v_ego) > A_RESUME_MAX:
+      if self.state == State.HOLDING:
+        # crept on from the hold: bring it to a stop again (at the line, or here if past it), then hold
+        self.state, self.braking, self.hold_t = State.TRACKING, True, 0.0
+      # after a catch-up (not a creep): a stop now too close to make gently is the driver's, not a hard
+      # brake to spring
+      if self.state == State.TRACKING and not self.slowed and self._required_decel(v_ego) > A_RESUME_MAX:
         self._skip()
         return None
 
@@ -370,9 +387,11 @@ class StopSignAssist:
         self.v_spotted = v_ego
         self.light_lost = 0
         self.proven = dip.kind is not None
+        self.slowed = False
 
     elif self.state == State.TRACKING:
-      self.target_age += dt
+      if v_ego > STOPPED_V:
+        self.target_age += dt  # waiting in a queue for the stop doesn't age it
       if dip is not None:
         new_s = self.odom + dip.x - self.stop_margin
         if abs(new_s - self.target_s) < REFINE_MAX_JUMP:
@@ -406,7 +425,8 @@ class StopSignAssist:
       d = self.remaining
       stopped = v_ego < STOPPED_V or standstill
       settled = v_ego < SETTLED_V or standstill
-      self.stall_t = self.stall_t + dt if stopped and d < STOP_ZONE else 0.0
+      lead_close = lead is not None and getattr(lead, 'status', False) and lead.dRel < STALL_LEAD_D
+      self.stall_t = self.stall_t + dt if stopped and d < STOP_ZONE and not lead_close else 0.0
       if (settled and d < STOP_DONE) or (stopped and self.stall_t >= STALL_TIME):
         self.state = State.HOLDING
         self.hold_t = 0.0
