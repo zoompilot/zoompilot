@@ -55,7 +55,7 @@ CONFIRM_FRAMES = 6         # 0.3 s at 20 Hz
 CONFIRM_MAX = 12
 
 # --- target tracking ---------------------------------------------------------
-STOP_MARGIN_DEFAULT = 1.0  # m, stop this far before the estimated line
+STOP_MARGIN_DEFAULT = -0.25  # m, stop this far before the estimated line (negative: the soft roll-off settles ~0.25 m short of its point)
 REFINE_ALPHA_FAR, REFINE_ALPHA_NEAR = 0.1, 0.5  # low-pass when refining; closer estimates are trusted more
 REFINE_NEAR_X, REFINE_FAR_X = 15.0, 70.0
 REFINE_MAX_JUMP = 12.0     # m, ignore refinements that disagree more than this
@@ -66,10 +66,32 @@ COOLDOWN_DIST = 20.0       # m after a completed stop with no re-trigger
 # --- braking -----------------------------------------------------------------
 A_START = 0.5              # m/s^2, begin our own braking once this decel is needed
 A_MIN = -2.5               # m/s^2, firmest decel this feature will ask for
-STOP_ZONE = 4.0            # m, "at the line"
+STOP_ZONE = 4.0            # m, final approach: creep the rest of the way in
+STOP_DONE = 0.5            # m, close enough to the stop point to count as stopped at it
+CREEP_V_MAX = 1.5          # m/s (~3.4 mph), speed the main braking hands over at
+CREEP_A = 0.6              # m/s^2, braking as the final approach takes over, fading to ~0 at the stop
+CREEP_GAIN = 1.5           # 1/s, speed error to accel while creeping
+CREEP_A_MAX = 0.5          # m/s^2, never pull forward harder than this
+J_MAX = 1.5                # m/s^3, how fast this feature's braking may change once it's braking
+STALL_TIME = 3.0           # s stopped short inside the zone (something else holds us) -> count it
 STOPPED_V = 0.3            # m/s
+SETTLED_V = 0.1            # m/s, at the stop point: roll on down to this before handing over to the hold
 HOLD_TIME = 2.0            # s full stop before releasing
-FINAL_ACCEL = -0.6         # m/s^2 commanded while creeping into the line / holding
+FINAL_ACCEL = -0.6         # m/s^2 commanded while holding
+
+
+# Final approach: v = C * d^0.75. Its braking, 0.75 * C^2 * sqrt(d), fades smoothly to zero at the
+# stop point: a rolling stop on the brakes with no lurch. It takes over at CREEP_V_MAX, where its
+# braking equals CREEP_A.
+CREEP_P = 0.75
+CREEP_D = CREEP_P * CREEP_V_MAX ** 2 / CREEP_A     # m, where the main braking hands over (~2.8 m)
+CREEP_C = CREEP_V_MAX / CREEP_D ** CREEP_P
+
+
+def creep_profile(d: float) -> tuple[float, float]:
+  """Speed to have d meters before the stop point, and its slope dv/dd."""
+  d = max(d, 0.02)
+  return CREEP_C * d ** CREEP_P, CREEP_P * CREEP_C * d ** (CREEP_P - 1.0)
 
 
 class State(IntEnum):
@@ -168,6 +190,8 @@ class StopSignAssist:
     self.target_s = 0.0          # odometer position of the stop point
     self.target_age = 0.0
     self.hold_t = 0.0
+    self.stall_t = 0.0
+    self.a_prev = None             # last frame's accel when this feature was braking, for the jerk limit
     self.cooldown_until = 0.0
     self.confirm = 0
     self.dip_visible = False
@@ -187,6 +211,14 @@ class StopSignAssist:
     self.cooldown_until = self.odom + COOLDOWN_DIST if cooldown else self.odom
     self.confirm = 0
     self.hold_t = 0.0
+
+  def _limit_jerk(self, a: float, dt: float) -> float:
+    """Ease into and out of this feature's braking. The first frame it brakes takes the value as is:
+    the planner's minimum already holds the car at whatever the other candidates ask."""
+    if self.a_prev is not None:
+      a = float(np.clip(a, self.a_prev - J_MAX * dt, self.a_prev + J_MAX * dt))
+    self.a_prev = a
+    return a
 
   def update(self, enabled: bool, long_active: bool, v_ego: float, standstill: bool,
              gas_pressed: bool, model, lead=None, dt: float | None = None):
@@ -217,6 +249,7 @@ class StopSignAssist:
         self.state = State.TRACKING
         self.target_s = self.odom + dip.x - self.stop_margin
         self.target_age = 0.0
+        self.stall_t = 0.0
 
     elif self.state == State.TRACKING:
       self.target_age += dt
@@ -238,28 +271,36 @@ class StopSignAssist:
     if self.state == State.TRACKING:
       d = self.remaining
       stopped = v_ego < STOPPED_V or standstill
-      if stopped and d < STOP_ZONE:
+      settled = v_ego < SETTLED_V or standstill
+      self.stall_t = self.stall_t + dt if stopped and d < STOP_ZONE else 0.0
+      if (settled and d < STOP_DONE) or (stopped and self.stall_t >= STALL_TIME):
         self.state = State.HOLDING
         self.hold_t = 0.0
+      elif d < STOP_ZONE and v_ego < CREEP_V_MAX + 0.3:
+        # final approach: track a speed profile that eases the brake off as it reaches zero right at
+        # the stop point. A slow arrival creeps the rest of the way in instead of stopping short.
+        v_ref, slope = creep_profile(d)
+        a = -slope * v_ego + CREEP_GAIN * (v_ref - v_ego)  # dv_ref/dt along the profile, plus feedback
+        self.a_target = self._limit_jerk(float(np.clip(a, A_MIN, CREEP_A_MAX)), dt)
+        self.should_stop = d < STOP_DONE and settled
+        return self.a_target, self.should_stop
       else:
-        d_eff = max(d, 0.2)
-        a_req = v_ego ** 2 / (2.0 * d_eff)
-        if d < STOP_ZONE and v_ego < 1.5:
-          # creeping up to the line: keep it slow and finish the stop
-          self.a_target = min(-a_req, FINAL_ACCEL)
-          self.should_stop = v_ego < STOPPED_V or d < 0.3
-          return self.a_target, self.should_stop
+        # main braking: arrive at the creep's entry (CREEP_D out) at creep speed, not at zero
+        d_brake = max(d - CREEP_D, 0.2)
+        a_req = max(v_ego ** 2 - CREEP_V_MAX ** 2, 0.0) / (2.0 * d_brake)
         if a_req >= A_START:
-          self.a_target = float(max(-a_req, A_MIN))
+          self.a_target = self._limit_jerk(float(max(-a_req, A_MIN)), dt)
           return self.a_target, False
+        self.a_prev = None
         return None  # far enough away: let the normal planner slow down first
 
     if self.state == State.HOLDING:
       self.hold_t += dt
       if self.hold_t >= HOLD_TIME:
         self._clear(cooldown=True)      # full stop done; normal planning resumes
+        self.a_prev = None
         return None
-      self.a_target, self.should_stop = FINAL_ACCEL, True
+      self.a_target, self.should_stop = self._limit_jerk(FINAL_ACCEL, dt), True  # ease into the hold
       return self.a_target, True
 
     return None

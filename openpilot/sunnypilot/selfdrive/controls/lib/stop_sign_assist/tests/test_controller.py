@@ -143,3 +143,57 @@ def test_fill_reports_tracking():
   ssa.fill(msg)
   assert msg.enabled and msg.active and msg.state == State.TRACKING
   assert 50.0 < msg.distance < 62.0
+
+
+def approach(v0=13.4, line=150.0, visible_until=25.0):
+  """Closed loop where the model rolls on once it loses the sign, as it does on the road."""
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import FINAL_ACCEL
+  ssa = StopSignAssist(DT)
+  x, v, rows = 0.0, v0, []
+  for _ in range(1600):
+    d = line - x
+    visible = d > visible_until
+    out = ssa.update(True, True, v, v < 0.05, False, plan(v, d if visible else None), no_lead())
+    if visible and v > ROLL_V:
+      a_stock = -(v ** 2 - ROLL_V ** 2) / (2 * max(d, 0.5))
+    else:
+      a_stock = 0.8 if v < 2.0 and ssa.state != State.HOLDING else 0.0
+    a = min(a_stock, out[0]) if out else a_stock
+    rows.append((x, v, a, int(ssa.state), ssa.remaining, out is not None, out[0] if out else np.nan))
+    if ssa.state == State.HOLDING and v < 0.1:
+      a = min(a, FINAL_ACCEL)
+    v = max(v + a * DT, 0.0)
+    x += v * DT
+    if v == 0.0 and ssa.state == State.HOLDING:
+      break
+  return np.array(rows), ssa
+
+
+def test_settles_on_the_remembered_point():
+  for v0 in (8.9, 13.4, 17.9):
+    _, ssa = approach(v0)
+    assert ssa.state == State.HOLDING
+    assert abs(ssa.remaining) < 0.3, (v0, ssa.remaining)  # creeps all the way in, doesn't stop short
+
+
+def test_rolls_onto_the_brakes_gently_at_the_end():
+  for v0 in (8.9, 13.4, 17.9):
+    rows, _ = approach(v0)
+    tracking = rows[(rows[:, 3] == State.TRACKING) & rows[:, 5].astype(bool)]
+    last_meter = tracking[tracking[:, 4] < 1.0]
+    assert len(last_meter)
+    assert last_meter[:, 2].min() > -0.45, v0  # braking fades out toward the stop instead of lurching
+    ours = rows[:, 6]
+    steps = np.diff(ours)[~np.isnan(ours[:-1]) & ~np.isnan(ours[1:])]  # consecutive frames it braked
+    assert np.abs(steps).max() / DT <= 1.5 + 1e-6, v0  # its braking never changes faster than J_MAX
+
+
+def test_stopped_short_by_something_else_still_counts():
+  ssa = StopSignAssist(DT)
+  for _ in range(10):
+    ssa.update(True, True, 12.0, False, False, plan(12.0, 50.0), no_lead())
+  assert ssa.state == State.TRACKING
+  ssa.odom = ssa.target_s - 2.0  # stopped 2 m short, held there by the model
+  for _ in range(int(3.0 / DT) + 2):
+    ssa.update(True, True, 0.0, True, False, plan(0.0, None), no_lead())
+  assert ssa.state == State.HOLDING
