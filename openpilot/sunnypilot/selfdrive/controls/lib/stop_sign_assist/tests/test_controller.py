@@ -236,9 +236,9 @@ def test_leaves_the_early_slowdown_to_the_model():
   ssa = StopSignAssist(DT)
   out = None
   for _ in range(10):
-    out = ssa.update(True, True, 12.0, False, False, plan(12.0, 90.0), no_lead())
+    out = ssa.update(True, True, 10.0, False, False, plan(10.0, 50.0), no_lead())
   assert ssa.state == State.TRACKING
-  assert out is None  # 12 m/s with ~90 m left needs ~0.8 m/s^2: the model's own curve handles that
-  ssa.odom = ssa.target_s - 40.0  # same speed, much closer: now it takes over, firmly
-  out = ssa.update(True, True, 12.0, False, False, plan(12.0, None), no_lead())
+  assert out is None  # 10 m/s with ~50 m left needs ~1.0 m/s^2: the model's own curve handles that
+  ssa.odom = ssa.target_s - 25.0  # same speed, much closer: now it takes over, firmly
+  out = ssa.update(True, True, 10.0, False, False, plan(10.0, None), no_lead())
   assert out is not None and out[0] <= -A_START + 1e-6
