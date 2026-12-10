@@ -11,6 +11,7 @@ patch file (byte runs, plus the stock and result sha256 as data). This fails if 
 The size check always runs. The content check needs the images, which are not in the repo and may not be:
 it runs where they are on disk (EPS_STOCK_IMAGE / EPS_TARGET_IMAGE) and skips elsewhere.
 """
+import itertools
 import os
 import subprocess
 
@@ -48,12 +49,22 @@ def test_no_tracked_file_has_an_image_size():
   assert hits == [], f"tracked files with an EPS image size: {hits}"
 
 
+def _ramp(row: bytes) -> bool:
+  """Counting bytes or 16-bit words, either endianness: index tables any binary may hold (the Inter fonts hold the
+  0x04A4.. word ramp the stock image has at 0x40186)."""
+  for width, order in ((1, "big"), (2, "big"), (2, "little")):
+    v = [int.from_bytes(row[i:i + width], order) for i in range(0, KEY, width)]
+    if len({b - a for a, b in itertools.pairwise(v)}) == 1:
+      return True
+  return False
+
+
 def _keys(img: bytes):
   a = np.frombuffer(img[:len(img) // KEY * KEY], dtype="<u8")
   b = np.frombuffer(img[:len(img) // KEY * KEY], dtype=np.uint8).reshape(-1, KEY)
-  # keys of fill (0xFF, 0x00, repeated words) match anything with fill: only keys with 5+ distinct bytes count
-  distinct = np.array([len(set(r)) for r in b.tolist()])
-  keep = distinct >= 5
+  # keys of fill (0xFF, 0x00, repeated words) or a ramp match any file with the same fill or table: only keys
+  # with 5+ distinct bytes that are not a ramp count
+  keep = np.array([len(set(r)) >= 5 and not _ramp(bytes(r)) for r in b.tolist()])
   return a[keep], np.flatnonzero(keep) * KEY
 
 
