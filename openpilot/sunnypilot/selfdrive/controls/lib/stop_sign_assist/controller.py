@@ -69,6 +69,7 @@ REFINE_MAX_JUMP = 12.0     # m, ignore refinements that disagree more than this
 OVERSHOOT_ABORT = 3.0      # m past the target while still moving -> give up
 TARGET_MAX_AGE = 30.0      # s, latch expires if we never get there
 COOLDOWN_DIST = 20.0       # m after a completed stop with no re-trigger
+SKIP_PAST = 5.0            # m past a skipped stop's point before stops are looked for again
 
 # --- braking -----------------------------------------------------------------
 # Take over from the model's own slowdown this far from the stop point, by the speed it was spotted at:
@@ -77,6 +78,8 @@ TAKEOVER_BP = [13.41, 20.12]          # m/s (30, 45 mph)
 TAKEOVER_D = [15.24, 22.86, 30.48]    # m (50, 75, 100 ft)
 A_MIN = -2.5               # m/s^2, firmest decel this feature will ask for
 A_LATCH_MAX = 3.0          # m/s^2, a stop first seen too close to make with less than this isn't one to brake for
+A_RESUME_MAX = 1.8         # m/s^2, ...and right after the driver's own gas press, this: firm braking they
+                           # didn't ask for, the moment they lift off, is the surprise to avoid
 STOP_ZONE = 4.0            # m, inside this a car stopped short by something else still counts (STALL_TIME)
 STOP_DONE = 0.5            # m, close enough to the stop point to count as stopped at it
 STALL_TIME = 3.0           # s stopped short inside the zone (something else holds us) -> count it
@@ -270,6 +273,7 @@ class StopSignAssist:
     self.light_lost = 0            # frames a light's full stop has been missing from the plan
     self.proven = False            # seen as a sign's rolling stop or a full stop: only then does it brake
     self.cooldown_until = 0.0
+    self.overriding = False        # the driver's foot is on the gas (zoompilot long paused, still engaged)
     self.confirm = 0
     self.dip_visible = False
     self.a_target = 0.0
@@ -289,6 +293,16 @@ class StopSignAssist:
     self.confirm = 0
     self.hold_t = 0.0
 
+  def _skip(self):
+    """The driver decided this stop: ignore it until the car is past it, then look for the next one."""
+    until = max(self.target_s + SKIP_PAST, self.odom + COOLDOWN_DIST)
+    self._clear(cooldown=True)
+    self.cooldown_until = until
+    self.a_prev = None
+
+  def _required_decel(self, v_ego: float) -> float:
+    return v_ego ** 2 / (2.0 * max(self.remaining - v_ego * self.lag, 0.1))
+
   def _limit_jerk(self, a: float, dt: float) -> float:
     """Ease into and out of this feature's braking. The first frame it brakes takes the value as is:
     the planner's minimum already holds the car at whatever the other candidates ask."""
@@ -298,20 +312,41 @@ class StopSignAssist:
     return a
 
   def update(self, enabled: bool, long_active: bool, v_ego: float, standstill: bool,
-             gas_pressed: bool, model, lead=None, dt: float | None = None, a_ego: float = 0.0):
-    """Run one model frame. Returns (a_target, should_stop) or None when not braking."""
+             gas_pressed: bool, model, lead=None, dt: float | None = None, a_ego: float = 0.0,
+             engaged: bool = True):
+    """Run one model frame. Returns (a_target, should_stop) or None when not braking.
+    engaged: zoompilot is on. long_active: its longitudinal control is acting (not while the driver's
+    foot is on the gas)."""
     dt = self.dt if dt is None else dt
     self.enabled = enabled
     self.a_target, self.should_stop = 0.0, False
 
-    if not enabled or not long_active or gas_pressed:
-      # driver override / disengaged: forget the stop, they've taken over
+    if not enabled or not engaged:
+      # disengaged (brake, cancel) or the feature off: forget the stop
       odom = self.odom
       self.reset()
       self.odom = odom
       return None
 
     self.odom += max(v_ego, 0.0) * dt
+
+    if gas_pressed or not long_active:
+      # The driver is on the gas. Once this stop is being braked for (or held), that's a decision about
+      # the stop: skip it until past it. Before then it's a catch-up press (a gap the model left, a slow
+      # model): keep the stop remembered and do nothing until the foot comes off.
+      if self.state == State.HOLDING or (self.state == State.TRACKING and self.braking):
+        self._skip()
+      self.overriding = True
+      self.confirm = 0
+      self.a_prev = None
+      return None
+
+    if self.overriding:
+      self.overriding = False
+      # after a catch-up: a stop now too close to make gently is the driver's, not a hard brake to spring
+      if self.state == State.TRACKING and self._required_decel(v_ego) > A_RESUME_MAX:
+        self._skip()
+        return None
 
     dip = find_stop_dip(model, v_ego, lead)
     self.dip_visible = dip is not None

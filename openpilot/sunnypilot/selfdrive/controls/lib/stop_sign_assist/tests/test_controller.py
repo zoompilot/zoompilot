@@ -107,12 +107,68 @@ def test_no_trigger_at_highway_speed_or_gentle_slowdown():
   assert find_stop_dip(plan(12.0, 40.0, roll_v=8.0), 12.0) is None
 
 
-def test_gas_press_cancels():
-  ssa = StopSignAssist(DT)
+def _tracked_sign(v=10.0, d=35.0):
+  ssa = StopSignAssist(DT, lag=0.35)
   for _ in range(10):
-    ssa.update(True, True, 12.0, False, False, plan(12.0, 60.0), no_lead())
+    ssa.update(True, True, v, False, False, plan(v, d), no_lead())
+  assert ssa.state == State.TRACKING and ssa.proven
+  ssa.braking, ssa.a_prev = False, None
+  return ssa
+
+
+def test_catch_up_gas_keeps_the_stop():
+  # gas well before the stop, nothing braking yet: closing a gap the model left. The stop stays remembered.
+  ssa = _tracked_sign()
+  ssa.v_spotted, ssa.odom = 7.0, ssa.target_s - 33.0
+  for _ in range(20):  # 1 s on the gas at 7 m/s: openpilot long paused (override), still engaged
+    assert ssa.update(True, False, 7.0, False, True, plan(7.0, None), no_lead()) is None
+  assert ssa.state == State.TRACKING and abs(ssa.remaining - 26.0) < 0.1
+  # foot off: it carries on and stops at the point
+  v = 7.0
+  for _ in range(800):
+    out = ssa.update(True, True, v, v < 0.05, False, plan(v, None), no_lead())
+    v = max(v + (out[0] if out else 0.0) * DT, 0.0)
+    if ssa.state == State.HOLDING:
+      break
+  assert ssa.state == State.HOLDING and abs(ssa.remaining) < 0.3
+
+
+def test_gas_while_braking_skips_this_stop_only():
+  ssa = _tracked_sign()
+  ssa.odom = ssa.target_s - 12.0
+  out = ssa.update(True, True, 6.0, False, False, plan(6.0, None), no_lead())
+  assert out is not None and ssa.braking
+  assert ssa.update(True, False, 6.0, False, True, plan(6.0, 12.0), no_lead()) is None  # the driver goes
+  assert ssa.state == State.COOLDOWN
+  for _ in range(30):  # foot off, the same sign still in the plan: not braked for again
+    assert ssa.update(True, True, 6.0, False, False, plan(6.0, 10.0), no_lead()) is None
+  assert ssa.state == State.COOLDOWN
+  ssa.odom = ssa.cooldown_until + 0.1  # past it: the next stop is looked for as usual
+  for _ in range(10):
+    ssa.update(True, True, 10.0, False, False, plan(10.0, 35.0), no_lead())
   assert ssa.state == State.TRACKING
-  assert ssa.update(True, True, 12.0, False, True, plan(12.0, 60.0), no_lead()) is None
+
+
+def test_gas_at_the_line_skips_the_hold():
+  ssa = _tracked_sign()
+  ssa.state, ssa.hold_t = State.HOLDING, 0.5
+  assert ssa.update(True, False, 0.0, True, True, plan(0.0, None), no_lead()) is None
+  assert ssa.state == State.COOLDOWN
+
+
+def test_catch_up_that_overruns_the_stop_leaves_it_to_the_model():
+  ssa = _tracked_sign()
+  ssa.v_spotted, ssa.odom = 7.0, ssa.target_s - 40.0
+  for _ in range(60):  # 3 s on the gas, 8 m/s: now 16 m out, ~2.4 m/s^2 to make it
+    ssa.update(True, False, 8.0, False, True, plan(8.0, None), no_lead())
+  assert ssa.state == State.TRACKING
+  assert ssa.update(True, True, 8.0, False, False, plan(8.0, None), no_lead()) is None
+  assert ssa.state == State.COOLDOWN  # no hard brake sprung on release
+
+
+def test_disengaging_forgets_the_stop():
+  ssa = _tracked_sign()
+  assert ssa.update(True, False, 8.0, False, False, plan(8.0, None), no_lead(), engaged=False) is None
   assert ssa.state == State.IDLE
 
 

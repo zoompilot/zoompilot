@@ -188,7 +188,7 @@ class LongitudinalPlannerSP:
     Only under openpilot longitudinal: ICBM can't hold a car at a standstill."""
     CS = sm['carState']
     return self.stop_sign.update(enabled=self.stop_sign.toggle and self.CP.openpilotLongitudinalControl,
-                                 long_active=not reset_state and sm['carControl'].enabled,
+                                 long_active=not reset_state, engaged=sm['carControl'].enabled,
                                  v_ego=CS.vEgo, standstill=CS.standstill, gas_pressed=CS.gasPressed,
                                  model=sm['modelV2'], lead=sm['radarState'].leadOne, a_ego=CS.aEgo)
 
