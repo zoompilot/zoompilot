@@ -356,7 +356,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // the comma's own download of the big-model pick, for the models panel, and
     // the user's say that this download may use cellular (cleared when it ends)
     {"JetlinkFetch", {CLEAR_ON_MANAGER_START, JSON}},
-    {"JetlinkCellular", {PERSISTENT, BOOL, "0"}},
 
     // one-time markers
     {"ExperimentalAssistsDefaultOn", {PERSISTENT | BACKUP, BOOL}},  // Speed/Lead Follow Assist turned on once when they became default (params_migration_zp.py)
