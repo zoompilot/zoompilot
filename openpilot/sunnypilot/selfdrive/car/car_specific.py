@@ -22,6 +22,10 @@ EventNameSP = custom.OnroadEventSP.EventName
 EventNameZP = custom.OnroadEventZP.EventName
 GearShifter = structs.CarState.GearShifter
 StockEcuState = custom.CarStateZP.StockEcuState
+ButtonType = structs.CarState.ButtonEvent.Type
+
+# A cruise drop this long after the driver's brake, cancel press or main-off is the car's own.
+MAZDA_OWN_CANCEL_FRAMES = 50  # 0.5 s of carState
 
 
 
@@ -37,6 +41,8 @@ class CarSpecificEventsSP:
     self.CP_SP = CP_SP
 
     self.low_speed_alert = False
+    self.cruise_prev = False
+    self.driver_cancel_frames = 0
     self.stock_ecu_prev = StockEcuState.notNeeded
     # set by the stop that ended the last session; selfdrived starts fresh every session
     self.stock_cruise_failed = (params or Params()).get_bool(FAILED_KEY)
@@ -73,6 +79,15 @@ class CarSpecificEventsSP:
         # shouts at the driver. Keep the banner, drop the escalation.
         events.remove(EventName.steerTempUnavailable)
         events.add(EventName.steerTempUnavailableSilent)
+      if self.CP.openpilotLongitudinalControl:
+        # The car dropping out of cruise on its own is silent otherwise: pcmDisable only chimes. At
+        # a stop that means the brakes let go with nobody told (route 98673c0899e64dff/00000189
+        # t+72: the car crept 4 m toward a stopped lead before the driver braked).
+        driver = CS.brakePressed or not CS.cruiseState.available or any(be.type == ButtonType.cancel for be in CS.buttonEvents)
+        self.driver_cancel_frames = 0 if driver else self.driver_cancel_frames + 1
+        if self.cruise_prev and not CS.cruiseState.enabled and self.driver_cancel_frames > MAZDA_OWN_CANCEL_FRAMES:
+          events.add(EventName.cruiseDisabled)
+        self.cruise_prev = CS.cruiseState.enabled
       if mads_enabled_toggle and CS.invalidLkasSetting:
         # MADS on: the car's own lane-keep setting off (CAM_SETTINGS or LANE_LINES 0) is the
         # driver's choice about steering, not about cruise. The selfdrive machine still
