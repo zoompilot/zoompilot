@@ -53,7 +53,7 @@ class TestMazdaCruiseDropEvent:
     assert not any(e.has(EventName.cruiseDisabled) for e in out[:-2])
 
   def test_a_driver_caused_drop_does_not(self):
-    for cause in (dict(brake=True), dict(cancel=True), dict(available=False)):
+    for cause in ({"brake": True}, {"cancel": True}, {"available": False}):
       steady = [_cs()] * (MAZDA_OWN_CANCEL_FRAMES + 1)
       # the brake or the button lands up to half a second before cruise falls
       out = _run(_car_events(), steady + [_cs(**cause)] + [_cs()] * (MAZDA_OWN_CANCEL_FRAMES - 1) + [_cs(enabled=False)])
