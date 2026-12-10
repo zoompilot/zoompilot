@@ -55,6 +55,14 @@ sections:
       label: Relaxed
     enablement:
     - $ref: '#/macros/longitudinal'
+  - key: StopSignAssist
+    widget: toggle
+    title: Full Stop at Stop Signs
+    description: Come to a full stop at stop signs instead of the driving model's rolling stop. The stop is remembered after
+      the sign leaves view, and the car stops before the first line. Holds for 2 seconds, then drives on. Below 49 mph (79
+      km/h). Requires zoompilot longitudinal control. Always be ready to brake.
+    enablement:
+    - $ref: '#/macros/longitudinal'
 - id: custom_acc_increments
   title: Custom ACC Speed Intervals
   description: ''

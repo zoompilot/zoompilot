@@ -27,6 +27,9 @@ ACC_ENABLED_DESCRIPTION = tr_noop("Enable custom Short & Long press increments f
 ACC_NOLONG_DESCRIPTION = tr_noop("This feature can only be used with zoompilot longitudinal control enabled.")
 ACC_PCMCRUISE_DISABLED_DESCRIPTION = tr_noop("This feature is not supported on this platform due to vehicle limitations.")
 ONROAD_ONLY_DESCRIPTION = tr_noop("Start the vehicle to check vehicle compatibility.")
+STOP_SIGN_DESCRIPTION = tr_noop("Come to a full stop at stop signs instead of the driving model's rolling stop. " +
+                                "The stop is remembered after the sign leaves view, and the car stops before the first line. " +
+                                "Holds for 2 seconds, then drives on. Below 49 mph (79 km/h). Always be ready to brake.")
 
 
 class CruiseLayout(Widget):
@@ -52,6 +55,11 @@ class CruiseLayout(Widget):
       param="SmartCruiseControlMap")
 
     self.curve_speed = CurveSpeed(self.scc_v_toggle, self.scc_m_toggle)
+
+    self.stop_sign_toggle = toggle_item_sp(
+      title=tr("Full Stop at Stop Signs"),
+      description=tr(STOP_SIGN_DESCRIPTION),
+      param="StopSignAssist")
 
     self.custom_acc_toggle = toggle_item_sp(
       title=tr("Custom ACC Speed Increments"),
@@ -83,6 +91,7 @@ class CruiseLayout(Widget):
       self.scc_v_toggle,
       self.scc_m_toggle,
       self.curve_speed.item,
+      self.stop_sign_toggle,
       self.sla_settings_button,
       self.custom_acc_toggle,
       self.custom_acc_short_increment,
@@ -134,6 +143,8 @@ class CruiseLayout(Widget):
     else:
       has_icbm = has_long = False
 
+    # needs openpilot longitudinal: ICBM can't hold the car at a stop
+    self.stop_sign_toggle.action_item.set_enabled(has_long)
     self.curve_speed.update_state(has_long or has_icbm)
 
     show_custom_acc_desc = False

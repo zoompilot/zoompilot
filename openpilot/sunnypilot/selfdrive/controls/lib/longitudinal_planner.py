@@ -29,6 +29,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import pcm_
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.icbm_latch import icbm_active
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist_zp import SpeedLimitAssistZP
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import StopSignAssist
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.models.helpers import get_active_bundle
 
@@ -56,6 +57,7 @@ class LongitudinalPlannerSP:
   def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParamsSP, mpc):
     self.events_sp = EventsSP()
     self.e2e_set_speed = E2ESetSpeedController()
+    self.stop_sign = StopSignAssist(DT_MDL, params=self.e2e_set_speed.params)
     self.scc = make_smart_cruise_control(CP)
     self.CP = CP
     self.CP_SP = CP_SP
@@ -181,6 +183,15 @@ class LongitudinalPlannerSP:
       return ACCEL_MAX, False
     return a_e2e, should_stop_model
 
+  def update_stop_sign(self, sm: messaging.SubMaster, reset_state: bool) -> tuple[float, bool] | None:
+    """Stop Sign Assist's candidate for the host's minimum, or None while it asks for nothing.
+    Only under openpilot longitudinal: ICBM can't hold a car at a standstill."""
+    CS = sm['carState']
+    return self.stop_sign.update(enabled=self.stop_sign.toggle and self.CP.openpilotLongitudinalControl,
+                                 long_active=not reset_state and sm['carControl'].enabled,
+                                 v_ego=CS.vEgo, standstill=CS.standstill, gas_pressed=CS.gasPressed,
+                                 model=sm['modelV2'], lead=sm['radarState'].leadOne)
+
   def _update_curve_speed(self) -> None:
     # with Smart Cruise Control vision on, curve slowdown is its job, not upstream's e2e curve offset
     scc_curves = self.scc.vision.enabled and self.openpilot_longitudinal
@@ -193,6 +204,7 @@ class LongitudinalPlannerSP:
     self.events_sp.clear()
     # before the host's boost gate reads e2e_set_speed.enabled
     self.e2e_set_speed.refresh()
+    self.stop_sign.refresh()
 
     self.e2e_alerts_helper.update(sm, self.events_sp)
 
@@ -255,5 +267,6 @@ class LongitudinalPlannerSP:
     self.e2e_set_speed.fill(zoompilot.e2eSetSpeed)
     # zoompilot's vision planner only; 0 tells the ICBM servo there is no lookahead
     zoompilot.sccVAheadMin = float(getattr(self.scc.vision, 'v_ahead_min', 0.))
+    self.stop_sign.fill(zoompilot.stopSign)
 
     pm.send('longitudinalPlanSP', plan_sp_send)

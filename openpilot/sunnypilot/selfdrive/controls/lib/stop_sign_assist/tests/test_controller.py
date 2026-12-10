@@ -1,0 +1,145 @@
+from types import SimpleNamespace as NS
+
+import numpy as np
+
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import PARAM, StopSignAssist, State, find_stop_dip
+
+DT = 0.05
+T_IDXS = np.array([10.0 * (i / 32) ** 2 for i in range(33)])  # same spacing as ModelConstants.T_IDXS
+ROLL_V = 1.8  # m/s (~4 mph): what the model plans at stop signs
+
+
+def plan(v0, d_line, roll_v=ROLL_V, yaw_at_dip=0.0, decel=1.5):
+  """Human-like rolling-stop plan: brake to roll_v at d_line, then pull away."""
+  xs, vs, yaws = [], [], []
+  x, v = 0.0, v0
+  t_prev = 0.0
+  for t in T_IDXS:
+    dt = t - t_prev
+    t_prev = t
+    if d_line is not None and x < d_line:
+      need = (v ** 2 - roll_v ** 2) / (2 * max(d_line - x, 0.1))
+      a = -need if need > 0.3 else 0.0
+      a = max(a, -decel * 2)
+    else:
+      a = 1.0
+    v = max(v + a * dt, roll_v if d_line is not None and x < d_line + 1 else 0.0)
+    x += v * dt
+    xs.append(x)
+    vs.append(v)
+    yaws.append(yaw_at_dip if d_line is not None and abs(x - d_line) < 4 else 0.0)
+  return NS(position=NS(t=list(T_IDXS), x=xs), velocity=NS(x=vs), orientationRate=NS(z=yaws))
+
+
+def no_lead():
+  return NS(status=False, dRel=0.0, vLead=0.0)
+
+
+def simulate(v0=13.0, line=90.0, visible_until=25.0, enabled=True, steps=600, model_brakes=True):
+  """Drive toward a stop line. The model sees the stop until `visible_until` m out."""
+  ssa = StopSignAssist(DT)
+  x, v = 0.0, v0
+  log = []
+  for _ in range(steps):
+    d = line - x
+    visible = d > visible_until
+    model = plan(v, d if visible else None)
+    out = ssa.update(enabled, True, v, v < 0.05, False, model, no_lead())
+    # stand-in for the stock planner: follows the model's rolling stop while it can see it
+    a_stock = 0.0
+    if model_brakes and visible and v > ROLL_V:
+      a_stock = -(v ** 2 - ROLL_V ** 2) / (2 * max(d, 0.5))
+    a = min(a_stock, out[0]) if out else a_stock
+    if out and out[1] and v < 0.3:
+      a = min(a, -1.0)
+    v = max(v + a * DT, 0.0)
+    x += v * DT
+    log.append((x, v, ssa.state, a))
+  return np.array([(p, s, int(st), a) for p, s, st, a in log])
+
+
+def test_full_stop_before_line_with_sign_out_of_view():
+  line = 90.0
+  log = simulate(line=line)
+  stopped = log[log[:, 1] < 0.05]
+  assert len(stopped), "never stopped"
+  stop_x = stopped[0, 0]
+  # stops at (line - 1 m margin) give or take, never past the line
+  assert line - 3.0 < stop_x <= line, stop_x
+  assert State.HOLDING in log[:, 2]
+  assert log[:, 3].min() >= -2.5 - 1e-6  # never brakes harder than the limit
+
+
+def test_model_forgets_entirely_still_stops():
+  # sign vanishes 60 m out and the stock plan stops slowing: memory alone must stop us
+  log = simulate(line=110.0, visible_until=60.0, model_brakes=False)
+  stopped = log[log[:, 1] < 0.05]
+  assert len(stopped) and 107.0 < stopped[0, 0] <= 110.0
+
+
+def test_disabled_rolls_through():
+  log = simulate(enabled=False)
+  assert log[:, 1].min() > 1.0  # rolling stop only
+
+
+def test_releases_after_hold_and_cooldown():
+  log = simulate(steps=900)
+  states = log[:, 2]
+  assert State.COOLDOWN in states  # hold finished, released
+
+
+def test_no_trigger_for_turn():
+  model = plan(10.0, 30.0, yaw_at_dip=0.4)
+  assert find_stop_dip(model, 10.0) is None
+
+
+def test_no_trigger_for_stopped_lead():
+  model = plan(10.0, 30.0)
+  assert find_stop_dip(model, 10.0) is not None
+  lead = NS(status=True, dRel=28.0, vLead=0.0)
+  assert find_stop_dip(model, 10.0, lead) is None
+
+
+def test_no_trigger_at_highway_speed_or_gentle_slowdown():
+  assert find_stop_dip(plan(30.0, 80.0), 30.0) is None
+  assert find_stop_dip(plan(12.0, 40.0, roll_v=8.0), 12.0) is None
+
+
+def test_gas_press_cancels():
+  ssa = StopSignAssist(DT)
+  for _ in range(10):
+    ssa.update(True, True, 12.0, False, False, plan(12.0, 60.0), no_lead())
+  assert ssa.state == State.TRACKING
+  assert ssa.update(True, True, 12.0, False, True, plan(12.0, 60.0), no_lead()) is None
+  assert ssa.state == State.IDLE
+
+
+class FakeParams:
+  def __init__(self, on):
+    self.on = on
+
+  def get_bool(self, key):
+    assert key == PARAM
+    return self.on
+
+
+def test_toggle_is_reread_once_a_second():
+  p = FakeParams(False)
+  ssa = StopSignAssist(DT, params=p)
+  assert not ssa.toggle
+  p.on = True
+  for _ in range(19):
+    ssa.refresh()
+  assert not ssa.toggle
+  ssa.refresh()
+  assert ssa.toggle
+
+
+def test_fill_reports_tracking():
+  ssa = StopSignAssist(DT)
+  for _ in range(10):
+    ssa.update(True, True, 12.0, False, False, plan(12.0, 60.0), no_lead())
+  msg = NS()
+  ssa.fill(msg)
+  assert msg.enabled and msg.active and msg.state == State.TRACKING
+  assert 50.0 < msg.distance < 62.0

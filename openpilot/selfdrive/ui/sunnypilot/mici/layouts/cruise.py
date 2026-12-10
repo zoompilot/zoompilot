@@ -69,6 +69,9 @@ class CruiseLayoutMici(NavScroller):
     self._curve_speed = BigMultiParamToggleSP(tr("curve speed"), "CurveSpeedProfile", [tr("gentle"), tr("normal"), tr("sporty")],
                                               description=tr("How fast slow for curves takes turns.\n" +
                                                              "Gentle slows more. Sporty slows less."))
+    self._stop_sign_toggle = BigParamControlSP(tr("full stop at stop signs"), "StopSignAssist",
+                                               description=tr("Stops fully instead of rolling through.\n" +
+                                                              "Remembers the stop after the sign leaves view."))
     self._custom_acc_btn = BigButtonSP(tr("custom increments"))
     self._speed_limit_btn = BigButtonSP(tr("speed limit"))
 
@@ -78,6 +81,7 @@ class CruiseLayoutMici(NavScroller):
     self._scroller.add_widgets([
       *self._alpha_long.items,
       self._scc_v_toggle, self._scc_m_toggle, self._curve_speed,
+      self._stop_sign_toggle,
       self._speed_limit_btn, self._custom_acc_btn,
     ])
 
@@ -124,6 +128,7 @@ class CruiseLayoutMici(NavScroller):
     self._scc_v_toggle.refresh()
     self._scc_m_toggle.refresh()
     self._curve_speed.refresh()
+    self._stop_sign_toggle.refresh()
 
     cp_ready = ui_state.CP is not None and ui_state.CP_SP is not None
     has_long = cp_ready and ui_state.has_longitudinal_control
@@ -131,6 +136,8 @@ class CruiseLayoutMici(NavScroller):
 
     for toggle in (self._scc_v_toggle, self._scc_m_toggle):
       toggle.set_superseded(not (has_long or has_icbm))
+    # needs openpilot longitudinal: ICBM can't hold the car at a stop
+    self._stop_sign_toggle.set_superseded(not has_long)
     # nothing reads it with both curve features off
     self._curve_speed.set_superseded(not (has_long or has_icbm) or not (self._scc_v_toggle._checked or self._scc_m_toggle._checked))
     # has_long and has_icbm are False until CP is ready, so CP is not read before then
