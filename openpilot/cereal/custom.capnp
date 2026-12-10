@@ -635,6 +635,10 @@ struct CarStateZP @0xc879af11c43cb400 {
   # other process reads it here instead of CarParamsSP.pcmCruiseSpeed. unset is a log from
   # before the field: readers fall back to that boot flag.
   icbmActivation @4 :IcbmActivation;
+  # The stock cruise's own distance setting in dash bars (1 closest), where it follows the wheel's
+  # distance buttons itself while openpilot drives (Mazda's live radar under the radar race); 0
+  # where it does not, or while it shows none. selfdrived sets the personality from it.
+  stockGapBars @5 :UInt8;
 
   enum IcbmActivation {
     unset @0;
