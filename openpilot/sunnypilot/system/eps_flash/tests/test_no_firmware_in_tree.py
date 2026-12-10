@@ -11,7 +11,7 @@ patch file (byte runs, plus the stock and result sha256 as data). This fails if 
 The size check always runs. The content check needs the images, which are not in the repo and may not be:
 it runs where they are on disk (EPS_STOCK_IMAGE / EPS_TARGET_IMAGE) and skips elsewhere.
 """
-import itertools
+import functools
 import os
 import subprocess
 
@@ -29,6 +29,7 @@ MIN_RUN = 64          # bytes of the image in a row (raw bytes: a patch file hol
 KEY = 8               # 8-byte keys at every 8th offset of the image: any MIN_RUN match holds at least one whole
 
 
+@functools.cache
 def tracked_files() -> list[str]:
   out = subprocess.run(["git", "ls-files", "-z", "--cached"], capture_output=True, cwd=ROOT, check=True).stdout
   files = []
@@ -49,38 +50,38 @@ def test_no_tracked_file_has_an_image_size():
   assert hits == [], f"tracked files with an EPS image size: {hits}"
 
 
-def _ramp(row: bytes) -> bool:
-  """Counting bytes or 16-bit words, either endianness: index tables any binary may hold (the Inter fonts hold the
-  0x04A4.. word ramp the stock image has at 0x40186)."""
-  for width, order in ((1, "big"), (2, "big"), (2, "little")):
-    v = [int.from_bytes(row[i:i + width], order) for i in range(0, KEY, width)]
-    if len({b - a for a, b in itertools.pairwise(v)}) == 1:
-      return True
-  return False
+def _ramp(rows: np.ndarray) -> np.ndarray:
+  """Rows that count by a fixed step in bytes or 16-bit words, either endianness: index tables any binary may hold
+  (the Inter fonts hold the 0x04A4.. word ramp the stock image has at 0x40186)."""
+  out = np.zeros(len(rows), dtype=bool)
+  for view in (rows, rows.view(">u2"), rows.view("<u2")):
+    d = np.diff(view.astype(np.int32), axis=1)
+    out |= (d == d[:, :1]).all(axis=1)
+  return out
 
 
 def _keys(img: bytes):
+  """The image's 8-byte keys, sorted, and the image offset of each."""
   a = np.frombuffer(img[:len(img) // KEY * KEY], dtype="<u8")
   b = np.frombuffer(img[:len(img) // KEY * KEY], dtype=np.uint8).reshape(-1, KEY)
   # keys of fill (0xFF, 0x00, repeated words) or a ramp match any file with the same fill or table: only keys
   # with 5+ distinct bytes that are not a ramp count
-  keep = np.array([len(set(r)) >= 5 and not _ramp(bytes(r)) for r in b.tolist()])
-  return a[keep], np.flatnonzero(keep) * KEY
+  distinct = 1 + np.count_nonzero(np.diff(np.sort(b, axis=1), axis=1), axis=1)
+  keep = np.flatnonzero((distinct >= 5) & ~_ramp(b))
+  order = np.argsort(a[keep], kind="stable")
+  return a[keep][order], keep[order] * KEY
 
 
 def find_runs(data: bytes, img: bytes, keys, key_offsets) -> list[tuple[int, int, int]]:
-  """(file offset, image offset, length) of runs of >= MIN_RUN image bytes in data."""
+  """(file offset, image offset, length) of runs of >= MIN_RUN image bytes in data; keys sorted, as _keys gives them."""
   if len(data) < MIN_RUN:
     return []
   buf = np.frombuffer(data, dtype=np.uint8)
-  n = len(buf) - KEY + 1
-  win = np.lib.stride_tricks.sliding_window_view(buf, KEY)[:n]
-  vals = win.copy().view("<u8").reshape(-1)
-  hit = np.flatnonzero(np.isin(vals, keys))
+  vals = np.lib.stride_tricks.sliding_window_view(buf, KEY).copy().view("<u8").reshape(-1)
+  idx = np.minimum(np.searchsorted(keys, vals), len(keys) - 1)
+  hit = np.flatnonzero(keys[idx] == vals)
   out = []
-  where = {int(k): int(o) for k, o in zip(keys.tolist(), key_offsets.tolist(), strict=True)}
-  for fo in hit.tolist():
-    io = where[int(vals[fo])]
+  for fo, io in zip(hit.tolist(), key_offsets[idx[hit]].tolist(), strict=True):
     s, e = fo, fo + KEY
     i0, i1 = io, io + KEY
     while s > 0 and i0 > 0 and data[s - 1] == img[i0 - 1]:
