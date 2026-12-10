@@ -175,13 +175,14 @@ def test_disengaging_forgets_the_stop():
 
 
 class FakeParams:
-  def __init__(self, on, ft=0):
+  def __init__(self, on, ft=0, camera=False):
     self.on = on
     self.ft = ft
+    self.camera = camera
 
   def get_bool(self, key):
-    assert key == PARAM
-    return self.on
+    assert key in (PARAM, "StopSignCamera")
+    return self.on if key == PARAM else self.camera
 
   def get(self, key, return_default=False):
     assert key == DISTANCE_PARAM
@@ -572,3 +573,46 @@ def test_never_eases_when_not_braking_for_a_stop_or_past_a_lights_point():
   ssa.kind, ssa.stop_margin = Kind.LIGHT, -0.9  # a light, stopping 3 ft past the model's own point
   ssa.update(True, True, 2.0, False, False, plan(2.0, None), no_lead())
   assert not ssa.soften_ok
+
+
+def test_confirm_stop_signs_needs_the_cameras_for_a_sign():
+  # Confirm Stop Signs on, no camera sighting: the sign's crawl is watched, never braked or held for
+  ssa = StopSignAssist(DT, params=FakeParams(True, camera=True), lag=0.35)
+  for _ in range(10):
+    ssa.update(True, True, 10.0, False, False, plan(10.0, 35.0), no_lead())
+  assert ssa.state == State.TRACKING and ssa.proven and not ssa.camera_confirmed
+  ssa.odom = ssa.target_s - 4.0
+  for _ in range(20):  # 1 s at 2 m/s toward the point
+    assert ssa.update(True, True, 2.0, False, False, plan(2.0, None), no_lead()) is None
+  assert ssa.state == State.TRACKING  # not held either
+  ssa.camera_saw_sign()  # the cameras see it: now it's stopped for
+  assert ssa.update(True, True, 2.0, False, False, plan(2.0, None), no_lead()) is not None
+  assert ssa.camera_confirmed
+
+
+def test_a_sighting_just_before_the_stop_latches_counts_once():
+  ssa = StopSignAssist(DT, params=FakeParams(True, camera=True), lag=0.35)
+  ssa.update(True, True, 10.0, False, False, plan(10.0, None), no_lead())
+  ssa.camera_saw_sign()  # seen 2 s before the model starts slowing
+  for _ in range(int(2.0 / DT)):
+    ssa.update(True, True, 10.0, False, False, plan(10.0, None), no_lead())
+  for _ in range(10):
+    ssa.update(True, True, 10.0, False, False, plan(10.0, 35.0), no_lead())
+  assert ssa.state == State.TRACKING and ssa.camera_confirmed
+  ssa._skip()  # this stop done; the next one, 30 s later, isn't confirmed by that old sighting
+  ssa.state = State.IDLE
+  for _ in range(int(30.0 / DT)):
+    ssa.update(True, True, 10.0, False, False, plan(10.0, None), no_lead())
+  for _ in range(10):
+    ssa.update(True, True, 10.0, False, False, plan(10.0, 35.0), no_lead())
+  assert ssa.state == State.TRACKING and not ssa.camera_confirmed
+
+
+def test_lights_dont_need_the_cameras():
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import Kind
+  ssa = StopSignAssist(DT, params=FakeParams(True, camera=True), lag=0.35)
+  for _ in range(10):
+    ssa.update(True, True, 12.0, False, False, light_plan(12.0, 40.0), no_lead())
+  assert ssa.kind == Kind.LIGHT and ssa.proven
+  ssa.odom = ssa.target_s - 10.0
+  assert ssa.update(True, True, 5.0, False, False, light_plan(5.0, 10.0), no_lead()) is not None

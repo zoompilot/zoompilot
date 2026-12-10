@@ -30,6 +30,8 @@ def test_tizi_cruise_frame(params, monkeypatch, has_long, on):
   monkeypatch.setattr(ui_state, "CP_SP", custom.CarParamsSP.new_message())
   monkeypatch.setattr(ui_state, "has_longitudinal_control", has_long)
   params.put_bool("StopSignAssist", on, block=True)
+  params.put_bool("StopSignCamera", on, block=True)  # Confirm Stop Signs, with its status showing
+  params.put("StopSignCameraStatus", "downloading the detector (25 MB)", block=True)
   params.put("StopSignDistance", 3, block=True)
   cruise = CruiseLayout()
   cruise.show_event()

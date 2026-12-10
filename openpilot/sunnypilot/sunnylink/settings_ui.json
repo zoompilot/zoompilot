@@ -805,6 +805,24 @@
                   "equals": true
                 }
               ]
+            },
+            {
+              "key": "StopSignCamera",
+              "widget": "toggle",
+              "title": "Confirm Stop Signs with Camera",
+              "description": "Only stop fully for a stop sign once the road cameras have seen it, so slowdowns that aren't stop signs (a tricky driveway) keep the model's rolling stop. Red lights don't need it. The first time, the device downloads a small sign detector (about 30 MB); its settings screen shows the status. Experimental, at night it can miss signs, and a missed sign gets the model's rolling stop.",
+              "enablement": [
+                {
+                  "type": "capability",
+                  "field": "has_longitudinal_control",
+                  "equals": true
+                },
+                {
+                  "type": "param",
+                  "key": "StopSignAssist",
+                  "equals": true
+                }
+              ]
             }
           ]
         },

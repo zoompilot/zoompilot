@@ -104,6 +104,11 @@ def uploader_ready(started: bool, params: Params, CP: car.CarParams) -> bool:
 
   return always_run(started, params, CP)
 
+def stop_sign_camera(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # offroad too: the first time, it downloads what it needs (at home, on Wi-Fi) as soon as it's turned on
+  return params.get_bool("StopSignAssist") and params.get_bool("StopSignCamera")
+
+
 def or_(*fns):
   return lambda *args: operator.or_(*(fn(*args) for fn in fns))
 
@@ -158,6 +163,7 @@ procs = [
   PythonProcess("updated", "openpilot.system.updated.updated", only_offroad, enabled=not PC),
   PythonProcess("uploader", "openpilot.system.loggerd.uploader", uploader_ready),
   PythonProcess("statsd", "openpilot.sunnypilot.system.statsd", always_run),
+  PythonProcess("stopsignd", "openpilot.sunnypilot.selfdrive.stop_signs.stopsignd", stop_sign_camera, enabled=not PC),
 
   # debug procs
   PythonProcess("webrtcd", "openpilot.system.webrtc.webrtcd", or_(livestream, notcar)),

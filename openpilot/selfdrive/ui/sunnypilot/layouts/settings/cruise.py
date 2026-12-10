@@ -36,6 +36,17 @@ STOP_SIGN_DESCRIPTION = tr_noop("Come to a full stop at stop signs instead of th
                                 "seconds, then drives on. Below 49 mph (79 km/h). Always be ready to brake.")
 
 
+STOP_SIGN_CAMERA_DESCRIPTION = tr_noop("Only stop fully for a stop sign once the road cameras have seen it, so slowdowns that " +
+                                       "aren't stop signs (a tricky driveway) keep the model's rolling stop. Red lights don't need " +
+                                       "it. The first time, it downloads a small sign detector (about 30 MB). Experimental: at night " +
+                                       "it can miss signs, and a missed sign gets the model's rolling stop.")
+
+
+def stop_sign_camera_description() -> str:
+  status = ui_state.params.get("StopSignCameraStatus") or ""
+  return tr(STOP_SIGN_CAMERA_DESCRIPTION) + (f"\n\n{tr('Status')}: {status}" if status else "")
+
+
 def stop_distance_label(ft: int) -> str:
   """StopSignDistance is whole feet; shown in meters on metric."""
   if ui_state.is_metric:
@@ -78,6 +89,10 @@ class CruiseLayout(Widget):
       label_callback=stop_distance_label,
       inline=True,
       switch=Switch("StopSignAssist", False, tr("Off")))
+    self.stop_sign_camera_toggle = toggle_item_sp(
+      title=tr("Confirm Stop Signs with Camera"),
+      description=stop_sign_camera_description,
+      param="StopSignCamera")
 
     self.custom_acc_toggle = toggle_item_sp(
       title=tr("Custom ACC Speed Increments"),
@@ -110,6 +125,7 @@ class CruiseLayout(Widget):
       self.scc_m_toggle,
       self.curve_speed.item,
       self.stop_sign_control,
+      self.stop_sign_camera_toggle,
       self.sla_settings_button,
       self.custom_acc_toggle,
       self.custom_acc_short_increment,
@@ -163,6 +179,7 @@ class CruiseLayout(Widget):
 
     # needs openpilot longitudinal: ICBM can't hold the car at a stop
     self.stop_sign_control.action_item.set_enabled(has_long)
+    self.stop_sign_camera_toggle.action_item.set_enabled(has_long and ui_state.params.get_bool("StopSignAssist"))
     self.curve_speed.update_state(has_long or has_icbm)
 
     show_custom_acc_desc = False

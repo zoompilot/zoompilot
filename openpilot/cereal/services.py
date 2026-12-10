@@ -108,6 +108,7 @@ _services: dict[str, tuple] = {
   "livestreamNarrowRoadEncodeData": (False, 20., None, QueueSize.MEDIUM),
   "livestreamCabinEncodeData": (False, 20., None, QueueSize.MEDIUM),
   "customReservedRawData0": (True, 0.),
+  "customReservedRawData1": (True, 4.),  # zoompilot stopsignd: stop signs seen by the road cameras
   "customReserved19": (True, 4., 1),  # liveTorqueParametersSP, published by torqued_ext
 }
 SERVICE_LIST = {name: Service(*vals) for

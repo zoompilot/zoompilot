@@ -39,6 +39,9 @@ from enum import IntEnum
 import numpy as np
 
 PARAM = "StopSignAssist"
+CAMERA_PARAM = "StopSignCamera"     # confirm stop signs with the road cameras (stopsignd) before braking for one
+CAMERA_MEMORY = 6.0                  # s a camera sighting confirms a sign stop for (it often sees the sign before the
+                                     # model slows for it, and the sign leaves its view near the line)
 DISTANCE_PARAM = "StopSignDistance"  # whole feet before the line: -3 (creep 3 ft past) to 5
 DISTANCE_MIN_FT, DISTANCE_MAX_FT = -3, 5
 FT_TO_M = 0.3048
@@ -266,8 +269,11 @@ class StopSignAssist:
     self.params_frames = max(int(round(PARAMS_PERIOD / dt)), 1)
     self.frame = 0
     self.toggle = False
+    self.camera_required = False   # Confirm Stop Signs (StopSignCamera)
     self._read_params()
     self.enabled = False
+    self.clock = 0.0               # s, this feature's own time (update calls x dt)
+    self.camera_seen_t = -1e9      # when stopsignd last confirmed a stop sign
     self.reset()
 
   def refresh(self) -> None:
@@ -280,6 +286,7 @@ class StopSignAssist:
     if self.params is None:
       return
     self.toggle = self.params.get_bool(PARAM)
+    self.camera_required = self.params.get_bool(CAMERA_PARAM)
     self.stop_margin = margin_from_feet(self.params.get(DISTANCE_PARAM, return_default=True))
 
   def fill(self, msg) -> None:
@@ -293,6 +300,7 @@ class StopSignAssist:
     msg.shouldStop = bool(self.should_stop)
     msg.kind = int(self.kind)
     msg.softening = bool(self.soften_ok)
+    msg.cameraConfirmed = bool(self.camera_confirmed)
 
   def reset(self):
     self.state = State.IDLE
@@ -310,6 +318,7 @@ class StopSignAssist:
     self.cooldown_until = 0.0
     self.overriding = False        # the driver's foot is on the gas (zoompilot long paused, still engaged)
     self.soften_ok = False         # this frame, the model's braking may be eased toward this feature's
+    self.camera_ok = False         # this stop's sign has been confirmed by the cameras
     self.slowed = False            # this stop has had the car under V_CREEP_GAS
     self.confirm = 0
     self.dip_visible = False
@@ -358,12 +367,22 @@ class StopSignAssist:
     self.enabled = enabled
     self.a_target, self.should_stop = 0.0, False
     self.soften_ok = False
+    self.clock += dt
     out = self._update(enabled, long_active, v_ego, standstill, gas_pressed, model, lead, dt, a_ego, engaged)
     if out is not None and self.state in (State.TRACKING, State.HOLDING) and (self.braking or self.state == State.HOLDING):
       lead_before = lead is not None and getattr(lead, 'status', False) and lead.dRel < self.remaining + SOFTEN_LEAD_CLEAR
       at_or_before_model = self.kind == Kind.SIGN or self.stop_margin >= 0.0
       self.soften_ok = not lead_before and at_or_before_model
     return out
+
+  def camera_saw_sign(self) -> None:
+    """stopsignd confirmed a stop sign in view."""
+    self.camera_seen_t = self.clock
+
+  @property
+  def camera_confirmed(self) -> bool:
+    """A sign stop may be braked for: Confirm Stop Signs is off, or the cameras saw the sign (for this stop)."""
+    return not self.camera_required or self.camera_ok
 
   def soften_model(self, a_model: float, should_stop_model: bool) -> tuple[float, bool]:
     """The model's (e2e) request, eased toward this stop's own while soften_ok (see SOFTEN_MAX)."""
@@ -436,6 +455,7 @@ class StopSignAssist:
         self.light_lost = 0
         self.proven = dip.kind is not None
         self.slowed = False
+        self.camera_ok = self.clock - self.camera_seen_t <= CAMERA_MEMORY  # seen just before it latched counts
 
     elif self.state == State.TRACKING:
       if v_ego > STOPPED_V:
@@ -449,6 +469,7 @@ class StopSignAssist:
           self.kind = Kind.SIGN  # once a rolling stop shows, it's a sign for good
         self.proven = self.proven or dip.kind is not None
       # else: sign out of view -> keep the remembered target (dead reckoning)
+      self.camera_ok = self.camera_ok or self.clock - self.camera_seen_t <= CAMERA_MEMORY
 
       if self.kind == Kind.LIGHT:
         # a light is only honored while the model still plans to stop for it: never remembered
@@ -475,12 +496,14 @@ class StopSignAssist:
       settled = v_ego < SETTLED_V or standstill
       lead_close = lead is not None and getattr(lead, 'status', False) and lead.dRel < STALL_LEAD_D
       self.stall_t = self.stall_t + dt if stopped and d < STOP_ZONE and not lead_close else 0.0
+      if not self.proven or (self.kind == Kind.SIGN and not self.camera_confirmed):
+        # a slowdown not yet shown to be a stop, or (Confirm Stop Signs on) a sign the cameras haven't seen:
+        # watch it, never brake or hold for it. The model's own rolling stop stands.
+        self.a_prev = None
+        return None
       if (settled and d < STOP_DONE) or (stopped and self.stall_t >= STALL_TIME):
         self.state = State.HOLDING
         self.hold_t = 0.0
-      elif not self.proven:
-        self.a_prev = None
-        return None  # a slowdown not yet shown to be a stop: watch it, never brake for it
       else:
         # steer onto the stop curve from where the car will be once this command lands
         v_pred = max(v_ego + a_ego * self.lag, 0.0)
