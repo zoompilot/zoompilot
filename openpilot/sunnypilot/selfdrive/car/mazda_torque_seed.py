@@ -12,6 +12,13 @@ from openpilot.common.swaglog import cloudlog
 MAZDA_STEER_TO_ZERO_TORQUE_TUNE = 2.0  # FLOAT param; the tune fitted to the 2022+ EPS (latcontrol_torque_v2.py)
 
 
+def keeps_torque_settings(CP: structs.CarParams) -> bool:
+  """The angle EPS in angle mode: it steers by torque again once angle mode is off, so its torque-control toggles
+  (Enforce Torque Control, NNLC, the jerk-aware controller) outlast the angle drive instead of being cleared as on a
+  car that is never torque-steered. Everything that reads them gates on steerControlType itself."""
+  return CP.brand == "mazda" and bool(CP.flags & MazdaFlags.ANGLE_EPS)
+
+
 def seed_mazda_torque_defaults(CP: structs.CarParams, params: Params | None = None) -> None:
   """One-time: default the torque-control stack ON for Mazdas on the measured EPS hardware.
 
@@ -28,6 +35,9 @@ def seed_mazda_torque_defaults(CP: structs.CarParams, params: Params | None = No
     params = Params()
 
   if CP.brand != "mazda" or not (CP.flags & MazdaFlags.EPS_HW):
+    return
+  # the angle EPS keeps the hardware flag but steers by angle: nothing here applies to it
+  if CP.steerControlType != structs.CarParams.SteerControlType.torque:
     return
   if params.get("MazdaTorqueTuneSeeded") != MAZDA_STEER_TO_ZERO_TORQUE_TUNE:
     params.put("TorqueControlTune", MAZDA_STEER_TO_ZERO_TORQUE_TUNE, block=True)  # controlsd reads it at startup

@@ -14,18 +14,40 @@ from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.sunnypilot.mads.mads import SET_SPEED_BUTTONS
 from opendbc.sunnypilot.car.stock_ecu import ENGAGES_NORMALLY
 from openpilot.common.params import Params
+from openpilot.common.realtime import DT_CTRL
 from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import FAILED_KEY
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 
 EventName = log.OnroadEvent.EventName
+EPS_FLASH_LOCK_KEY = "EpsFlashLock"    # sunnypilot/system/eps_flash: a flash or restore not finished
 EventNameSP = custom.OnroadEventSP.EventName
 EventNameZP = custom.OnroadEventZP.EventName
 GearShifter = structs.CarState.GearShifter
 StockEcuState = custom.CarStateZP.StockEcuState
 ButtonType = structs.CarState.ButtonEvent.Type
+AngleEpsCause = custom.CarStateZP.AngleEps.Cause
 
 # A cruise drop this long after the driver's brake, cancel press or main-off is the car's own.
 MAZDA_OWN_CANCEL_FRAMES = 50  # 0.5 s of carState
+# the angle EPS's reference check refusing DRIVE this long, in a row, asks for a restart
+ANGLE_EPS_RESTART_FRAMES = round(5. / DT_CTRL)
+# A tracking trip holds its alert this long: longer than the ~3.5 s between the trips of an output
+# that stays stuck (1.5 s to trip, 1 s blocked, the re-arm), so a stuck output is one alert.
+ANGLE_EPS_TRACKING_HOLD_FRAMES = round(5. / DT_CTRL)
+# DRIVE ending on the sender's side (the panda refused it, the EPS never steered, its target clamp)
+# retries by itself; this many times within the window is no longer a one-off. The alert holds until
+# the window passes with no new one.
+ANGLE_EPS_DROP_COUNT = 3
+ANGLE_EPS_DROP_WINDOW_FRAMES = round(10. / DT_CTRL)
+ANGLE_EPS_DROP_CAUSES = (AngleEpsCause.pandaRefused, AngleEpsCause.notRunning, AngleEpsCause.targetClamp)
+# the feedback's causes nothing on the car fixes: which side to update, or the calibration
+ANGLE_EPS_PERMANENT_EVENTS = {
+  AngleEpsCause.buildOld: EventNameZP.angleEpsBuildOld,
+  AngleEpsCause.buildNew: EventNameZP.angleEpsBuildNew,
+  AngleEpsCause.calUnknown: EventNameZP.angleEpsCalUnknown,
+  AngleEpsCause.calInvalid: EventNameZP.angleEpsCalInvalid,
+  AngleEpsCause.protocol: EventNameZP.angleEpsProtocol,
+}
 
 
 
@@ -44,8 +66,20 @@ class CarSpecificEventsSP:
     self.cruise_prev = False
     self.driver_cancel_frames = 0
     self.stock_ecu_prev = StockEcuState.notNeeded
+    # frames in a row the angle EPS's reference check has refused DRIVE (angleEpsRestartRequired)
+    self.angle_ref_check_frames = 0
+    self.angle_frame = 0
+    self.angle_cause_prev = AngleEpsCause.none
+    self.angle_feedback_cause_prev = AngleEpsCause.none
+    self.angle_tracking_frame: int | None = None   # the last tracking trip
+    self.angle_drop_frames: list[int] = []         # the sender's drops within the window
+    self.angle_drop_alert = False
+    params = params or Params()
     # set by the stop that ended the last session; selfdrived starts fresh every session
-    self.stock_cruise_failed = (params or Params()).get_bool(FAILED_KEY)
+    self.stock_cruise_failed = params.get_bool(FAILED_KEY)
+    # an EPS flash or restore from the developer page that has not ended with the expected image
+    # (sunnypilot/system/eps_flash): no Mazda steering until it is finished, read once per session
+    self.eps_flash_locked = params.get_bool(EPS_FLASH_LOCK_KEY)
 
   def update(self, CS: structs.CarState, events: Events, CS_SP, mads_enabled_toggle: bool = False, mads_enabled: bool = False):
     events_sp = CarEventsSP()
@@ -72,13 +106,25 @@ class CarSpecificEventsSP:
             events.remove(EventName.resumeRequired)
 
     elif self.CP.brand == 'mazda':
-      if self.CP.flags & MazdaFlags.STEER_TO_ZERO_EPS and events.has(EventName.steerTempUnavailable):
-        # steerFaultTemporary on this EPS is the non-delivery latch reporting a sustained
+      if self.eps_flash_locked:
+        events.add(EventName.steerUnavailable)
+        events_sp.zp.add(EventNameZP.angleEpsFlashLocked)
+      if events.has(EventName.steerTempUnavailable) and self.steer_fault_silent(CS_SP):
+        # steerFaultTemporary on the torque EPS is the non-delivery latch reporting a sustained
         # road-speed block. The latch has already zeroed the command, so there is nothing
         # for a soft disable to protect; it only costs MADS its lateral after 3 s and
         # shouts at the driver. Keep the banner, drop the escalation.
         events.remove(EventName.steerTempUnavailable)
         events.add(EventName.steerTempUnavailableSilent)
+      elif (self.CP.steerControlType == structs.CarParams.SteerControlType.angle and
+            events.has(EventName.steerTempUnavailableSilent) and not self.steer_fault_silent(CS_SP)):
+        # Upstream goes silent for a fault that rose at a standstill or near a press, and stays silent
+        # while it lasts. The angle EPS's faults are not the driver's, and all but a self-clearing one
+        # can last indefinitely (the reference check from a stop): the full alert, as at speed.
+        events.remove(EventName.steerTempUnavailableSilent)
+        events.add(EventName.steerTempUnavailable)
+      if self.CP.steerControlType == structs.CarParams.SteerControlType.angle:
+        self.update_angle_eps(CS_SP, events_sp)
       if self.CP.openpilotLongitudinalControl:
         # The car dropping out of cruise on its own is silent otherwise: pcmDisable only chimes. At
         # a stop that means the brakes let go with nobody told (route 98673c0899e64dff/00000189
@@ -101,6 +147,69 @@ class CarSpecificEventsSP:
 
     self.update_stock_ecu(CS, CS_SP, events_sp)
     return events_sp
+
+  def steer_fault_silent(self, CS_SP) -> bool:
+    """Whether a Mazda's steerFaultTemporary may go behind the silent banner. The torque EPS with the
+    steer-to-zero firmware: always (its non-delivery latch). The angle EPS: only while the car side says
+    the fault rests on a cause the EPS clears by itself within 5 s (CarStateZP.angleEps.faultSelfClearing).
+    Every other angle fault can last indefinitely and gets upstream's steerTempUnavailable, even where
+    upstream itself would have gone silent."""
+    if self.CP.steerControlType == structs.CarParams.SteerControlType.torque:
+      return bool(self.CP.flags & MazdaFlags.STEER_TO_ZERO_EPS)
+    return CS_SP.zoompilot.angleEps.faultSelfClearing
+
+  def update_angle_eps(self, CS_SP, events_sp: EventsSP) -> None:
+    """The Mazda angle EPS (opendbc car/mazda/angle.py). What its carstate turns into steer faults
+    reaches the driver through upstream's events: steerFaultTemporary (steerTempUnavailable; the silent
+    one only for a self-clearing cause, steer_fault_silent), steerFaultPermanent (steerUnavailable).
+    These say what those cannot:
+    - the reference check refusing DRIVE for 5 s: only a new reference (a restart) clears it;
+    - an EPS build or calibration this side does not speak, a calibration the EPS refuses, or a
+      feedback frame that breaks the protocol: steerUnavailable's "restart" will not help, the
+      driver has to update or reflash one side;
+    - the tracking monitor dropping DRIVE (the EPS's output not following its target): the sender
+      retries every ~3.5 s and raises no fault, so a stuck output is otherwise never shown;
+    - DRIVE ending on the sender's side again and again (panda refused, EPS not steering, target
+      clamp): each retries by itself and raises no fault either;
+    - the EPS re-initialising its own state (stateFault): once per occurrence.
+    A call gap (callGap) is logged in CarStateZP only. All of them are keyed on causes that the
+    stock LKAS gate (a stop, its 3 s re-arm, a driver override) does not produce."""
+    angle_eps = CS_SP.zoompilot.angleEps
+    cause, feedback_cause = angle_eps.cause.raw, angle_eps.feedbackCause.raw
+    self.angle_frame += 1
+
+    if feedback_cause == AngleEpsCause.refCheck:
+      self.angle_ref_check_frames += 1
+    else:
+      self.angle_ref_check_frames = 0
+    if self.angle_ref_check_frames >= ANGLE_EPS_RESTART_FRAMES:
+      events_sp.zp.add(EventNameZP.angleEpsRestartRequired)
+
+    if feedback_cause in ANGLE_EPS_PERMANENT_EVENTS:
+      events_sp.zp.add(ANGLE_EPS_PERMANENT_EVENTS[feedback_cause])
+
+    # the sender's cause holds from a DRIVE ending until DRIVE resumes: a new one is an edge
+    new_cause = cause != self.angle_cause_prev
+    if new_cause and cause == AngleEpsCause.tracking:
+      self.angle_tracking_frame = self.angle_frame
+    if self.angle_tracking_frame is not None and self.angle_frame - self.angle_tracking_frame < ANGLE_EPS_TRACKING_HOLD_FRAMES:
+      events_sp.zp.add(EventNameZP.angleEpsTracking)
+
+    if new_cause and cause in ANGLE_EPS_DROP_CAUSES:
+      self.angle_drop_frames.append(self.angle_frame)
+    self.angle_drop_frames = [f for f in self.angle_drop_frames if self.angle_frame - f < ANGLE_EPS_DROP_WINDOW_FRAMES]
+    if len(self.angle_drop_frames) >= ANGLE_EPS_DROP_COUNT:
+      self.angle_drop_alert = True
+    elif not self.angle_drop_frames:
+      self.angle_drop_alert = False
+    if self.angle_drop_alert:
+      events_sp.zp.add(EventNameZP.angleEpsNotSteering)
+
+    if feedback_cause == AngleEpsCause.stateFault and self.angle_feedback_cause_prev != AngleEpsCause.stateFault:
+      events_sp.zp.add(EventNameZP.angleEpsStateFault)
+
+    self.angle_cause_prev = cause
+    self.angle_feedback_cause_prev = feedback_cause
 
   def update_stock_ecu(self, CS: structs.CarState, CS_SP, events_sp: EventsSP) -> None:
     """Also run by selfdrived before it initializes: card reports the takeover from its first

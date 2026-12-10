@@ -13,6 +13,8 @@ repo; a `tools/mazda_long/...` path in these notes is relative to that repo.
   STEER_MAX, the EPS's LKAS state machine (start-up hold, refusal alert), the low-speed gain,
   camera ERR_BIT_1 history, the camera's own TJA/CTS state, the bus-2 camera press and the TJA
   button as the MADS switch
+- mazda-angle-eps.md: the openpilot side of the angle EPS (research firmware, not on a car):
+  controller selection, saturation, events, the angleEps log fields
 - mazda-fingerprinting.md: VIN decode table and the EPS-swap fallback
 - mads.md: the two lateral machines, engaging with the brake held in pause mode
 - lateral-tune.md: v0/v1/v2 lineage, the v2 mechanisms and their attribution, the

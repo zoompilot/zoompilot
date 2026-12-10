@@ -529,7 +529,7 @@ struct CustomReserved18 @0xc86a3d38d13eb3ef {
 # zoompilot: the liveTorqueParametersSP message (torqued_ext), on the last of sunnypilot's
 # reserved slots so log.capnp's Event union stays untouched. The service is customReserved19.
 struct CustomReserved19 @0xa4f1eb3323f5f582 {
-  version @0 :Int32;               # torqued VERSION, keys the cache restore with CarParamsPrevRoute
+  version @0 :Int32;               # torqued VERSION, keys the cache restore with the cached CarParams
   speedBinCenters @1 :List(Float32);
   speedBinLatAccelFactors @2 :List(Float32);
   speedBinFrictions @3 :List(Float32);
@@ -616,6 +616,16 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     stockLkasArming @10;
     stockCruiseFailed @11;
     speedAssistSwitched @12;
+    angleEpsRestartRequired @13;
+    angleEpsTracking @14;
+    angleEpsNotSteering @15;
+    angleEpsStateFault @16;
+    angleEpsBuildOld @17;
+    angleEpsBuildNew @18;
+    angleEpsCalUnknown @19;
+    angleEpsCalInvalid @20;
+    angleEpsProtocol @21;
+    angleEpsFlashLocked @22;
   }
 }
 
@@ -635,10 +645,76 @@ struct CarStateZP @0xc879af11c43cb400 {
   # other process reads it here instead of CarParamsSP.pcmCruiseSpeed. unset is a log from
   # before the field: readers fall back to that boot flag.
   icbmActivation @4 :IcbmActivation;
+  # An EPS that steers by angle behind a mode handshake (the Mazda angle EPS, opendbc
+  # car/mazda/angle.py), on the brands whose carstate has one. Default on every other car.
+  angleEps @5 :AngleEps;
+
+  struct AngleEps {
+    # why the car side is not sending a steering angle while lateral is active (the controller's
+    # AngleSender.cause): none while steering or while lateral is inactive; in between it holds
+    # the reason the last DRIVE ended until DRIVE resumes
+    cause @0 :Cause;
+    # the EPS's own reason code from its latest feedback frame (the EPS protocol's REASON),
+    # raw, so codes added by a later EPS revision are logged before this side names them
+    epsReason @1 :UInt8;
+    # the EPS's authority table has limited its output for about 0.5 s (AUTH_CLIP)
+    authorityLimited @2 :Bool;
+    # why DRIVE would not be available on the feedback's side alone (AngleFeedback.cause),
+    # whether lateral is active or not: cause goes to none as soon as a steer fault drops
+    # latActive, this one stays (noTelemetry while the EPS is in its stock mode)
+    feedbackCause @3 :Cause;
+    # the car side's steerFaultTemporary from the angle path rests only on a cause the EPS clears by
+    # itself (opendbc CarState.angle_fault_self_clearing: a call gap or a state fault, under 5 s):
+    # the only angle fault the silent banner may carry
+    faultSelfClearing @4 :Bool;
+    # the EPS's engage-seed count (page TBAR's SEEDS, low byte, AngleFeedback.seeds); 0 until the
+    # first TBAR page of the drive
+    seeds @5 :UInt8;
+    # the steering delay of the EPS firmware the IDENT page names (opendbc
+    # AngleFeedback.steer_actuator_delay), s; 0 while unknown: before the first IDENT page, on a
+    # firmware this side refuses or has no number for, after a permanent fault. lagd starts from it
+    # in place of CarParams.steerActuatorDelay, the longest of them, and keys its cache on the firmware
+    steerActuatorDelay @6 :Float32;
+    # that firmware: the BUILD and CAL_ID of the latest IDENT page whose pair this side accepts, 0
+    # until the first one
+    firmwareBuild @7 :UInt8;
+    firmwareCalId @8 :UInt16;
+
+    # opendbc angle.Cause, mapped by name (card_ext.py); a cause this schema does not name yet
+    # (a later EPS revision) is logged as other; the EPS's own code is in epsReason either way
+    enum Cause {
+      none @0;
+      noTelemetry @1;
+      build @2;
+      epsFault @3;
+      angleInvalid @4;
+      speedInvalid @5;
+      speedUnknown @6;
+      speedMismatch @7;
+      refPending @8;
+      refCheck @9;
+      targetClamp @10;
+      pandaRefused @11;
+      notRunning @12;
+      other @13;
+      callGap @14;
+      stateFault @15;
+      calUnknown @16;
+      tracking @17;
+      buildOld @18;
+      buildNew @19;
+      calInvalid @20;
+      protocol @21;
+      plausibility @22;
+      yawCheck @23;
+      senderCheck @24;
+    }
+  }
+
   # The stock cruise's own distance setting in dash bars (1 closest), where it follows the wheel's
   # distance buttons itself while openpilot drives (Mazda's live radar under the radar race); 0
   # where it does not, or while it shows none. selfdrived sets the personality from it.
-  stockGapBars @5 :UInt8;
+  stockGapBars @6 :UInt8;
 
   enum IcbmActivation {
     unset @0;

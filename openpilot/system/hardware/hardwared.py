@@ -200,6 +200,12 @@ def hw_state_thread(end_event, hw_queue):
     time.sleep(DT_HW)
 
 
+def eps_page_holds(heartbeat, now: float, fresh_s: float = 3.0) -> bool:
+  """The EPS firmware page is on screen: its heartbeat (time.monotonic) is at most fresh_s old. A UI that died or
+  left the page stops it, so the hold cannot outlive the page."""
+  return isinstance(heartbeat, (int, float)) and 0.0 <= now - heartbeat < fresh_s
+
+
 def hardware_thread(end_event, hw_queue) -> None:
   system_stats = LinuxSystemStats() if sys.platform == "linux" else None
   pm = messaging.PubMaster(['deviceState'])
@@ -269,8 +275,9 @@ def hardware_thread(end_event, hw_queue) -> None:
     pandaStates = sm['pandaStates']
     peripheralState = sm['peripheralState']
 
-    # handle requests to cycle system started state
-    if ext.update(started_ts is not None, onroad_conditions["ignition"]):
+    # handle requests to cycle system started state; the EPS firmware page holds offroad once its hand-back is done
+    eps_page = eps_page_holds(params.get("EpsFlashPage"), time.monotonic())
+    if ext.update(started_ts is not None, onroad_conditions["ignition"], eps_page):
       offroad_cycle_count = sm.frame
     onroad_conditions["not_onroad_cycle"] = (sm.frame - offroad_cycle_count) >= ONROAD_CYCLE_TIME * SERVICE_LIST['pandaStates'].frequency
 
@@ -377,6 +384,12 @@ def hardware_thread(end_event, hw_queue) -> None:
     startup_conditions["device_temp_engageable"] = thermal_status < ThermalStatus.overheated
 
     startup_conditions["not_flashing_chestnut"] = not chestnut.flashing
+    startup_conditions["not_flashing_eps"] = not params.get_bool("EpsFlashSession")
+    # the EPS firmware page holds the device offroad while it is on screen (its heartbeat, at most 3 s old)
+    # also an onroad condition: opened while parked onroad, the page takes the device offroad like Force Offroad
+    # (startup conditions are only read before the start)
+    startup_conditions["not_on_eps_page"] = not ext.eps_page_held
+    onroad_conditions["not_on_eps_page"] = not ext.eps_page_held
 
     # user-forced status
     offroad_mode = params.get_bool("OffroadMode")

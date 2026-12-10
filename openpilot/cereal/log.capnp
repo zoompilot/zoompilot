@@ -1230,6 +1230,8 @@ struct DriverAssistance {
 
 struct LateralManeuverPlan {
   desiredCurvature @0 :Float32;  # 1/m
+  torque @1 :Float32;            # actuators.torque, used while torqueOverride (steering excitation mode)
+  torqueOverride @2 :Bool;
 }
 
 struct LongitudinalPlan @0xe00b5b3eba12876c {

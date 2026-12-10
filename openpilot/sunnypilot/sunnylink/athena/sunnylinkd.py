@@ -59,10 +59,17 @@ BLOCKED_PARAMS = {
   "AdbEnabled",
   "CompletedSunnylinkConsentVersion",
   "CompletedTrainingVersion",
+  "EpsFlashCommand",  # EPS flashing is started from the device's own page only (sunnypilot/system/eps_flash)
+  "EpsFlashLock",
+  "EpsFlashPage",
+  "EpsFlashSession",  # set, it holds the device offroad and manager's shutdown waits on it
+  "EpsFlashStatus",
   "GithubUsername",  # Could grant SSH access
   "GithubSshKeys",   # Direct SSH key injection
   "HasAcceptedTerms",
   "HasAcceptedTermsSP",
+  "LateralExcitationMode",  # developer test modes: offroad-only on the device, manager stops their daemon mid-run
+  "LateralManeuverMode",
   "OnroadCycleRequested",      # Prevent remote cycle trigger
   "ParamsVersion",         # Device-managed version counter
 }
@@ -86,6 +93,12 @@ ONROAD_CYCLE_PARAMS = {
   "ToyotaEnforceStockLongitudinal",
   "ToyotaStopAndGoHack",
   "ToyotaTSS2Smooth",
+}
+
+# Written offroad only. IsEngaged follows selfdriveState alone, so it misses MADS-only lateral, and a cycle
+# then drops steering mid-drive; onroad the device's own toggle, which checks MADS too, is the way.
+OFFROAD_ONLY_PARAMS = {
+  "MazdaEpsAngleMode",  # the angle EPS's steering mode, read at fingerprint (not on the sunnylink settings page)
 }
 
 
@@ -273,6 +286,9 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
       cloudlog.warning(f"sunnylinkd.saveParams.blocked: Attempted to modify blocked parameter '{key}'")
       continue
     key = REDIRECTED_PARAMS.get(key, key)
+    if key in OFFROAD_ONLY_PARAMS and not Params().get_bool("IsOffroad"):
+      cloudlog.warning(f"sunnylinkd.saveParams.blocked: {key} while onroad")
+      continue
     if key in PLAIN_TEXT_PARAMS:
       value = base64.b64encode(value.encode()).decode()
 

@@ -164,7 +164,9 @@ class TorqueBar(Widget):
 
   def _update_state(self):
     # torque line
-    if ui_state.sm['controlsState'].lateralControlState.which() in ('angleState', 'curvatureState'):
+    # zoompilot: an angle EPS that reports its delivered torque against a rail shows that instead
+    if ui_state.sm['controlsState'].lateralControlState.which() in ('angleState', 'curvatureState') and \
+       not ui_state.eps_torque_reported:
       controls_state = ui_state.sm['controlsState']
       car_state = ui_state.sm['carState']
       vehicle_parameters = ui_state.sm['vehicleParameters']
