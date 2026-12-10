@@ -443,7 +443,7 @@ class TestTiciModelsPanel(UITest):
     self.ui_state.chestnut_present = False
     with jetlink(present=True, enabled=True), mock.patch.object(jetlink_adapter, 'model_state', return_value='ready'):
       layout = self._layout()
-      assert layout._bundle_to_node(bundle, noted=True).data['display_name'] == "Cinque Terre V3 · ready on Jetson"
+      assert layout._bundle_to_node(bundle, noted=True).data['display_name'] == "Cinque Terre V3 · ready on device"
       assert layout._bundle_to_node(bundle).data['display_name'] == "Cinque Terre V3"
 
   def test_the_note_says_what_the_switch_is_waiting_for(self):

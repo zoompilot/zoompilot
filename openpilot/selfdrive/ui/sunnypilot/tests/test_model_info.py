@@ -137,7 +137,7 @@ class TestAChestnutArrivingMidRender(OpenpilotTestCase):
 
   def test_each_reader_answers_from_the_snapshot_it_read(self):
     for call, expected in ((lambda: model_info.default_model("chestnut"), "jetlink's"),
-                           (accelerator_link.big_model_progress, ("build", 0.5, "building")),
+                           (lambda: accelerator_link.big_model_task().title, "building"),
                            (model_info.carrying_model, ("accelerator", "big", "big"))):
       self.reads = 0
       assert call() == expected

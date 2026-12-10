@@ -858,21 +858,33 @@ class TestAcceleratorProgressRenders:
     active, header, info = self._info(stage, 0.42)
     assert active and header and info
 
+  def _task(self, stage, frac=0.0, msg='', drops=0, mode='usb'):
+    """The card's step, which replaces the provisioning line while jetlink works."""
+    from openpilot.selfdrive.ui.ui_state import ui_state
+    from openpilot.selfdrive.ui.sunnypilot.accelerator_link import big_model_task
+    saved = ui_state.jetlink
+    ui_state.jetlink = jetlink_status(present=True, mode=mode, progress={'stage': stage, 'frac': frac, 'msg': msg, 'drops': drops})
+    try:
+      return big_model_task()
+    finally:
+      ui_state.jetlink = saved
+
   def test_a_percentage_is_shown_while_working(self, params):
-    _, _, info = self._info('download', 0.42)
-    assert '42%' in info
+    task = self._task('download', 0.42)
+    assert task.frac == 0.42 and task.detail.startswith('42%')
 
   @pytest.mark.parametrize("stage, frac, msg, drops, mode, shown", [
     # a join has nothing to measure, and "getting ready" alone does not separate an
-    # unplugged Jetson from one six seconds from ready
-    ('connect', 0.0, 'waiting for jetlink', 0, 'usb', 'waiting for jetlink'),
-    ('download', 0.45, 'downloading', 0, 'usb', 'downloading 45%'),
+    # unplugged device from one six seconds from ready
+    ('connect', 0.0, 'waiting for jetlink', 0, 'usb', ('connect', 'waiting for jetlink')),
+    ('download', 0.45, 'downloading', 0, 'usb', ('downloading', '45%')),
     # jetlink counts the drops; the card names the cable, and on iOS the phone app too
-    ('connect', 0.0, 'reconnecting', 2, 'usb', 'reconnecting, check cable (2 drops)'),
-    ('connect', 0.0, 'waiting for jetlink', 3, 'ios', 'waiting for jetlink, check cable or app (3 drops)'),
+    ('connect', 0.0, 'reconnecting', 2, 'usb', ('reconnecting', 'check cable | 2x')),
+    ('connect', 0.0, 'waiting for jetlink', 3, 'ios', ('reconnecting', 'check cable or app | 3x')),
   ])
-  def test_the_line_is_jetlinks_message(self, params, stage, frac, msg, drops, mode, shown):
-    assert self._info(stage, frac, msg, drops, mode)[2] == shown
+  def test_the_card_names_the_step(self, params, stage, frac, msg, drops, mode, shown):
+    task = self._task(stage, frac, msg, drops, mode)
+    assert (task.title, task.detail) == shown
 
   def test_the_stand_in_is_named_while_the_pick_is_not_ready(self, params):
     assert self._info(enabled=True, model='ResAction Preview', standin='Cinque Terre V3')[1:] == \
@@ -1290,7 +1302,8 @@ class TestModelsPanelMici:
     from openpilot.selfdrive.ui.mici.widgets.button import BigButton
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models import ModelsLayoutMici
     layout = ModelsLayoutMici()
-    items = [item for item in layout.main_items[1:] if item is not layout.cancel_download_btn]
+    items = [item for item in layout.main_items[1:]
+             if item not in (layout.cancel_download_btn, layout.use_cellular_btn, layout.cancel_install_btn)]
     assert [item.text for item in items] == ["select model", "lane center assist",
                                              "lane turn desires", "steer delay",
                                              "camera offset", "jetlink", "smooth big model", "refresh models", "clear cache"]
