@@ -76,6 +76,7 @@ COOLDOWN_DIST = 20.0       # m after a completed stop with no re-trigger
 TAKEOVER_BP = [13.41, 20.12]          # m/s (30, 45 mph)
 TAKEOVER_D = [15.24, 22.86, 30.48]    # m (50, 75, 100 ft)
 A_MIN = -2.5               # m/s^2, firmest decel this feature will ask for
+A_LATCH_MAX = 3.0          # m/s^2, a stop first seen too close to make with less than this isn't one to brake for
 STOP_ZONE = 4.0            # m, inside this a car stopped short by something else still counts (STALL_TIME)
 STOP_DONE = 0.5            # m, close enough to the stop point to count as stopped at it
 STALL_TIME = 3.0           # s stopped short inside the zone (something else holds us) -> count it
@@ -98,7 +99,8 @@ FADE_P = 0.6
 FADE_D = FADE_P * V_FADE ** 2 / A_FADE   # m (~14 ft)
 FADE_C = V_FADE / FADE_D ** FADE_P
 TRACK_GAIN = 1.0           # 1/s, speed error (at the predicted speed) to accel
-V_BEHIND = 0.5             # m/s over the curve: take over early, the model's own slowdown isn't enough
+V_BEHIND = 0.0             # m/s over the curve: take over as soon as the car reaches it (the model's own
+                           # slowdown isn't enough); waiting any longer makes the catch-up firm
 J_BUILD = 1.5              # m/s^3, how fast this feature's braking may firm up
 J_RELEASE = 3.0            # m/s^3, ...and ease off: never hang on to braking it no longer needs
 
@@ -320,7 +322,10 @@ class StopSignAssist:
 
     if self.state == State.IDLE:
       self.confirm = min(self.confirm + 1, CONFIRM_MAX) if dip else max(self.confirm - 2, 0)
-      if dip and self.confirm >= CONFIRM_FRAMES:
+      d_stop = dip.x - self.stop_margin - v_ego * self.lag if dip else 0.0
+      if dip and v_ego ** 2 / (2.0 * max(d_stop, 0.1)) > A_LATCH_MAX:
+        self.confirm = 0  # first seen too close to stop for comfortably: leave it to the model
+      elif dip and self.confirm >= CONFIRM_FRAMES:
         self.state = State.TRACKING
         self.target_s = self.odom + dip.x - self.stop_margin
         self.target_age = 0.0
@@ -378,7 +383,9 @@ class StopSignAssist:
         v_pred = max(v_ego + a_ego * self.lag, 0.0)
         d_pred = d - v_ego * self.lag
         v_ref, slope = stop_profile(d_pred)
-        self.braking = self.braking or d <= takeover_distance(self.v_spotted) or v_pred > v_ref + V_BEHIND
+        # meets the curve: allow for the braking still building up (A_MAIN / J_BUILD) once it starts
+        v_meet, _ = stop_profile(d_pred - 0.5 * v_ego * A_MAIN / J_BUILD)
+        self.braking = self.braking or d <= takeover_distance(self.v_spotted) or v_pred > v_meet + V_BEHIND
         if not self.braking:
           self.a_prev = None
           return None  # the model's own slowdown is doing it: follow its curve

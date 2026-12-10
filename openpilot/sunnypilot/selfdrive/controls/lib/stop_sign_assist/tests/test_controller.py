@@ -365,3 +365,45 @@ def test_late_light_car_logged_stop():
   assert abs(ssa.remaining) < 0.3                  # on the point, not feet short
   assert -low[:, 1].min() < 1.2                    # no hard braking below 6 mph
   assert len(low) * DT > 3.0                       # 6 mph to stopped takes a few seconds, not one
+
+
+def test_stop_first_seen_too_close_is_left_alone():
+  # 2026-12-10 drive 00000008, 102 s: a "sign" latched 11.5 ft ahead at 12.5 mph (over 4 m/s^2 to make)
+  # and braked 1.2-1.5 m/s^2 until the driver hit the gas
+  ssa = StopSignAssist(DT, lag=0.35)
+  outs = [ssa.update(True, True, 5.6, False, False, plan(5.6, 5.0), no_lead()) for _ in range(20)]
+  assert ssa.state == State.IDLE and all(o is None for o in outs)
+  # the same stop seen from far enough to make gently still latches
+  ssa = StopSignAssist(DT, lag=0.35)
+  for _ in range(10):
+    ssa.update(True, True, 5.6, False, False, plan(5.6, 25.0), no_lead())
+  assert ssa.state == State.TRACKING
+
+
+def test_takes_over_when_it_reaches_the_curve():
+  # 2026-12-10 drive 00000008, 65 s: spotted 88 ft out at 15 mph with the model barely slowing. Taking over
+  # only at 50 ft, still at 14 mph, it asked up to 2.0 m/s^2. It should take over as the car meets the curve.
+  ssa = StopSignAssist(DT, lag=0.35)
+  for _ in range(10):
+    ssa.update(True, True, 6.8, False, False, plan(6.8, 26.0), no_lead())
+  assert ssa.state == State.TRACKING and ssa.proven
+  ssa.braking, ssa.a_prev = False, None
+  ssa.odom = ssa.target_s - 88 * 0.3048
+  v, a_car, hist, peak, took_over_ft = 6.8, -0.1, [-0.1 / 0.86] * 7, 0.0, None
+  for _ in range(600):
+    rem = ssa.remaining
+    out = ssa.update(True, True, v, v < 0.05, False, plan(v, None), no_lead(), a_ego=a_car)
+    if out is not None and took_over_ft is None:
+      took_over_ft = rem / 0.3048
+    cmd = out[0] if out else -0.15  # the model's own weak slowdown
+    if ssa.state == State.HOLDING:
+      cmd = min(cmd, -0.55)
+    hist.append(cmd)
+    a_car = 0.86 * hist.pop(0)
+    peak = max(peak, -a_car)
+    v = max(v + a_car * DT, 0.0)
+    if v == 0.0 and ssa.state == State.HOLDING:
+      break
+  assert took_over_ft is not None and took_over_ft > 60   # meets the curve well before 50 ft
+  assert peak < 1.6                                        # no 2 m/s^2 catch-up
+  assert abs(ssa.remaining) < 0.3
