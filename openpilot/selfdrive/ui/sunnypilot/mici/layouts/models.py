@@ -13,11 +13,11 @@ from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, Bi
 from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_selected_bundle
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
 from openpilot.selfdrive.ui.ui_state import ui_state, device
-from openpilot.selfdrive.ui.sunnypilot.accelerator_link import (big_model_note, big_model_progress, big_model_task, cancel_target, fetch_state,
-                                                                 link_toggle_meaningful, standin_model, undated)
+from openpilot.selfdrive.ui.sunnypilot.accelerator_link import (big_model_note, big_model_task, cancel_target, fetch_state,
+                                                                 link_toggle_meaningful, standin_model)
 from openpilot.selfdrive.ui.sunnypilot.model_info import (active_source, big_model_state, bundles_for_source, carrying_model,
                                                            default_model_name, model_cache_size_mb, model_info, queued_name,
-                                                           refresh_in_progress, refresh_model_list)
+                                                           refresh_in_progress, refresh_model_list, undated)
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models_zp import ModelOptions
 from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import BigMultiParamToggleSP
 from openpilot.sunnypilot.jetlink_adapter import KEYS, PANEL_MODES
@@ -43,15 +43,6 @@ def _model_info() -> tuple[str, str, str]:
     big = get_selected_bundle(ui_state.params, "chestnut")
     carry_display = big.displayName if big else default_model_name("chestnut")
   active_text = (carry_display or active_name).lower()
-  provisioning = big_model_progress()
-  if provisioning is not None:
-    stage, frac, msg = provisioning
-    if stage == 'failed':
-      return active_text, tr("big model"), msg or tr("unavailable")
-    # "waiting for jetlink" says more than "connect 0%"; no percentage for a stage
-    # with nothing to measure
-    detail = msg or tr(stage)
-    return active_text, tr("big model"), f"{detail} {frac * 100:.0f}%" if frac > 0 else detail
   if standin := standin_model():
     # the last model the Jetson built drives until the pick is downloaded and built
     return active_text, tr("big model"), tr("{} for now").format(standin.lower())
@@ -121,9 +112,9 @@ class ModelsLayoutMici(NavScroller):
   def __init__(self):
     super().__init__()
     self.focused_widget = None
+    self._task = None
 
     self.current_model_info = CurrentModelInfo()
-    self._download_progress = "."
     self._download_frame = 0
     self._was_downloading = False
     self._selection_source: str | None = None
@@ -144,7 +135,7 @@ class ModelsLayoutMici(NavScroller):
                                                                            "Otherwise it waits for Wi-Fi."))
     self.use_cellular_btn.set_click_callback(self._confirm_cellular)
     self.cancel_install_btn = BigButton(tr("cancel"), description=tr("Stops installing this model and goes back\n" +
-                                                                       "to the one the Jetson has ready."))
+                                                                       "to the one the device has ready."))
     self.cancel_install_btn.set_click_callback(self._cancel_install)
 
     # the pills follow the param; locked onroad like the model buttons beside it: jetlink switches the link only parked
@@ -256,7 +247,7 @@ class ModelsLayoutMici(NavScroller):
                                               lambda: ui_state.params.put_bool(KEYS.cellular, True)))
 
   def _cancel_install(self):
-    if (ref := cancel_target()) is not None:
+    if (ref := cancel_target(big_model_task())) is not None:
       ui_state.params.put("ModelManager_DownloadRef", ref)
 
   def _refresh_models(self):
@@ -274,8 +265,9 @@ class ModelsLayoutMici(NavScroller):
     bundles = sorted(folders.get(folder_name, []), key=lambda b: b.index, reverse=True)
 
     btns = []
+    task = big_model_task() if source == "chestnut" else None
     for bundle in bundles:
-      note = big_model_note(bundle.ref, bundle.displayName) if source == "chestnut" else None
+      note = big_model_note(bundle.ref, bundle.displayName, task) if source == "chestnut" else None
       btn = BigButton(undated(bundle.displayName).lower(), value=note.lower() if note else "")
       btn.set_click_callback(lambda b=bundle: self._select_model(b))
       btns.append(btn)
@@ -298,19 +290,19 @@ class ModelsLayoutMici(NavScroller):
     self.select_model_btn.set_enabled(ui_state.is_offroad())
     self.cancel_download_btn.set_visible(False)
     self.use_cellular_btn.set_visible(fetch_state() == 'waiting_wifi')
+    # jetlink's step on the big pick, once a frame: the card and the cancel button read it
+    self._task = big_model_task()
     # the model manager takes a pick only parked
-    cancel_to = cancel_target()
-    self.cancel_install_btn.set_visible(cancel_to is not None and ui_state.is_offroad())
+    cancel_to = cancel_target(self._task) if ui_state.is_offroad() else None
+    self.cancel_install_btn.set_visible(cancel_to is not None)
     if cancel_to is not None:
       self.cancel_install_btn.set_value(f"{tr('back to')} {(standin_model() or '').lower()}")
     self.current_model_info.current_model_header._shimmer = False
-    self.current_model_info.info_header._shimmer = False
 
     manager = self.model_manager
     self._download_frame += 1
     should_update = self._download_frame % (gui_app.target_fps / 2) == 0
     if should_update:
-      self._download_progress = self._download_progress + "." if len(self._download_progress) < 3 else ""
       # present() and unavailable_reason() read sysfs, so they ride this half-second tick
       self.link_toggle.refresh()
       self.link_toggle.set_visible(link_toggle_meaningful())
@@ -396,7 +388,7 @@ class ModelsLayoutMici(NavScroller):
   def _show_big_model_task(self, info: CurrentModelInfo) -> None:
     """jetlink's work on the big pick in the small model's download card: the step
     as the header, the pick, a bar and one short line, so it reads at a glance."""
-    if (task := big_model_task()) is None:
+    if (task := self._task) is None:
       return
     color = TONE_COLORS.get(task.tone, HEADER_COLOR)
     info.current_model_header.set_text(task.title)

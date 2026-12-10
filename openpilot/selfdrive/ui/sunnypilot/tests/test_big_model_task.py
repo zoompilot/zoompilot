@@ -4,7 +4,7 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-The models card while a big model is on its way to the Jetson: what each of
+The models card while a big model is on its way to the device: what each of
 jetlink's steps reads as on the comma 4's small screen, and the two buttons
 that come with it.
 """
@@ -80,34 +80,40 @@ class TestTheCard(CardTest):
     self.link(fetch=fetching('offline'), progress={'stage': 'waiting', 'frac': 0.0, 'msg': '', 'code': 'waiting_for_host'})
     assert (self.task().title, self.task().detail) == ("paused", "no internet")
 
-  def test_the_jetsons_build_is_a_step_of_its_own(self):
+  def test_the_comma_measures_its_own_speed(self):
+    # the provisioning run's download carries the speed jetlink measured
+    self.link(progress={'stage': 'download', 'frac': 0.5, 'msg': '', 'code': 'downloading',
+                        'args': {'got_mb': 235, 'total_mb': 470, 'speed': 5 << 20}})
+    assert self.task().detail == "50% | 5.0 MB/s | 47 s"
+
+  def test_the_devices_build_is_a_step_of_its_own(self):
     self.link(progress={'stage': 'build', 'frac': 0.4, 'msg': '', 'code': 'build', 'args': {'eta_s': 170}})
     task = self.task()
     assert (task.title, task.detail) == ("building", "40% | 3 min")
 
   def test_downloaded_says_what_comes_next(self):
     self.link(downloaded=True)
-    assert (self.task().title, self.task().detail) == ("downloaded", "sends to jetson")
+    assert (self.task().title, self.task().detail) == ("downloaded", "sends to device")
     self.ui.started = True
     assert self.task().detail == "builds when parked"
 
   def test_a_finished_download_outranks_a_runs_old_waiting(self):
     self.link(downloaded=True, progress={'stage': 'waiting', 'frac': 0.0, 'msg': '', 'code': 'waiting_for_host'})
-    assert (self.task().title, self.task().detail) == ("downloaded", "builds when jetson is on")
+    assert (self.task().title, self.task().detail) == ("downloaded", "builds when device is on")
 
-  def test_cancel_goes_back_to_what_the_jetson_has(self):
+  def test_cancel_goes_back_to_what_the_device_has(self):
     from openpilot.selfdrive.ui.sunnypilot.accelerator_link import cancel_target
     self.link(standin="Cinque Terre V3", standin_ref="c" * 40, fetch=fetching('downloading'))
-    assert cancel_target() == "c" * 40
+    assert cancel_target(self.task()) == "c" * 40
     self.link(standin="Cinque Terre V3", standin_ref="c" * 40)
-    assert cancel_target() is None, "nothing being installed"
+    assert cancel_target(self.task()) is None, "nothing being installed"
     self.link(fetch=fetching('downloading'))
-    assert cancel_target() is None, "nothing to go back to"
+    assert cancel_target(self.task()) is None, "nothing to go back to"
 
   def test_the_list_says_how_far_along_the_pick_is(self):
     from openpilot.selfdrive.ui.sunnypilot.accelerator_link import big_model_note
     self.link(fetch=fetching('downloading', got=235 << 20))
-    assert big_model_note("x" * 40, PICK) == "downloading 50%"
+    assert big_model_note("x" * 40, PICK, self.task()) == "downloading 50%"
 
 
 class TestThePanel(CardTest):

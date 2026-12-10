@@ -12,10 +12,10 @@ never changes which modeld runs. Everything else here reads ui_state.jetlink,
 the snapshot the params pass takes, and what the models panels say of the big
 models jetlink runs.
 """
-import re
 import time
 from dataclasses import dataclass
 
+from openpilot.selfdrive.ui.sunnypilot.model_info import undated
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.jetlink_adapter import KEYS, MODES
@@ -60,25 +60,6 @@ def link_status() -> str:
   return {"empty": tr("Nothing on the USB port."), "device": tr("A device is on the USB port.")}.get(port, "")
 
 
-def big_model_progress() -> tuple[str, float, str] | None:
-  """(stage, 0..1, message) while jetlink is working, else None. The message
-  is carried because a stage like "waiting for jetlink" has no meaningful fraction,
-  and it names the cable once jetlink counts enough link drops to blame it"""
-  jetlink = ui_state.jetlink
-  progress = jetlink.progress if jetlink is not None else None
-  if not progress:
-    return None
-  stage = str(progress.get('stage', ''))
-  if stage in ('', 'ready'):
-    return None
-  msg = tr(str(progress.get('msg', '')))
-  if drops := progress.get('drops'):
-    # on iOS the phone app is the other suspect
-    hint = tr("check cable or app") if jetlink.mode == 'ios' else tr("check cable")
-    msg = tr("{}, {} ({} drops)").format(msg, hint, drops)
-  return stage, float(progress.get('frac', 0.0)), msg
-
-
 @dataclass(frozen=True)
 class BigModelTask:
   """What the models card says while jetlink gets the pick ready, in the shape the
@@ -88,16 +69,6 @@ class BigModelTask:
   detail: str             # one short line: numbers, or the one thing to do
   frac: float | None      # the bar, None where there is nothing to measure
   tone: str               # 'busy' shimmers, 'warn' amber, 'error' red
-
-
-# a catalog name's build date, " (November 3, 2026)"
-_DATED = re.compile(r"\s*\([A-Za-z]+ \d{1,2}, \d{4}\)$")
-
-
-def undated(name: str) -> str:
-  """A catalog name without its build date: the picker's folders group and order
-  the models already, and the date wraps a mici button to three lines."""
-  return _DATED.sub("", name)
 
 
 # stages whose fraction is bytes moved, for the speed and time left
@@ -154,61 +125,70 @@ _FETCH_ACTIVE = ('downloading', 'verifying', 'retrying')
 _FETCH_WAITING = ('waiting_wifi', 'offline', 'failed')
 
 
+def _fetch_record(jetlink) -> dict | None:
+  record = getattr(jetlink, 'fetch', None)
+  return record if isinstance(record, dict) and record.get('state') else None
+
+
 def fetch_state() -> str | None:
   """The comma's own download of the pick: its record's state, or None."""
-  jetlink = ui_state.jetlink
-  record = getattr(jetlink, 'fetch', None) if jetlink is not None else None
-  return str(record.get('state')) if isinstance(record, dict) and record.get('state') else None
+  record = _fetch_record(ui_state.jetlink)
+  return str(record['state']) if record else None
 
 
-def _fetch_task(record: dict, name: str) -> BigModelTask:
-  state = str(record.get('state'))
-  got, total = int(record.get('got') or 0), int(record.get('total') or 0)
-  frac = min(1.0, got / total) if total else 0.0
-  if state == 'downloading':
-    parts = [f"{frac * 100:.0f}%"]
-    if (speed := float(record.get('speed') or 0)) > 0:
-      mbps = speed / 2 ** 20
-      parts.append(f"{mbps:.1f} MB/s" if mbps < 10 else f"{mbps:.0f} MB/s")
-      if record.get('eta_s') is not None:
-        parts.append(_minutes(float(record['eta_s'])))
-    elif total:
-      parts.append(f"{total >> 20} MB")
-    return BigModelTask(tr("downloading"), name, " | ".join(parts), frac, 'busy')
-  if state == 'verifying':
-    return BigModelTask(tr("checking"), name, f"{frac * 100:.0f}%", frac, 'busy')
-  if state == 'retrying':
-    return BigModelTask(tr("retrying"), name, tr("again in {}").format(_minutes(record.get('retry_s') or 0)), frac, 'warn')
-  if state == 'waiting_wifi':
-    return BigModelTask(tr("paused"), name, tr("waiting for wi-fi"), frac if frac > 0 else None, 'warn')
-  if state == 'offline':
-    return BigModelTask(tr("paused"), name, tr("no internet"), frac if frac > 0 else None, 'warn')
+def _retrying(name: str, retry_s, frac: float) -> BigModelTask:
+  return BigModelTask(tr("retrying"), name, tr("again in {}").format(_minutes(retry_s or 0)), frac, 'warn')
+
+
+def _paused(name: str, reason: str, frac: float | None) -> BigModelTask:
+  line = tr("waiting for wi-fi") if reason == 'waiting_wifi' else tr("no internet")
+  return BigModelTask(tr("paused"), name, line, frac or None, 'warn')
+
+
+def _failed(name: str) -> BigModelTask:
   return BigModelTask(tr("failed"), name, tr("tries again soon"), None, 'error')
 
 
+def _fetch_task(record: dict, name: str) -> BigModelTask:
+  state = str(record['state'])
+  got, total = int(record.get('got') or 0), int(record.get('total') or 0)
+  frac = min(1.0, got / total) if total else 0.0
+  if state == 'downloading':
+    return BigModelTask(tr("downloading"), name, _transfer_line(frac, total >> 20, float(record.get('speed') or 0)), frac, 'busy')
+  if state == 'verifying':
+    return BigModelTask(tr("checking"), name, f"{frac * 100:.0f}%", frac, 'busy')
+  if state == 'retrying':
+    return _retrying(name, record.get('retry_s'), frac)
+  if state in ('waiting_wifi', 'offline'):
+    return _paused(name, state, frac)
+  return _failed(name)
+
+
 def big_model_task() -> BigModelTask | None:
-  """The card's say while the pick is on its way to the Jetson, else None.
+  """The card's say while the pick is on its way to the device, else None.
 
   The comma's own download comes first while it moves bytes: onroad it is the
   only thing happening to the pick. Then the provisioning run's or the join's
   step, by its progress code, which names the step, rather than its message,
   which is a sentence for a wider screen. Then a download that waits, then a
-  pick that is downloaded and only waits for the Jetson."""
+  pick that is downloaded and only waits for the device. jetlink is read once:
+  the snapshot can change between two reads."""
   jetlink = ui_state.jetlink
   if jetlink is None:
     return None
   name = undated(jetlink.model or "").lower()
-  record = getattr(jetlink, 'fetch', None)
-  fetching = fetch_state()
+  record = _fetch_record(jetlink)
+  fetching = str(record['state']) if record else None
   if fetching in _FETCH_ACTIVE:
     return _fetch_task(record, name)
   progress = jetlink.progress
   stage = str(progress.get('stage', '')) if progress else ''
-  if stage in ('', 'ready') or (stage == 'waiting' and fetching in _FETCH_WAITING):
-    if fetching in _FETCH_WAITING:
-      return _fetch_task(record, name)
-    if getattr(jetlink, 'downloaded', False):
-      return BigModelTask(tr("downloaded"), name, tr("builds when parked") if ui_state.started else tr("sends to jetson"),
+  if fetching in _FETCH_WAITING and stage in ('', 'ready', 'waiting'):
+    return _fetch_task(record, name)
+  downloaded = getattr(jetlink, 'downloaded', False)
+  if stage in ('', 'ready'):
+    if downloaded:
+      return BigModelTask(tr("downloaded"), name, tr("builds when parked") if ui_state.started else tr("sends to device"),
                           1.0, 'busy')
     return None
   code = str(progress.get('code') or stage)
@@ -218,12 +198,15 @@ def big_model_task() -> BigModelTask | None:
 
   if stage in _TRANSFERS and code in ('downloading', 'download', 'upload'):
     total_mb = args.get('total_mb')
-    speed = _rate.update((code, name), frac * (total_mb or 0) * 2 ** 20) if total_mb else 0.0
-    # 'download' is the Jetson fetching it itself, 'downloading' the comma: the same step to the driver
+    if 'speed' in args:
+      speed = float(args['speed'])   # measured by the comma's download itself
+    else:
+      speed = _rate.update((code, name), frac * (total_mb or 0) * 2 ** 20) if total_mb else 0.0
+    # 'download' is the device fetching it itself, 'downloading' the comma: the same step to the driver
     return BigModelTask(tr("sending") if code == 'upload' else tr("downloading"), name, _transfer_line(frac, total_mb, speed),
                         frac, 'busy')
   if code == 'download_stalled':
-    return BigModelTask(tr("retrying"), name, tr("again in {}").format(_minutes(args.get('retry_s', 0))), frac, 'warn')
+    return _retrying(name, args.get('retry_s'), frac)
   if code == 'download_failed':
     return BigModelTask(tr("paused"), name, tr("tries again soon"), None, 'warn')
   if code in _BUILD_CODES:
@@ -231,35 +214,34 @@ def big_model_task() -> BigModelTask | None:
     line = f"{frac * 100:.0f}%" + (f" | {_minutes(eta)}" if eta else "")
     return BigModelTask(tr("building"), name, line, frac, 'busy')
   if code in ('load', 'warm'):
-    return BigModelTask(tr("loading"), name, tr("on jetson"), None, 'busy')
-  if code == 'waiting_for_host' and getattr(jetlink, 'downloaded', False):
-    code = 'downloaded_waiting_host'   # the comma's own download finished since the run said so
+    return BigModelTask(tr("loading"), name, tr("on device"), None, 'busy')
+  # the comma's own download may have finished since the run said it waits
+  if code == 'downloaded_waiting_host' or (code == 'waiting_for_host' and downloaded):
+    return BigModelTask(tr("downloaded"), name, tr("builds when device is on"), 1.0, 'warn')
   if code == 'waiting_for_host':
-    return BigModelTask(tr("waiting"), name, tr("turn on the jetson"), None, 'warn')
+    return BigModelTask(tr("waiting"), name, tr("turn on the device"), None, 'warn')
   if code in ('waiting_wifi', 'offline'):
-    return BigModelTask(tr("paused"), name, tr("waiting for wi-fi") if code == 'waiting_wifi' else tr("no internet"), None, 'warn')
-  if code == 'downloaded_waiting_host':
-    return BigModelTask(tr("downloaded"), name, tr("builds when jetson is on"), 1.0, 'warn')
+    return _paused(name, code, None)
   if code == 'reconnecting' or drops:
+    # on iOS the phone app is the other suspect
     hint = tr("check cable or app") if jetlink.mode == 'ios' else tr("check cable")
     return BigModelTask(tr("reconnecting"), name, f"{hint} | {drops}x" if drops else hint, None, 'warn')
   if code == 'ready_waiting_window':
     return BigModelTask(tr("ready"), name, tr("re-engage to switch"), None, 'busy')
   if code in ('connecting', 'finding_model'):
-    return BigModelTask(tr("connecting"), name, tr("to jetson"), None, 'busy')
+    return BigModelTask(tr("connecting"), name, tr("to device"), None, 'busy')
   if stage == 'failed':
-    return BigModelTask(tr("failed"), name, tr("tries again soon"), None, 'error')
+    return _failed(name)
   return BigModelTask(tr(stage), name, tr(str(progress.get('msg', ''))), frac if frac > 0 else None, 'busy')
 
 
-def cancel_target() -> str | None:
-  """The ref to go back to when an install is cancelled: the model the Jetson
-  built last, which drives until the pick is ready. None without one, or
-  with nothing being installed."""
-  jetlink = ui_state.jetlink
-  if jetlink is None or ui_state.chestnut_present or big_model_task() is None:
+def cancel_target(task: BigModelTask | None) -> str | None:
+  """The ref to go back to when `task`, an install, is cancelled: the model the
+  device built last, which drives until the pick is ready. None without one,
+  or with nothing being installed."""
+  if task is None or ui_state.chestnut_present:
     return None
-  return getattr(jetlink, 'standin_ref', None)
+  return getattr(ui_state.jetlink, 'standin_ref', None)
 
 
 def standin_model() -> str | None:
@@ -268,13 +250,12 @@ def standin_model() -> str | None:
   return None if ui_state.chestnut_present else getattr(ui_state.jetlink, 'standin', None)
 
 
-def big_model_note(ref: str, name: str = "") -> str | None:
-  """What jetlink says of one big model for the picker's list: the step it is on
-  for the pick being installed, else built on the Jetson, or downloaded to the
+def big_model_note(ref: str, name: str = "", task: BigModelTask | None = None) -> str | None:
+  """What jetlink says of one big model for the picker's list: `task`'s step for
+  the pick being installed, else built on the device, or downloaded to the
   comma. None with a chestnut fitted."""
   if ui_state.chestnut_present or ui_state.jetlink is None:
     return None
-  task = big_model_task()
   if task is not None and name and undated(name).lower() == task.name:
     return f"{task.title} {task.frac * 100:.0f}%" if task.frac else task.title
-  return {'ready': tr("ready on Jetson"), 'downloaded': tr("downloaded")}.get(jetlink_adapter.model_state(ref))
+  return {'ready': tr("ready on device"), 'downloaded': tr("downloaded")}.get(jetlink_adapter.model_state(ref))
