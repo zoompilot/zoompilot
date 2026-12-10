@@ -63,7 +63,8 @@ sections:
     widget: toggle
     title: Full Stop at Stop Signs
     description: Come to a full stop at stop signs instead of the driving model's rolling stop. The stop is remembered after
-      the sign leaves view. Holds for 2 seconds, then drives on. Below 49 mph (79 km/h). Requires zoompilot longitudinal control.
+      the sign leaves view. Red lights get the same stop position and soft finish, and are let go the moment the light changes.
+      Holds for 2 seconds, then drives on. Below 49 mph (79 km/h). Requires zoompilot longitudinal control.
       Always be ready to brake.
     enablement:
     - $ref: '#/macros/longitudinal'

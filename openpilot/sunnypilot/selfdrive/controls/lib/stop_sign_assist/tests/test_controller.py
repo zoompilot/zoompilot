@@ -73,9 +73,10 @@ def test_full_stop_before_line_with_sign_out_of_view():
 
 def test_model_forgets_entirely_still_stops():
   # sign vanishes 60 m out and the stock plan stops slowing: memory alone must stop us
-  log = simulate(line=110.0, visible_until=60.0, model_brakes=False)
+  # sign vanishes 35 m out (after its rolling stop showed) and the stock plan stops slowing
+  log = simulate(line=110.0, visible_until=35.0, model_brakes=False)
   stopped = log[log[:, 1] < 0.05]
-  assert len(stopped) and 107.0 < stopped[0, 0] <= 110.0
+  assert len(stopped) and 107.0 < stopped[0, 0] <= 111.0
 
 
 def test_disabled_rolls_through():
@@ -232,13 +233,83 @@ def test_stop_position_is_reread_while_driving():
 
 
 def test_leaves_the_early_slowdown_to_the_model():
-  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import A_START
   ssa = StopSignAssist(DT)
   out = None
   for _ in range(10):
-    out = ssa.update(True, True, 10.0, False, False, plan(10.0, 50.0), no_lead())
+    out = ssa.update(True, True, 10.0, False, False, plan(10.0, 35.0), no_lead())
   assert ssa.state == State.TRACKING
-  assert out is None  # 10 m/s with ~50 m left needs ~1.0 m/s^2: the model's own curve handles that
-  ssa.odom = ssa.target_s - 25.0  # same speed, much closer: now it takes over, firmly
-  out = ssa.update(True, True, 10.0, False, False, plan(10.0, None), no_lead())
-  assert out is not None and out[0] <= -A_START + 1e-6
+  assert out is None  # ~35 m out at 22 mph: the model's own curve is doing the slowing
+  ssa.odom = ssa.target_s - 16.0  # just outside 50 ft
+  assert ssa.update(True, True, 6.0, False, False, plan(6.0, None), no_lead()) is None
+  ssa.odom = ssa.target_s - 15.0  # inside 50 ft: takes over
+  out = ssa.update(True, True, 6.0, False, False, plan(6.0, None), no_lead())
+  assert out is not None and out[0] < 0.0
+
+
+def test_takeover_distance_by_speed():
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import takeover_distance
+  ft = 0.3048
+  assert takeover_distance(25 * 0.447) == 50 * ft
+  assert takeover_distance(35 * 0.447) == 75 * ft
+  assert takeover_distance(48 * 0.447) == 100 * ft
+
+
+def test_takes_over_firmly_sooner_when_the_model_isnt_slowing():
+  ssa = StopSignAssist(DT)
+  for _ in range(10):
+    ssa.update(True, True, 13.0, False, False, plan(13.0, 70.0), no_lead())
+  ssa.odom = ssa.target_s - 45.0  # 29 mph, 45 m out, model not braking: 50 ft would be too late
+  out = ssa.update(True, True, 13.0, False, False, plan(13.0, None), no_lead())
+  assert out is not None and out[0] <= -1.9
+
+
+def light_plan(v0, d):
+  return plan(v0, d, roll_v=0.0)  # brakes to a stop at d and stays there
+
+
+def test_red_light_lets_go_when_it_turns_green():
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import Kind
+  ssa = StopSignAssist(DT)
+  for _ in range(10):
+    ssa.update(True, True, 12.0, False, False, light_plan(12.0, 60.0), no_lead())
+  assert ssa.state == State.TRACKING and ssa.kind == Kind.LIGHT
+  for _ in range(5):  # still red: keeps it
+    ssa.update(True, True, 11.0, False, False, light_plan(11.0, 50.0), no_lead())
+  assert ssa.state == State.TRACKING
+  for _ in range(6):  # green: the plan goes, and within 0.3 s so does the stop
+    out = ssa.update(True, True, 11.0, False, False, plan(11.0, None), no_lead())
+  assert ssa.state == State.IDLE and out is None
+
+
+def test_red_light_kept_at_low_speed_and_standstill():
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import Kind
+  ssa = StopSignAssist(DT)
+  for _ in range(10):
+    ssa.update(True, True, 12.0, False, False, light_plan(12.0, 60.0), no_lead())
+  ssa.odom = ssa.target_s - 3.0
+  stopped = NS(position=NS(t=list(T_IDXS), x=[0.0] * 33), velocity=NS(x=[0.0] * 33), orientationRate=NS(z=[0.0] * 33))
+  for _ in range(20):  # 2 mph, 3 m out, plan stopped: no dip (too slow to detect), still honored
+    ssa.update(True, True, 1.0, False, False, stopped, no_lead())
+  assert ssa.state in (State.TRACKING, State.HOLDING) and ssa.kind == Kind.LIGHT
+
+
+def test_stop_sign_is_remembered_when_the_dip_vanishes():
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import Kind
+  ssa = StopSignAssist(DT)
+  for _ in range(10):
+    ssa.update(True, True, 12.0, False, False, plan(12.0, 40.0), no_lead())
+  assert ssa.kind == Kind.SIGN
+  for _ in range(40):  # sign out of view, the model rolls on
+    ssa.update(True, True, 11.0, False, False, plan(11.0, None), no_lead())
+  assert ssa.state == State.TRACKING
+
+
+def test_far_unproven_stop_is_treated_as_a_light():
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import Kind
+  ssa = StopSignAssist(DT)
+  for _ in range(10):  # slowest point at the end of the plan: can't tell sign from light yet
+    ssa.update(True, True, 12.0, False, False, plan(12.0, 65.0), no_lead())
+  assert ssa.state == State.TRACKING and ssa.kind == Kind.LIGHT
+  for _ in range(6):  # and if it vanishes before proving itself a sign, it's let go
+    ssa.update(True, True, 12.0, False, False, plan(12.0, None), no_lead())
+  assert ssa.state == State.IDLE

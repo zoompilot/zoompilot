@@ -54,6 +54,9 @@ DIP_SLOW_BAND = 0.25       # m/s, "slowest section" = within this of the minimum
 TURN_YAW_RATE_MAX = 0.12   # rad/s at the dip; larger means it's a turn, not a stop
 LEAD_STOPPED_V = 4.0       # m/s, a lead slower than this near the dip explains it
 LEAD_X_MARGIN = 8.0        # m
+ROLL_ON_DV = 1.0           # m/s the plan speeds back up after its slowest point: a rolling stop (sign)
+LIGHT_STOP_V = 0.5         # m/s, a plan that gets below this and stays there plans a full stop (light)
+LIGHT_LOST_FRAMES = 6      # 0.3 s without the full stop in the plan: the light changed, let go
 CONFIRM_FRAMES = 6         # 0.3 s at 20 Hz
 CONFIRM_MAX = 12
 
@@ -67,9 +70,11 @@ TARGET_MAX_AGE = 30.0      # s, latch expires if we never get there
 COOLDOWN_DIST = 20.0       # m after a completed stop with no re-trigger
 
 # --- braking -----------------------------------------------------------------
-A_START = 1.2              # m/s^2, take over from the model's own slowdown once this decel is needed:
-                           # late and a little firm, so the approach follows the model's curve
-A_KEEP = 0.4               # m/s^2, once braking, keep at it until less than this is needed
+# Take over from the model's own slowdown this far from the stop point, by the speed it was spotted at:
+# 50 ft under 30 mph, 75 ft to 45 mph, 100 ft above. Until then the approach follows the model's curve.
+TAKEOVER_BP = [13.41, 20.12]          # m/s (30, 45 mph)
+TAKEOVER_D = [15.24, 22.86, 30.48]    # m (50, 75, 100 ft)
+A_FORCE = 2.0              # m/s^2, ...or sooner if waiting would take firmer braking than this
 A_MIN = -2.5               # m/s^2, firmest decel this feature will ask for
 STOP_ZONE = 4.0            # m, final approach: creep the rest of the way in
 STOP_DONE = 0.5            # m, close enough to the stop point to count as stopped at it
@@ -115,10 +120,20 @@ class State(IntEnum):
   COOLDOWN = 3    # done, ignore this intersection
 
 
+class Kind(IntEnum):
+  SIGN = 0        # rolling stop in the plan: remembered after the sign leaves view
+  LIGHT = 1       # full stop in the plan, or not yet known to be a sign: honored only while the model
+                  # still plans the stop, let go the moment it plans to go (the light went green).
+                  # Forgetting a sign only costs the model's rolling stop; remembering a green light
+                  # would stop the car at it, so anything unproven is a light.
+
+
 @dataclass
 class Dip:
   x: float        # m ahead, first point of slowest section
   v: float        # m/s planned speed there
+  kind: int | None  # Kind.SIGN: a rolling stop the plan pulls away from; Kind.LIGHT: a full stop;
+                    # None: can't tell yet (the slowest point is at the end of the plan's 10 s)
 
 
 def find_stop_dip(model, v_ego: float, lead=None) -> Dip | None:
@@ -168,7 +183,31 @@ def find_stop_dip(model, v_ego: float, lead=None) -> Dip | None:
     if lead.dRel < x_stop + LEAD_X_MARGIN and lead.vLead < LEAD_STOPPED_V:
       return None
 
-  return Dip(x=x_stop, v=v_min)
+  if v_min < LIGHT_STOP_V:
+    kind = Kind.LIGHT
+  elif i_min < n - 2 and v[i_min:].max() > v_min + ROLL_ON_DV:
+    kind = Kind.SIGN
+  else:
+    kind = None
+  return Dip(x=x_stop, v=v_min, kind=kind)
+
+
+def plan_holds_stop(model) -> bool:
+  """The plan brings the car to a stop and keeps it there, at any speed including standstill: a red
+  light (or anything else the model is stopping for). False once it plans to go."""
+  v = np.asarray(model.velocity.x, dtype=float)
+  if len(v) < 2:
+    return False
+  return bool(v.min() < LIGHT_STOP_V and v[-1] < LIGHT_STOP_V + ROLL_ON_DV)
+
+
+def takeover_distance(v_spotted: float) -> float:
+  """How far from the stop point braking takes over, by the speed the stop was spotted at."""
+  if v_spotted < TAKEOVER_BP[0]:
+    return TAKEOVER_D[0]
+  if v_spotted < TAKEOVER_BP[1]:
+    return TAKEOVER_D[1]
+  return TAKEOVER_D[2]
 
 
 class StopSignAssist:
@@ -204,6 +243,7 @@ class StopSignAssist:
     msg.distance = float(self.remaining) if self.active else 0.
     msg.aTarget = float(self.a_target)
     msg.shouldStop = bool(self.should_stop)
+    msg.kind = int(self.kind)
 
   def reset(self):
     self.state = State.IDLE
@@ -213,7 +253,10 @@ class StopSignAssist:
     self.hold_t = 0.0
     self.stall_t = 0.0
     self.a_prev = None             # last frame's accel when this feature was braking, for the jerk limit
-    self.braking = False           # main braking engaged for this stop (A_START in, A_KEEP out)
+    self.braking = False           # main braking engaged for this stop
+    self.kind = Kind.SIGN
+    self.v_spotted = 0.0           # m/s when the stop was latched: picks the takeover distance
+    self.light_lost = 0            # frames a light's full stop has been missing from the plan
     self.cooldown_until = 0.0
     self.confirm = 0
     self.dip_visible = False
@@ -273,6 +316,9 @@ class StopSignAssist:
         self.target_age = 0.0
         self.stall_t = 0.0
         self.braking = False
+        self.kind = Kind.SIGN if dip.kind == Kind.SIGN else Kind.LIGHT
+        self.v_spotted = v_ego
+        self.light_lost = 0
 
     elif self.state == State.TRACKING:
       self.target_age += dt
@@ -281,7 +327,18 @@ class StopSignAssist:
         if abs(new_s - self.target_s) < REFINE_MAX_JUMP:
           alpha = float(np.interp(dip.x, [REFINE_NEAR_X, REFINE_FAR_X], [REFINE_ALPHA_NEAR, REFINE_ALPHA_FAR]))
           self.target_s += alpha * (new_s - self.target_s)
+        if dip.kind == Kind.SIGN:
+          self.kind = Kind.SIGN  # once a rolling stop shows, it's a sign for good
       # else: sign out of view -> keep the remembered target (dead reckoning)
+
+      if self.kind == Kind.LIGHT:
+        # a light is only honored while the model still plans to stop for it: never remembered
+        still_stopping = dip is not None or plan_holds_stop(model)
+        self.light_lost = 0 if still_stopping else self.light_lost + 1
+        if self.light_lost >= LIGHT_LOST_FRAMES:
+          self._clear(cooldown=False)
+          self.a_prev = None
+          return None
 
       if self.remaining < -OVERSHOOT_ABORT and v_ego > STOPPED_V:
         self._clear(cooldown=True)      # missed it; don't slam on in the intersection
@@ -311,7 +368,7 @@ class StopSignAssist:
         # main braking: arrive at the creep's entry (CREEP_D out) at creep speed, not at zero
         d_brake = max(d - CREEP_D, 0.2)
         a_req = max(v_ego ** 2 - CREEP_V_MAX ** 2, 0.0) / (2.0 * d_brake)
-        self.braking = a_req >= (A_KEEP if self.braking else A_START)
+        self.braking = self.braking or d <= takeover_distance(self.v_spotted) or a_req >= A_FORCE
         if self.braking:
           self.a_target = self._limit_jerk(float(max(-a_req, A_MIN)), dt)
           return self.a_target, False

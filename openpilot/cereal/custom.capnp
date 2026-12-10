@@ -704,6 +704,7 @@ struct LongitudinalPlanZP @0xc3b0556e1118c2db {
     distance @4 :Float32;   # m left to the remembered stop point (0 when not active)
     aTarget @5 :Float32;    # m/s^2 this feature asks for (0 when it asks for nothing)
     shouldStop @6 :Bool;
+    kind @7 :UInt8;         # 0 stop sign (rolling stop, remembered), 1 red light (full stop, let go when it plans to go)
   }
 
   # Experimental mode's follow-distance assist, retired 2026-10-27 (Set Speed Assist lifts toward the
