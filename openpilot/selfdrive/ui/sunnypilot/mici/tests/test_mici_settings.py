@@ -1290,7 +1290,8 @@ class TestModelsPanelMici:
     from openpilot.selfdrive.ui.mici.widgets.button import BigButton
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models import ModelsLayoutMici
     layout = ModelsLayoutMici()
-    items = [item for item in layout.main_items[1:] if item is not layout.cancel_download_btn]
+    items = [item for item in layout.main_items[1:]
+             if item not in (layout.cancel_download_btn, layout.use_cellular_btn, layout.cancel_install_btn)]
     assert [item.text for item in items] == ["select model", "lane center assist",
                                              "lane turn desires", "steer delay",
                                              "camera offset", "jetlink", "smooth big model", "refresh models", "clear cache"]
