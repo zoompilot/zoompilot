@@ -60,7 +60,7 @@ def _driving_text() -> str:
   name as the home screen gives it: onroad, what modeld runs (the device's
   stand-in, or the small model); parked, the stand-in if there is one."""
   name = (not ui_state.started and standin_model()) or carrying_short_name()
-  return tr("{} drives").format(undated(name).lower())
+  return tr("active: {}").format(undated(name).lower())
 
 
 HEADER_COLOR = rl.Color(255, 255, 255, int(255 * 0.9))

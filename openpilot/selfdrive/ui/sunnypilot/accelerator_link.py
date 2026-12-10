@@ -108,13 +108,19 @@ def _minutes(seconds: float) -> str:
   return tr("{} min").format(round(seconds / 60)) if seconds >= 90 else tr("{} s").format(max(1, round(seconds)))
 
 
+def _left(seconds: float) -> str:
+  return tr("{} left").format(_minutes(seconds))
+
+
 def _transfer_line(frac: float, total_mb: int | None, speed: float) -> str:
+  """The percent, then the time left: what a driver wants of a download, and
+  all one line holds on the comma 4. The speed only when the size is unknown."""
   parts = [f"{frac * 100:.0f}%"]
-  if speed > 0:
+  if speed > 0 and total_mb:
+    parts.append(_left(total_mb * 2 ** 20 * (1 - frac) / speed))
+  elif speed > 0:
     mbps = speed / 2 ** 20
     parts.append(f"{mbps:.1f} MB/s" if mbps < 10 else f"{mbps:.0f} MB/s")
-    if total_mb:
-      parts.append(_minutes(total_mb * 2 ** 20 * (1 - frac) / speed))
   elif total_mb:
     parts.append(f"{total_mb} MB")
   return " | ".join(parts)
@@ -131,7 +137,7 @@ def _fetch_record(jetlink) -> dict | None:
 
 
 def _retrying(name: str, retry_s, frac: float) -> BigModelTask:
-  return BigModelTask(tr("retrying"), name, tr("again in {}").format(_minutes(retry_s or 0)), frac, 'warn')
+  return BigModelTask(tr("retrying"), name, tr("next try in {}").format(_minutes(retry_s or 0)), frac, 'warn')
 
 
 def _paused(name: str, frac: float | None) -> BigModelTask:
@@ -139,7 +145,7 @@ def _paused(name: str, frac: float | None) -> BigModelTask:
 
 
 def _failed(name: str) -> BigModelTask:
-  return BigModelTask(tr("failed"), name, tr("tries again soon"), None, 'error')
+  return BigModelTask(tr("failed"), name, tr("retrying soon"), None, 'error')
 
 
 def _fetch_task(record: dict, name: str) -> BigModelTask:
@@ -149,12 +155,16 @@ def _fetch_task(record: dict, name: str) -> BigModelTask:
   if state == 'downloading':
     return BigModelTask(tr("downloading"), name, _transfer_line(frac, total >> 20, float(record.get('speed') or 0)), frac, 'busy')
   if state == 'verifying':
-    return BigModelTask(tr("checking"), name, f"{frac * 100:.0f}%", frac, 'busy')
+    return BigModelTask(tr("verifying"), name, f"{frac * 100:.0f}%", frac, 'busy')
   if state == 'retrying':
     return _retrying(name, record.get('retry_s'), frac)
   if state == 'offline':
     return _paused(name, frac)
   return _failed(name)
+
+
+# a step with no code of its own is titled by its stage, as the card's other steps are
+_STAGE_TITLES = {'connect': "connecting", 'download': "downloading", 'upload': "sending", 'build': "installing"}
 
 
 def big_model_task() -> BigModelTask | None:
@@ -181,7 +191,7 @@ def big_model_task() -> BigModelTask | None:
   downloaded = getattr(jetlink, 'downloaded', False)
   if stage in ('', 'ready'):
     if downloaded:
-      return BigModelTask(tr("downloaded"), name, tr("builds when parked") if ui_state.started else tr("sends to device"),
+      return BigModelTask(tr("downloaded"), name, tr("installs when parked") if ui_state.started else tr("sends to device next"),
                           1.0, 'busy')
     return None
   code = str(progress.get('code') or stage)
@@ -201,16 +211,16 @@ def big_model_task() -> BigModelTask | None:
   if code == 'download_stalled':
     return _retrying(name, args.get('retry_s'), frac)
   if code == 'download_failed':
-    return BigModelTask(tr("paused"), name, tr("tries again soon"), None, 'warn')
+    return BigModelTask(tr("paused"), name, tr("retrying soon"), None, 'warn')
   if code in _BUILD_CODES:
     eta = args.get('eta_s')
-    line = f"{frac * 100:.0f}%" + (f" | {_minutes(eta)}" if eta else "")
-    return BigModelTask(tr("building"), name, line, frac, 'busy')
+    line = f"{frac * 100:.0f}%" + (f" | {_left(eta)}" if eta else "")
+    return BigModelTask(tr("installing"), name, line, frac, 'busy')
   if code in ('load', 'warm'):
-    return BigModelTask(tr("loading"), name, tr("on device"), None, 'busy')
+    return BigModelTask(tr("loading"), name, tr("starting on device"), None, 'busy')
   # the comma's own download may have finished since the run said it waits
   if code == 'downloaded_waiting_host' or (code == 'waiting_for_host' and downloaded):
-    return BigModelTask(tr("downloaded"), name, tr("builds when device is on"), 1.0, 'warn')
+    return BigModelTask(tr("downloaded"), name, tr("installs when device is on"), 1.0, 'warn')
   if code == 'waiting_for_host':
     return BigModelTask(tr("waiting"), name, tr("turn on the device"), None, 'warn')
   if code == 'offline':
@@ -218,14 +228,15 @@ def big_model_task() -> BigModelTask | None:
   if code == 'reconnecting' or drops:
     # on iOS the phone app is the other suspect
     hint = tr("check cable or app") if jetlink.mode == 'ios' else tr("check cable")
-    return BigModelTask(tr("reconnecting"), name, f"{hint} | {drops}x" if drops else hint, None, 'warn')
+    return BigModelTask(tr("reconnecting"), name, tr("{} | {} drops").format(hint, drops) if drops else hint, None, 'warn')
   if code == 'ready_waiting_window':
     return BigModelTask(tr("ready"), name, tr("re-engage to switch"), None, 'busy')
   if code in ('connecting', 'finding_model'):
     return BigModelTask(tr("connecting"), name, tr("to device"), None, 'busy')
   if stage == 'failed':
     return _failed(name)
-  return BigModelTask(tr(stage), name, tr(str(progress.get('msg', ''))), frac if frac > 0 else None, 'busy')
+  title = _STAGE_TITLES.get(stage, stage)
+  return BigModelTask(tr(title), name, tr(str(progress.get('msg', ''))), frac if frac > 0 else None, 'busy')
 
 
 def cancel_target(task: BigModelTask | None) -> str | None:

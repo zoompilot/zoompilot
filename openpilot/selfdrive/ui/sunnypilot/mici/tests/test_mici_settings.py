@@ -876,11 +876,11 @@ class TestAcceleratorProgressRenders:
   @pytest.mark.parametrize("stage, frac, msg, drops, mode, shown", [
     # a join has nothing to measure, and "getting ready" alone does not separate an
     # unplugged device from one six seconds from ready
-    ('connect', 0.0, 'waiting for jetlink', 0, 'usb', ('connect', 'waiting for jetlink')),
+    ('connect', 0.0, 'waiting for jetlink', 0, 'usb', ('connecting', 'waiting for jetlink')),
     ('download', 0.45, 'downloading', 0, 'usb', ('downloading', '45%')),
     # jetlink counts the drops; the card names the cable, and on iOS the phone app too
-    ('connect', 0.0, 'reconnecting', 2, 'usb', ('reconnecting', 'check cable | 2x')),
-    ('connect', 0.0, 'waiting for jetlink', 3, 'ios', ('reconnecting', 'check cable or app | 3x')),
+    ('connect', 0.0, 'reconnecting', 2, 'usb', ('reconnecting', 'check cable | 2 drops')),
+    ('connect', 0.0, 'waiting for jetlink', 3, 'ios', ('reconnecting', 'check cable or app | 3 drops')),
   ])
   def test_the_card_names_the_step(self, params, stage, frac, msg, drops, mode, shown):
     task = self._task(stage, frac, msg, drops, mode)
