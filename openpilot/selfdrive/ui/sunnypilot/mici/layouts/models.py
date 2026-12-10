@@ -122,6 +122,20 @@ class CurrentModelInfo(Widget):
     self.info_text.set_position(self._rect.x + 20, self._rect.y + 161 - 25)
     self.info_text.render()
 
+class ModelSelectView(NavScroller):
+  """select model's screen: the small and big slots, then refresh and clear
+  cache. Built once and kept, since a scroller wraps each button's touch check
+  as it adds it; `update` keeps its buttons current while it shows."""
+  def __init__(self, items, update):
+    super().__init__()
+    self._update = update
+    self._scroller.add_widgets(items)
+
+  def _update_state(self):
+    super()._update_state()
+    self._update()
+
+
 class ModelsLayoutMici(NavScroller):
   def __init__(self):
     super().__init__()
@@ -136,6 +150,10 @@ class ModelsLayoutMici(NavScroller):
     self.select_model_btn = BigButton(tr("select model"), description=tr("Choose the driving model. Small models run on the comma.\n" +
                                                                          "Big models run on a Chestnut or over Jetlink."))
     self.select_model_btn.set_click_callback(self._show_folders)
+    self.hardware_btns = {}
+    for source, label in (("qcom", tr("small models")), ("chestnut", tr("big models"))):
+      self.hardware_btns[source] = BigButton(label.lower())
+      self.hardware_btns[source].set_click_callback(lambda s=source: self._select_hardware(s))
 
     self.refresh_btn = BigButton(tr("refresh models"), description=tr("Fetches the latest list of driving models."))
     self.refresh_btn.set_click_callback(self._refresh_models)
@@ -169,9 +187,10 @@ class ModelsLayoutMici(NavScroller):
 
     # a download's cancel comes first while it shows
     self.main_items = [self.current_model_info, self.cancel_download_btn, self.cancel_install_btn, self.select_model_btn,
-                       self.blendful_toggle,
-                       *self._options.items, self.link_toggle, self._options.big_smoothing, self.refresh_btn, self.clear_cache_btn]
+                       self.blendful_toggle, *self._options.items, self.link_toggle, self._options.big_smoothing]
     self._scroller.add_widgets(self.main_items)
+    # refresh and clear cache live under select model: both are for the model list, and parked only like it
+    self.select_view = ModelSelectView([*self.hardware_btns.values(), self.refresh_btn, self.clear_cache_btn], self._update_select_view)
 
   @property
   def model_manager(self):
@@ -196,18 +215,37 @@ class ModelsLayoutMici(NavScroller):
 
   def _show_folders(self):
     self.focused_widget = self.select_model_btn
+    self._hardware_values()
+    gui_app.push_widget(self.select_view)
 
-    hardware_btns = []
+  def _hardware_values(self):
     active = active_source()
-    for source, label in (("qcom", tr("small models")), ("chestnut", tr("big models"))):
+    for source, btn in self.hardware_btns.items():
       bundle = get_selected_bundle(ui_state.params, source)
       value = (bundle.internalName if bundle else default_model_name(source)).lower()
       if source == active:
         value += f" ({tr('active')})"
-      btn = BigButton(label.lower(), value=value)
-      btn.set_click_callback(lambda s=source: self._select_hardware(s))
-      hardware_btns.append(btn)
-    self._push_selection_view(hardware_btns)
+      btn.set_value(value)
+
+  def _update_select_view(self):
+    manager = self.model_manager
+    is_downloading = (manager.selectedBundle
+                      and manager.selectedBundle.status == custom.ModelManagerSP.DownloadStatus.downloading)
+    # manager is offroad-only, so an onroad clear would never be serviced
+    clearing = ui_state.params.get_bool("ModelManager_ClearCache")
+    self.clear_cache_btn.set_enabled(ui_state.is_offroad() and not is_downloading and not clearing)
+    if clearing:
+      self.clear_cache_btn.set_value(tr("clearing..."))
+      self._cache_size_time = 0.0  # refresh the size as soon as clearing finishes
+    elif (now := time.monotonic()) - self._cache_size_time > 0.5:
+      self._cache_size_time = now
+      self.clear_cache_btn.set_value(f"{model_cache_size_mb():.1f} MB")
+      self._hardware_values()   # a refresh or a pick made elsewhere can change the slots' names
+
+    # manager is offroad-only, so a refresh queued onroad would never be serviced
+    refreshing = refresh_in_progress(self._refresh_start)
+    self.refresh_btn.set_enabled(ui_state.is_offroad() and not is_downloading and not refreshing)
+    self.refresh_btn.set_value(tr("fetching...") if refreshing else "")
 
   def _select_hardware(self, source):
     self._selection_source = source
@@ -317,20 +355,6 @@ class ModelsLayoutMici(NavScroller):
       device.set_override_interactive_timeout(None)
     self._was_downloading = is_downloading
 
-    # manager is offroad-only, so an onroad clear would never be serviced
-    clearing = ui_state.params.get_bool("ModelManager_ClearCache")
-    self.clear_cache_btn.set_enabled(ui_state.is_offroad() and not is_downloading and not clearing)
-    if clearing:
-      self.clear_cache_btn.set_value(tr("clearing..."))
-      self._cache_size_time = 0.0  # refresh the size as soon as clearing finishes
-    elif (now := time.monotonic()) - self._cache_size_time > 0.5:
-      self._cache_size_time = now
-      self.clear_cache_btn.set_value(f"{model_cache_size_mb():.1f} MB")
-
-    # manager is offroad-only, so a refresh queued onroad would never be serviced
-    refreshing = refresh_in_progress(self._refresh_start)
-    self.refresh_btn.set_enabled(ui_state.is_offroad() and not is_downloading and not refreshing)
-    self.refresh_btn.set_value(tr("fetching...") if refreshing else "")
 
     info = self.current_model_info
     info.task, info.bar, info.bar_color = False, None, BAR_FILL

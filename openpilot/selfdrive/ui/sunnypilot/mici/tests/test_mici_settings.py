@@ -1039,10 +1039,10 @@ class TestAcceleratorLinkToggle:
       button = layout.refresh_btn
 
       def shown():
-        render(layout)
+        render(layout.select_view)
         return button.get_value(), button.enabled
 
-      assert layout.link_toggle.is_visible and button in layout._scroller.items
+      assert layout.link_toggle.is_visible and button in layout.select_view._scroller.items
       assert shown() == ("", True)
       layout._refresh_models()
       deadline = time.monotonic() + 2.0
@@ -1306,7 +1306,9 @@ class TestModelsPanelMici:
              if item not in (layout.cancel_download_btn, layout.cancel_install_btn)]
     assert [item.text for item in items] == ["select model", "lane center assist",
                                              "lane turn desires", "steer delay",
-                                             "camera offset", "jetlink", "smooth big model", "refresh models", "clear cache"]
+                                             "camera offset", "jetlink", "smooth big model"]
+    # the model list's upkeep sits under select model, after the two slots
+    assert [item.text for item in layout.select_view._scroller.items] == ["small models", "big models", "refresh models", "clear cache"]
     assert {item._get_label_font_size() for item in items} == {BigButton("t")._get_label_font_size()}, "a long title shrinks its font"
 
   def test_lane_center_is_a_plain_toggle(self, params):
