@@ -760,6 +760,7 @@ struct CarStateZP @0xc879af11c43cb400 {
 struct CarControlZP @0xaadf9bc39b7bd41e {
   laneChangeSmoothing @0 :LaneChangeSmoothing;
   icbmHold @1 :Bool;  # SelfdriveStateZP.icbmHold, for the car's button sender
+  planAccel @2 :Float32;  # longitudinalPlan.aTarget, for a car that keeps commanding while the driver's gas overrides
 
   struct LaneChangeSmoothing {
     jerkFactor @0 :Float32;
