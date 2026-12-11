@@ -50,12 +50,12 @@ PORT_MODES = ('usb', 'ios')
 # (models.helpers.ACTIVE_BUNDLE_KEYS['chestnut'] and ModelFetcher's cache), and
 # select is where a pick is asked for by its ref, which jetlink writes for a
 # newer pick made on the server: the owner cannot import the model manager, so
-# they are written out here
-_Keys = namedtuple('_Keys', 'link offroad progress spec big_model catalog charge_phone select')
+# they are written out here. fetch is the comma's own download of the pick
+_Keys = namedtuple('_Keys', 'link offroad progress spec big_model catalog charge_phone select fetch')
 KEYS = _Keys(link='JetlinkLink', offroad='IsOffroad', progress='AcceleratorProgress', spec='JetlinkSpec',
              big_model='ModelManager_ActiveBundleChestnut',
              catalog='ModelManager_ModelsCache_Chestnut', charge_phone='JetlinkChargePhone',
-             select='ModelManager_DownloadRef')
+             select='ModelManager_DownloadRef', fetch='JetlinkFetch')
 
 _AGNOS = os.path.isfile('/AGNOS')
 

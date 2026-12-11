@@ -21,6 +21,7 @@ zoompilot v2026.12.09-24
   * comma 4: rainbow path lines up with the lane again.
   * sunnylink: map downloads and SSH work again; Always Offroad and Alpha Longitudinal can be set remotely.
   * jetlink: less delay from camera to big model; can connect over an iPhone hotspot, set over SSH.
+  * jetlink: the comma downloads a new big model while you drive, over Wi-Fi when it has it and cellular otherwise, and resumes after network drops; comma 4 shows each step with a progress bar, the model driving meanwhile, and can cancel back to the previous model.
 * Mazda 2022+ steering, rebuilt on the car's decoded EPS firmware
   * Stronger steering, and sharp turns under 20 mph reach full steering 3x faster.
   * Steering comes back about a second sooner after a stop.

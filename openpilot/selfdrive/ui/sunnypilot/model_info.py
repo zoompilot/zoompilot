@@ -6,6 +6,7 @@ See the LICENSE.md file in the root directory for more details.
 """
 import contextlib
 import os
+import re
 import time
 
 from openpilot.common.hardware.hw import Paths
@@ -14,6 +15,15 @@ from openpilot.sunnypilot.models.fetcher import get_cached_bundles
 from openpilot.sunnypilot.models.helpers import get_active_source, get_selected_bundle, resolve_bundle_by_ref
 from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.models.model_name import DEFAULT_MODEL
+
+# a manifest display name's release date, "(September 17, 2026)"
+RELEASE_DATE = re.compile(r"\s*\([^()]*\)$")
+
+
+def undated(name: str) -> str:
+  """A catalog name without its release date: the picker's folders group and
+  order the models already, and the date wraps a mici button to three lines."""
+  return RELEASE_DATE.sub("", name)
 
 
 def model_cache_size_mb() -> float:
