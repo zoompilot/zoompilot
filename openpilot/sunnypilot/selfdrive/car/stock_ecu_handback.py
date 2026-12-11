@@ -145,6 +145,10 @@ class StockEcuHandBackServer:
     self.request: dict | None = None
     self.started = False       # asserted once: held for as long as the request stands
     self.answered: tuple[int, StockEcuState] | None = None
+    # Answered restored: the consumer ends the onroad state on that answer, and manager clears the
+    # request on the offroad transition while card is still running. That vanishing record is not a
+    # withdrawal, so the stock ECU stays handed back for the rest of this process.
+    self.restored = False
 
   def update_params(self) -> None:
     # rides card's 10 Hz params thread
@@ -163,6 +167,7 @@ class StockEcuHandBackServer:
     as a withdrawal."""
     if self.request is None:
       self.started = False
+      CC_SP.stockEcuHandBack = self.restored
       return
     request_id = self.request["id"]
     if state == StockEcuState.NOT_NEEDED:
@@ -176,3 +181,4 @@ class StockEcuHandBackServer:
     CC_SP.stockEcuHandBack = True
     if state in ANSWERS:
       self._answer(request_id, state)
+      self.restored = state == StockEcuState.RESTORED

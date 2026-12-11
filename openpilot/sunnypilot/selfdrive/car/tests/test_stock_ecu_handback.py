@@ -220,3 +220,21 @@ class TestStockEcuHandBackServer:
     server.update_params()
     assert not _step(server, StockEcuState.RESTORING).stockEcuHandBack
     assert not server.started
+
+  def test_request_cleared_after_restored_keeps_the_assert(self):
+    # manager clears the record on the offroad transition before card exits (route 1a0: the
+    # teardown re-took the radar 0.2 s after restoring, and the next session's race faulted)
+    server, params = _server()
+    _step(server, StockEcuState.RESTORING)
+    _step(server, RESTORED)
+    params.remove(REQUEST_KEY)
+    server.update_params()
+    for _ in range(10):
+      assert _step(server, StockEcuState.STARTING).stockEcuHandBack
+
+  def test_request_withdrawn_after_failed_drops_the_assert(self):
+    server, params = _server()
+    _step(server, FAILED)
+    params.remove(REQUEST_KEY)
+    server.update_params()
+    assert not _step(server, StockEcuState.FAILED).stockEcuHandBack
