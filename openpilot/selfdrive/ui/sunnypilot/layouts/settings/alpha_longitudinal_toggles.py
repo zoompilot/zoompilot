@@ -4,14 +4,16 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-The alpha switch and the modes that run on openpilot longitudinal control, at the top of the tizi
-Cruise panel. Developer drops its copy of the alpha switch (DeveloperLayoutSP) so it appears once.
+The alpha switch, on a Mazda how alpha long takes the car (radar teardown or radar race), and the
+modes that run on openpilot longitudinal control, at the top of the tizi Cruise panel.
+Developer drops its copy of the alpha switch (DeveloperLayoutSP) so it appears once.
 """
+from opendbc.sunnypilot.car.mazda.long_mode import RADAR_MODE_PARAM, RADAR_MODE_TEARDOWN, race_offered
 from openpilot.selfdrive.ui.sunnypilot.longitudinal_mode import longitudinal_reachable
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, tr_noop
-from openpilot.system.ui.sunnypilot.widgets.list_view import toggle_item_sp
+from openpilot.system.ui.sunnypilot.widgets.list_view import multiple_button_item_sp, toggle_item_sp
 from openpilot.system.ui.widgets import DialogResult
 from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
 
@@ -34,6 +36,18 @@ class AlphaLongitudinalToggles:
       callback=self._on_alpha_long,
       enabled=lambda: not ui_state.engaged)
 
+    # Mazda, on the PCM classes the race is offered on: radar teardown (the default) or the race, read at the car
+    # start; onroad a change cycles onroad after any radar hand-back. Live only with alpha long on.
+    self._radar_mode = multiple_button_item_sp(
+      title=lambda: tr("Radar Method"),
+      description=lambda: tr("<b>Radar Disable</b>: turns the radar off and stands in for it.<br>" +
+                             "<b>Radar Beta</b>: keeps the radar on and overrides its commands. Experimental.<br>" +
+                             "Changes only while disengaged."),
+      buttons=[lambda: tr("Radar Disable"), lambda: tr("Radar Beta")], button_width=300,
+      selected_index=RADAR_MODE_TEARDOWN, param=RADAR_MODE_PARAM, inline=False,
+      callback=lambda i: ui_state.set_car_setup_param(RADAR_MODE_PARAM, i))
+    self._radar_mode.action_item.set_enabled(lambda: not ui_state.engaged and ui_state.has_longitudinal_control)
+
     self._set_speed_toggle = toggle_item_sp(
       title=lambda: tr("Set Speed Assist"),
       description=lambda: tr("Drive toward your set speed and following distance whenever the driving model " +
@@ -45,7 +59,7 @@ class AlphaLongitudinalToggles:
       ("AlphaLongitudinalEnabled", self._alpha_long_toggle),
       ("ExperimentalModeSetSpeed", self._set_speed_toggle),
     )
-    self.items = [item for _, item in self._refresh_toggles]
+    self.items = [self._alpha_long_toggle, self._radar_mode, self._set_speed_toggle]
 
     ui_state.add_offroad_transition_callback(self.refresh)
     ui_state.add_engaged_transition_callback(self.refresh)
@@ -54,6 +68,7 @@ class AlphaLongitudinalToggles:
     CP = ui_state.CP
     has_long = CP is not None and ui_state.has_longitudinal_control
     self._alpha_long_toggle.set_visible(CP is not None and CP.alphaLongitudinalAvailable)
+    self._radar_mode.set_visible(CP is not None and race_offered(CP))
     self._set_speed_toggle.set_visible(longitudinal_reachable(ui_state))
     # alpha off: locked, keeping its value
     self._set_speed_toggle.action_item.set_enabled(has_long)

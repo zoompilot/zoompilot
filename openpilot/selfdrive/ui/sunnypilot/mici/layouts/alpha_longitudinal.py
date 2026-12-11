@@ -9,7 +9,7 @@ Set Speed Assist, at the top of the mici Cruise panel. Developer drops its
 copy of the alpha switch (DeveloperLayoutMiciSP) so it appears once.
 """
 from openpilot.selfdrive.ui.mici.layouts.settings.developer import AlphaLongConfirmPage
-from opendbc.sunnypilot.car.mazda.long_mode import RADAR_MODE_PARAM, RADAR_MODE_RACE, RADAR_MODE_TEARDOWN
+from opendbc.sunnypilot.car.mazda.long_mode import RADAR_MODE_PARAM, RADAR_MODE_RACE, RADAR_MODE_TEARDOWN, race_offered
 from openpilot.selfdrive.ui.mici.widgets.button import BigToggle
 from openpilot.selfdrive.ui.sunnypilot.longitudinal_mode import longitudinal_reachable
 from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import BigMultiParamToggleSP, BigParamControlSP
@@ -31,7 +31,8 @@ class AlphaLongitudinalTogglesMici:
                                                               "Long press home or hold the distance button to switch it."))
 
     # Mazda: silence the radar over UDS and stand in for it (teardown, the default) or race its frames (race, still
-    # being proven). card reads it at the car start, so onroad a change cycles onroad, after any radar hand-back
+    # being proven), on the PCM classes the race is offered on. card reads it at the car start, so onroad a change
+    # cycles onroad, after any radar hand-back. Live only with alpha long on, as it only applies then.
     self._radar_mode_options = [tr("radar disable"), tr("radar beta")]
     self._radar_mode_toggle = BigMultiParamToggleSP(tr("method"), RADAR_MODE_PARAM, self._radar_mode_options,
                                                     values=[RADAR_MODE_TEARDOWN, RADAR_MODE_RACE],
@@ -49,6 +50,8 @@ class AlphaLongitudinalTogglesMici:
     # onroad too, for devices powered only with the car on; never mid-engagement
     self._alpha_long_toggle.set_enabled(lambda: not ui_state.engaged)
     self._radar_mode_toggle.set_enabled(lambda: not ui_state.engaged)
+    # alpha off: locked with a grey pill, keeping its value
+    self._radar_mode_toggle.set_superseded(lambda: not ui_state.has_longitudinal_control)
     ui_state.add_offroad_transition_callback(self.refresh)
     ui_state.add_engaged_transition_callback(self.refresh)
 
@@ -59,8 +62,7 @@ class AlphaLongitudinalTogglesMici:
     self._set_speed_toggle.set_visible(longitudinal_reachable(ui_state))
     # alpha off: locked, keeping its value
     self._set_speed_toggle.set_superseded(not has_long)
-    self._radar_mode_toggle.set_visible(CP is not None and CP.brand == "mazda" and CP.alphaLongitudinalAvailable and
-                                        not ui_state.is_release and ui_state.params.get_bool("AlphaLongitudinalEnabled"))
+    self._radar_mode_toggle.set_visible(CP is not None and race_offered(CP) and not ui_state.is_release)
 
   def refresh(self):
     for key, item in self._refresh_toggles:

@@ -131,6 +131,10 @@ class UIStateZP:
 
   def set_alpha_longitudinal(self, on: bool) -> None:
     self.set_car_setup_param("AlphaLongitudinalEnabled", on)
+    # rows that follow the switch (Set Speed Assist, the Mazda radar method) follow it on this frame, not at
+    # the next update_params
+    if self.CP is not None and self.CP.alphaLongitudinalAvailable:
+      self.has_longitudinal_control = on
 
   def set_car_setup_param(self, key: str, on: bool | int) -> None:
     """A setting card reads at fingerprint, offroad or disengaged onroad. Onroad it cycles the
