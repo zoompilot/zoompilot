@@ -64,7 +64,11 @@ STOP_CLASS = 11            # COCO 'stop sign'
 MIN_SCORE = 0.45
 MIN_BOX_FRAC = 0.025       # box height / picture height: close enough to be the sign we're stopping for
 NMS_IOU = 0.45
-HITS_NEEDED, HIT_WINDOW = 2, 2.5  # sightings within this many seconds (a check is ~0.45 s on the comma)
+HITS_NEEDED, HIT_WINDOW = 2, 2.5  # sightings within this many seconds (a check is ~0.45 s on the comma)...
+STRONG_SCORE = 0.7         # ...or one this sure. A sign at the roadside can be in the narrow camera's view for one
+                           # check (drive 0000000f, 458.5 s: 0.88 once at 66 ft, then out of frame to the left; waiting
+                           # for a second sighting confirmed it 32 ft out at 16 mph, too late to stop gently)
+NARROW_SHARE = 2           # of every 3 checks go to the narrow camera: it sees a sign from farther away
 CHECK_HZ = 4.0
 SHRINK_W = 640             # frames are shrunk to about this wide before YOLOX (its input is 416 anyway)
 THREADS = 2
@@ -151,23 +155,25 @@ class Detector:
 
 # ------------------------------------------------------------------------------------------------- confirming
 class Confirm:
-  """A stop sign in HITS_NEEDED checked frames within HIT_WINDOW s."""
-  def __init__(self, needed: int = HITS_NEEDED, window: float = HIT_WINDOW):
-    self.needed, self.window = needed, window
+  """A stop sign in HITS_NEEDED checked frames within HIT_WINDOW s, or once at STRONG_SCORE."""
+  def __init__(self, needed: int = HITS_NEEDED, window: float = HIT_WINDOW, strong: float = STRONG_SCORE):
+    self.needed, self.window, self.strong = needed, window, strong
     self.hits: list[float] = []
 
-  def update(self, seen: bool, now: float) -> bool:
+  def update(self, seen, now: float) -> bool:
+    """seen: the best stop sign's score this check (0 or False for none)."""
     self.hits = [t for t in self.hits if now - t <= self.window]
     if seen:
       self.hits.append(now)
-    return seen and len(self.hits) >= self.needed
+    return bool(seen) and (float(seen) >= self.strong or len(self.hits) >= self.needed)
 
 
 class Turns:
-  """The cameras take turns, one frame a check; once one sees a stop sign it keeps looking until the sign is confirmed
-  or HIT_WINDOW passes (whoever spots it gets the second look too), then they take turns again."""
+  """The cameras take turns, one frame a check, the narrow one NARROW_SHARE of every 3; once one sees a stop sign it keeps
+  looking until the sign is confirmed or HIT_WINDOW passes (whoever spots it gets the second look too)."""
   def __init__(self, cams=CAMS, hold: float = HIT_WINDOW):
     self.cams, self.hold = tuple(cams), hold
+    self.order = ('narrow',) * NARROW_SHARE + ('wide',) * (3 - NARROW_SHARE)
     self.i = 0
     self.locked: str | None = None
     self.locked_until = 0.0
@@ -179,7 +185,8 @@ class Turns:
     if self.locked in cams and now < self.locked_until:
       return self.locked
     self.locked = None
-    cam = cams[self.i % len(cams)]
+    order = [c for c in self.order if c in cams] or cams
+    cam = order[self.i % len(order)]
     self.i += 1
     return cam
 
@@ -291,7 +298,7 @@ def main() -> None:
           found = det.detect(rgb)
           ms = 1000 * (time.monotonic() - t0)
           ms_avg = ms if ms_avg is None else 0.9 * ms_avg + 0.1 * ms
-          stop = confirm.update(bool(found), now)
+          stop = confirm.update(found[0][0] if found else 0.0, now)
           turns.result(cam, bool(found), stop, now)
           if found:
             seen = (seen + [{'t': round(time.time(), 1), 'cam': cam, 'score': round(found[0][0], 2),  # noqa: TID251
@@ -409,7 +416,7 @@ def check(pictures: list[Path], model: Path | None = None, fps: float = 4.0) -> 
   for i, p in enumerate(pictures):
     rgb = np.asarray(Image.open(p).convert('RGB'))
     found = det.detect(rgb)
-    rows.append((str(p), found, confirm.update(bool(found), i / fps)))
+    rows.append((str(p), found, confirm.update(found[0][0] if found else 0.0, i / fps)))
   return rows
 
 

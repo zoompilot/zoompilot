@@ -56,7 +56,7 @@ DIP_T_MIN, DIP_T_MAX = 0.5, 10.0  # s, where in the plan the dip may be (whole h
 DIP_X_MIN, DIP_X_MAX = 3.0, 120.0  # m, plausible stop distances
 DIP_SLOW_BAND = 0.25       # m/s, "slowest section" = within this of the minimum
 TURN_YAW_RATE_MAX = 0.12   # rad/s at the dip; larger means it's a turn, not a stop
-LEAD_STOPPED_V = 4.0       # m/s, a lead slower than this near the dip explains it
+LEAD_PULLING_AWAY = 1.0    # m/s faster than us: a car ahead pulling away doesn't explain a slowdown
 LEAD_X_MARGIN = 8.0        # m
 ROLL_ON_DV = 1.0           # m/s the plan speeds back up after its slowest point: a rolling stop (sign)
 LIGHT_STOP_V = 0.5         # m/s, a plan that gets below this and stays there plans a full stop (light)
@@ -137,7 +137,9 @@ SOFTEN_FLOOR = -2.0        # m/s^2
 SOFTEN_LEAD_CLEAR = 5.0    # m past the stop point a lead must be beyond
 A_JOIN_MAX = 2.3           # m/s^2, the firmest main curve a late join may pick
 JOIN_BEHIND = 0.6          # m/s over the picked curve before it's picked again (only ever firmer)
-J_BUILD = 1.5              # m/s^3, how fast this feature's braking may firm up
+J_BUILD = 1.5              # m/s^3, how fast this feature's braking may firm up...
+J_BUILD_LATE = 3.0         # m/s^3 ...on a late join (a firmer curve picked): at 1.5 it takes a second to reach the
+                           # braking a late stop needs, a second that ends the stop ~10 ft past the point
 J_RELEASE = 3.0            # m/s^3, ...and ease off: never hang on to braking it no longer needs
 
 
@@ -242,9 +244,10 @@ def find_stop_dip(model, v_ego: float, lead=None) -> Dip | None:
   if abs(float(yaw[i_first])) > TURN_YAW_RATE_MAX:
     return None
 
-  # a stopped/slow lead near the dip explains it; the lead MPC already handles that
+  # a car ahead near the slowdown, not pulling away, explains it: the lead planner's job. (Drive 0000000f: ~20
+  # slowdowns in freeway stop-and-go, leads at 5-15 mph, taken for signs; only stopped leads were ruled out.)
   if lead is not None and getattr(lead, 'status', False):
-    if lead.dRel < x_stop + LEAD_X_MARGIN and lead.vLead < LEAD_STOPPED_V:
+    if lead.dRel < x_stop + LEAD_X_MARGIN and lead.vLead < v_ego + LEAD_PULLING_AWAY:
       return None
 
   if v_min < LIGHT_STOP_V:
@@ -350,6 +353,7 @@ class StopSignAssist:
     self.braking = False           # main braking engaged for this stop
     self.a_main = A_MAIN           # this stop's main-curve decel: A_MAIN, or firmer when joined late
     self.lead_tainted = False      # a car ahead near the stop point: the remembered point may be its bumper
+    self.sign_crawl = False        # the plan showed a sign's crawl for this stop (awaiting the cameras, maybe)
     self.tainted_s = 0.0           # the remembered point when a lead was first seen near it
     self.lead_line_s = None        # where the line looked to be from a car stopped at it (its front bumper)
     self.kind = Kind.SIGN
@@ -394,7 +398,8 @@ class StopSignAssist:
     """Ease into and out of this feature's braking. The first frame it brakes takes the value as is:
     the planner's minimum already holds the car at whatever the other candidates ask."""
     if self.a_prev is not None:
-      a = float(np.clip(a, self.a_prev - J_BUILD * dt, self.a_prev + J_RELEASE * dt))
+      j_build = J_BUILD_LATE if self.a_main > A_MAIN else J_BUILD
+      a = float(np.clip(a, self.a_prev - j_build * dt, self.a_prev + J_RELEASE * dt))
     self.a_prev = a
     return a
 
@@ -415,6 +420,9 @@ class StopSignAssist:
       at_or_before_model = self.kind == Kind.SIGN or self.stop_margin >= 0.0
       self.soften_ok = not lead_before and at_or_before_model
     return out
+
+  def camera_confirmed_now(self) -> bool:
+    return self.camera_ok or self.clock - self.camera_seen_t <= CAMERA_MEMORY
 
   def camera_saw_sign(self) -> None:
     """stopsignd confirmed a stop sign in view."""
@@ -499,10 +507,14 @@ class StopSignAssist:
         self.lead_tainted = lead is not None and getattr(lead, 'status', False) and lead.dRel < dip.x + LEAD_YIELD_D
         self.tainted_s = self.target_s
         self.lead_line_s = None
-        self.kind = Kind.SIGN if dip.kind == Kind.SIGN else Kind.LIGHT
+        sign_ok = not self.camera_required or self.camera_confirmed_now()
+        self.sign_crawl = dip.kind == Kind.SIGN
+        self.kind = Kind.SIGN if dip.kind == Kind.SIGN and sign_ok else Kind.LIGHT
         self.v_spotted = v_ego
         self.light_lost = 0
-        self.proven = dip.kind is not None
+        # proven: a full stop planned (a light), or a sign's crawl (with Confirm Stop Signs, once the cameras saw it).
+        # An unconfirmed crawl (a driveway) is watched, never braked for.
+        self.proven = dip.kind == Kind.LIGHT or (dip.kind == Kind.SIGN and sign_ok)
         self.slowed = False
         self.camera_ok = self.clock - self.camera_seen_t <= CAMERA_MEMORY  # seen just before it latched counts
 
@@ -514,11 +526,18 @@ class StopSignAssist:
         if abs(new_s - self.target_s) < REFINE_MAX_JUMP:
           alpha = float(np.interp(dip.x, [REFINE_NEAR_X, REFINE_FAR_X], [REFINE_ALPHA_NEAR, REFINE_ALPHA_FAR]))
           self.target_s += alpha * (new_s - self.target_s)
-        if dip.kind == Kind.SIGN:
-          self.kind = Kind.SIGN  # once a rolling stop shows, it's a sign for good
-        self.proven = self.proven or dip.kind is not None
+        if dip.kind == Kind.SIGN and (not self.camera_required or self.camera_confirmed_now()):
+          # once a rolling stop shows, it's a sign for good. With Confirm Stop Signs, only once the cameras have seen
+          # the sign: a light the model first plans a full stop for, then a crawl (drive 0000000f, 607 s), stays a
+          # light and keeps its tail, rather than becoming a sign the cameras never confirm.
+          self.kind = Kind.SIGN
+        self.sign_crawl = self.sign_crawl or dip.kind == Kind.SIGN
+        self.proven = self.proven or dip.kind == Kind.LIGHT
       # else: sign out of view -> keep the remembered target (dead reckoning)
       self.camera_ok = self.camera_ok or self.clock - self.camera_seen_t <= CAMERA_MEMORY
+      if self.sign_crawl and (not self.camera_required or self.camera_ok):
+        # a sign's crawl, confirmed: often the cameras' sighting comes after the crawl has left the plan
+        self.kind, self.proven = Kind.SIGN, True
 
       # A car ahead near the stop: the model slows for it, so the point may be its rear bumper, not the line
       # (drive 0000000c, 371 s: stopped a car length back once the car at the sign had gone). Once it's gone,
@@ -541,8 +560,10 @@ class StopSignAssist:
         if found:
           self.target_s = max(self.target_s, *found)
 
-      if self.kind == Kind.LIGHT:
-        # a light is only honored while the model still plans to stop for it: never remembered
+      if self.kind == Kind.LIGHT and (self.proven or not self.sign_crawl):
+        # a light is only honored while the model still plans to stop for it: never remembered. (A sign's crawl
+        # awaiting the cameras is kept: it's never braked for until they confirm it, and they often do after the
+        # crawl has left the plan.)
         holds = plan_holds_stop(model)
         self.proven = self.proven or holds
         still_stopping = dip is not None or holds

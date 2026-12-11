@@ -253,7 +253,7 @@ def test_rolls_onto_the_brakes_gently_at_the_end():
     assert last_foot[:, 2].min() > last_meter[:, 2].min(), v0  # and it eases off into the stop
     ours = rows[:, 6]
     steps = np.diff(ours)[~np.isnan(ours[:-1]) & ~np.isnan(ours[1:])]  # consecutive frames it braked
-    assert (-steps).max() / DT <= 1.5 + 1e-6, v0  # its braking never firms up faster than J_BUILD
+    assert (-steps).max() / DT <= 3.0 + 1e-6, v0  # its braking never firms up faster than J_BUILD (J_BUILD_LATE late)
     assert steps.max() / DT <= 3.0 + 1e-6, v0  # nor eases off faster than J_RELEASE
 
 
@@ -320,7 +320,7 @@ def test_takes_over_sooner_when_the_model_isnt_slowing():
   ssa.braking, ssa.a_prev = False, None  # (latching was over the curve too; start over)
   ssa.odom = ssa.target_s - 45.0  # 29 mph, 45 m out, model not braking: over the curve, 50 ft would be too late
   out = ssa.update(True, True, 13.0, False, False, plan(13.0, None), no_lead())
-  assert out is not None and out[0] > -0.1  # takes over from what the car is doing (coasting), no jump
+  assert out is not None and out[0] >= -3.0 * DT - 1e-9  # takes over from what the car is doing (coasting), no jump
   for _ in range(20):  # then builds at J_BUILD while the car stays over the curve
     out = ssa.update(True, True, 13.0, False, False, plan(13.0, None), no_lead())
   assert -2.5 <= out[0] <= -1.2
@@ -561,7 +561,7 @@ def test_never_eases_when_not_braking_for_a_stop_or_past_a_lights_point():
   assert ssa.soften_model(-1.2, False) == (-1.2, False)  # nothing being stopped for
   ssa = _braking_sign()
   from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import Kind
-  ssa.kind, ssa.stop_margin = Kind.LIGHT, -0.9  # a light, stopping 3 ft past the model's own point
+  ssa.kind, ssa.stop_margin, ssa.sign_crawl = Kind.LIGHT, -0.9, False  # a light, stopping 3 ft past its own point
   ssa.update(True, True, 2.0, False, False, plan(2.0, None), no_lead())
   assert not ssa.soften_ok
 
@@ -571,14 +571,14 @@ def test_confirm_stop_signs_needs_the_cameras_for_a_sign():
   ssa = StopSignAssist(DT, params=FakeParams(True, camera=True), lag=0.35)
   for _ in range(10):
     ssa.update(True, True, 10.0, False, False, plan(10.0, 35.0), no_lead())
-  assert ssa.state == State.TRACKING and ssa.proven and not ssa.camera_confirmed
+  assert ssa.state == State.TRACKING and not ssa.proven and not ssa.camera_confirmed  # a crawl, unconfirmed
   ssa.odom = ssa.target_s - 4.0
   for _ in range(20):  # 1 s at 2 m/s toward the point
     assert ssa.update(True, True, 2.0, False, False, plan(2.0, None), no_lead()) is None
   assert ssa.state == State.TRACKING  # not held either
-  ssa.camera_saw_sign()  # the cameras see it: now it's stopped for
+  ssa.camera_saw_sign()  # the cameras see it, after the crawl has left the plan: now it's stopped for
   assert ssa.update(True, True, 2.0, False, False, plan(2.0, None), no_lead()) is not None
-  assert ssa.camera_confirmed
+  assert ssa.camera_confirmed and ssa.proven
 
 
 def test_a_sighting_just_before_the_stop_latches_counts_once():
@@ -655,7 +655,9 @@ def _queue_setup(ssa, lead):
 def test_a_queue_at_the_sign_stops_at_the_line_not_behind_the_car():
   # drive 0000000c, 371 s: a car at the sign, still moving; the stop point was its rear bumper, and once it had
   # gone the car stopped a car length back. Now, once it's gone, the line the model shows moves the point forward.
-  ssa = StopSignAssist(DT, lag=0.35)
+  # (A car ahead explains a slowdown by itself, so the queue needs the cameras' sign: on by default.)
+  ssa = StopSignAssist(DT, params=FakeParams(True, camera=True), lag=0.35)
+  ssa.camera_saw_sign()
   _queue_drive(ssa, *_queue_setup(ssa, NS(status=True, dRel=9.0, vLead=5.0)))
 
 
@@ -683,7 +685,8 @@ def test_the_line_is_never_pulled_past_two_car_lengths():
 
 
 def test_a_longer_queue_moves_the_line_on_car_by_car():
-  ssa = StopSignAssist(DT, lag=0.35)
+  ssa = StopSignAssist(DT, params=FakeParams(True, camera=True), lag=0.35)
+  ssa.camera_saw_sign()
   _queue_stop(ssa, NS(status=True, dRel=9.0, vLead=5.0))
   ssa.odom = ssa.target_s - 1.0
   first = ssa.target_s
@@ -694,3 +697,39 @@ def test_a_longer_queue_moves_the_line_on_car_by_car():
     ssa.odom = ssa.target_s - 1.0  # this car pulls up behind where it was
     assert ssa.state == State.TRACKING
   assert ssa.target_s > first + 12.0  # past two car lengths: real cars stopped there
+
+
+def test_traffic_slowdowns_are_not_stops():
+  # drive 0000000f: ~20 slowdowns in freeway stop-and-go (cars ahead at 5-15 mph) were taken for signs
+  ssa = StopSignAssist(DT, lag=0.35)
+  for _ in range(20):
+    ssa.update(True, True, 8.0, False, False, plan(8.0, 25.0), NS(status=True, dRel=20.0, vLead=6.0))
+  assert ssa.state == State.IDLE
+  for _ in range(20):  # a car ahead pulling away doesn't explain a slowdown
+    ssa.update(True, True, 8.0, False, False, plan(8.0, 25.0), NS(status=True, dRel=20.0, vLead=10.0))
+  assert ssa.state == State.TRACKING
+
+
+def test_with_the_camera_a_light_stays_a_light():
+  # drive 0000000f, 607 s: the model planned a full stop for a red light, then a crawl. It became a "sign" the
+  # cameras never confirmed, so the light got nothing; now it stays a light and keeps its tail.
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import Kind
+  ssa = StopSignAssist(DT, params=FakeParams(True, camera=True), lag=0.35)
+  for _ in range(10):
+    ssa.update(True, True, 12.0, False, False, light_plan(12.0, 40.0), no_lead())
+  assert ssa.kind == Kind.LIGHT and ssa.proven
+  for _ in range(10):  # now the plan crawls instead
+    ssa.update(True, True, 10.0, False, False, plan(10.0, 30.0), no_lead())
+  assert ssa.kind == Kind.LIGHT
+  ssa.odom = ssa.target_s - 3.0
+  assert ssa.update(True, True, 2.5, False, False, plan(2.5, 3.0), no_lead()) is not None  # its tail
+
+
+def test_an_unconfirmed_crawl_is_never_braked_for():
+  ssa = StopSignAssist(DT, params=FakeParams(True, camera=True), lag=0.35)  # the cameras saw no sign
+  for _ in range(10):
+    ssa.update(True, True, 10.0, False, False, plan(10.0, 35.0), no_lead())
+  assert ssa.state == State.TRACKING and not ssa.proven
+  ssa.odom = ssa.target_s - 3.0
+  for _ in range(20):
+    assert ssa.update(True, True, 2.5, False, False, plan(2.5, 3.0), no_lead()) is None

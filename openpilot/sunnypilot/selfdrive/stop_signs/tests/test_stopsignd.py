@@ -13,23 +13,29 @@ def test_messages_round_trip():
   assert not s.parse(b'')
 
 
-def test_one_sighting_is_not_a_sign():
+def test_one_unsure_sighting_is_not_a_sign():
   c = s.Confirm()
-  assert not c.update(True, 0.0)            # one red octagon (a truck's sticker)
-  assert not c.update(False, 0.5)
-  assert c.update(True, 1.0)                # seen again within the window: a sign
+  assert not c.update(0.5, 0.0)             # one red octagon, not sure (a truck's sticker)
+  assert not c.update(0.0, 0.5)
+  assert c.update(0.5, 1.0)                 # seen again within the window: a sign
   c = s.Confirm()
-  c.update(True, 0.0)
-  assert not c.update(True, 3.0)            # too far apart
+  c.update(0.5, 0.0)
+  assert not c.update(0.5, 3.0)             # too far apart
+
+
+def test_one_sure_sighting_is_a_sign():
+  # drive 0000000f, 458.5 s: 0.88 once, then the sign left the narrow camera's view
+  assert s.Confirm().update(0.88, 0.0)
+  assert not s.Confirm().update(0.69, 0.0)
 
 
 def test_cameras_take_turns_until_one_sees_a_sign():
   t = s.Turns()
-  assert [t.pick(0.0, s.CAMS) for _ in range(4)] == ['narrow', 'wide', 'narrow', 'wide']
+  assert [t.pick(0.0, s.CAMS) for _ in range(6)] == ['narrow', 'narrow', 'wide'] * 2  # the narrow one sees further
   t.result('narrow', True, False, 1.0)      # narrow spotted one: it keeps looking
   assert [t.pick(1.2, s.CAMS) for _ in range(3)] == ['narrow'] * 3
   t.result('narrow', True, True, 1.5)       # confirmed: back to turns
-  assert {t.pick(1.6, s.CAMS), t.pick(1.6, s.CAMS)} == {'narrow', 'wide'}
+  assert {t.pick(1.6, s.CAMS) for _ in range(3)} == {'narrow', 'wide'}
   assert t.pick(0.0, ['wide']) == 'wide'    # no narrow camera: wide only
   assert t.pick(0.0, []) is None
 
