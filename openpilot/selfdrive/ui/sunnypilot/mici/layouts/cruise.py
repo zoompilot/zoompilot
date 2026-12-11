@@ -20,7 +20,8 @@ from openpilot.system.ui.lib.application import gui_app
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.helpers import icbm_moves_speed_limits
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.source_auto import AUTO, car_shows_limit
-from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import DISTANCE_MAX_FT, DISTANCE_MIN_FT, DISTANCE_PARAM, FT_TO_M
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import (DISTANCE_MAX_FT, DISTANCE_MIN_FT, DISTANCE_PARAM,
+                                                                                  format_stop_distance)
 from openpilot.system.ui.sunnypilot.lib.switch import Switch
 
 SL_MODE_LABELS = [tr("off"), tr("info"), tr("warn"), tr("assist")]
@@ -33,9 +34,7 @@ ACC_LONG_PRESS_MAP = {1: 1, 2: 5, 3: 10}
 
 def stop_distance_label(ft: int) -> str:
   """StopSignDistance is whole feet; shown in meters on metric."""
-  if ui_state.is_metric:
-    return f"{ft * FT_TO_M:+.1f} m" if ft else "0 m"
-  return f"{ft:+d} ft" if ft else "0 ft"
+  return format_stop_distance(ft, ui_state.is_metric)
 
 
 def _offset_unit():

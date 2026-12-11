@@ -39,15 +39,15 @@ The driving model has no stop-sign or stop-line output. It does have a planned t
 | Latch | `_detect` | After 0.3 s of frames, the first point of the plan's slowest section is stored as an **odometer position**, less the Stop Position setting. A stop first seen too close to make under 3 m/s² is left to the model. |
 | Track | `_update` | While the dip is visible, the point is refined with a low-pass filter that trusts closer estimates more. After that, the odometer (dead reckoning on `vEgo`) carries it. A SIGN is kept once the sign leaves view. A LIGHT is let go as soon as the model stops planning a stop. |
 | Brake | `stop_profile` | The model drives the approach. This takes over only once the car is faster than a **speed-for-distance curve** allows:<br>• **Main phase:** 1.2 m/s² down to 6 mph, ~14 ft out.<br>• **Tail:** the braking tapers with speed, from 1.0 m/s² down to 0.65 m/s² at standstill, and carries straight into the hold.<br>• **Lag:** the car is steered onto the curve from where it will be once the command lands (`CP.longitudinalActuatorDelay`).<br>• **Jerk:** braking firms at 1.5 m/s³ and eases at 3 m/s³. |
-| Hold | | It holds at −0.65 m/s² (the tail's own end) for 2 s, then ignores this intersection for the next 20 m. |
-| Ease | `soften_model` | While it's braking for a stop with nothing ahead, the model's own braking may be eased toward this curve by at most 1 m/s². This doesn't happen when the model brakes harder than 2 m/s², and the lead planner is never touched. |
+| Hold | | It holds at −0.65 m/s² (the tail's own end) for 2 s, then ignores this intersection for the next 20 m. A red light that turns green during the hold is let go at once. |
+| Ease | `soften_model` | At the stop's end (the last ~20 ft, or the hold), the model's own braking may be eased toward this curve by at most 1 m/s². Only braking is ever eased, and only toward this feature's braking: it never makes the model's request positive, and leaves the model's `shouldStop` alone unless it actually eases. It doesn't ease: when the model brakes harder than 2 m/s², when this feature is creeping forward, under `forceDecel`, or with either radar lead (`leadOne`/`leadTwo`) before the stop. The lead planner is never touched. |
 
 Telemetry is in `longitudinalPlanSP.zoompilot.stopSign`, which is in qlogs: state, kind, distance left, aTarget, whether the dip is visible, and whether it's easing the model.
 
 ### Files
 
 - `controller.py`: all the logic, as pure Python on duck-typed inputs.
-- `tests/test_controller.py`: 45 tests, described under Testing below.
+- `tests/test_controller.py`: 59 tests of the controller, and `tests/test_planner_integration.py`: 5 tests of it inside the real `LongitudinalPlanner` (described under Testing below).
 - `sunnypilot/.../longitudinal_planner.py`: holds the controller, adds its candidate, and fills the telemetry.
 - `selfdrive/controls/lib/longitudinal_planner.py`: the host planner. It appends the candidate to the minimum, and applies the easing before the candidates are built.
 - The UI on both devices (`layouts/settings/cruise.py`, `mici/layouts/cruise.py`, and tests for each).
@@ -64,6 +64,7 @@ It was developed over about a week of drives on a VW ID.4. The ID.4 answers a br
   - The first version asked for `v²/2d` every frame.
   - On the ID.4, the lag meant the car was always a little behind. The needed deceleration then grew as the distance shrank, and the ending snowballed to the −2.5 m/s² limit.
   - Tracking a speed-for-distance curve from the predicted state lets an error build gradually and get corrected along the way.
+  - While moving on the tail it never asks for positive acceleration: on a 0.5 s-delay car (Mazda, Hyundai, Honda, GM), the predicted speed reaches zero a few inches out while the curve's doesn't, and feedback would throttle into the stop. Only a car that stopped short creeps forward.
 - **A tail that ends firm.**
   - Easing the brake to zero a few inches out made the car roll, then get grabbed again by the hold: a dip-and-rebound right at the stop.
   - The tail now tapers from 1.0 to 0.65 m/s² and carries straight into the hold. It aims 0.3 m past the point, so it settles on it.
@@ -111,17 +112,28 @@ It was developed over about a week of drives on a VW ID.4. The ID.4 answers a br
   - develop renamed `radarState.leadOne.status` to `present`. `getattr(lead, 'status', False)` quietly read False, so for most of development the feature never saw a car ahead, and the tests used fake leads that still had `status`.
   - `lead_present()` now reads `present`, and a test uses a real `radarState` message so a rename can't hide leads again.
 - **A crash opening Cruise on the comma four.** `BigParamOption` has no `set_superseded`. Regression tests for both devices' Cruise screens cover it.
+- **Found in review of PR #37**, each fixed with a test that fails on the code before it:
+  - Easing the model's braking could turn a model holding the car stopped into +0.5 m/s² while this feature crept forward, clear the model's `shouldStop`, and run 20+ m out, under `forceDecel` or behind `leadTwo`.
+  - On 0.5 s-delay cars the tail could ask for up to +0.3 m/s², and the jerk limit carried it into the hold.
+  - A light that turned green during the hold was held the full 2 s.
+  - An abandoned stop left its last braking as the next stop's jerk-limit start.
+  - One non-finite speed poisoned the odometer for the rest of the drive.
+  - A vision phantom lead at `dRel <= 0` dropped the braking mid-stop.
+  - A late join just outside the tail read ~1 mph of noise as needing 2.3 m/s².
+  - The comma 3X didn't follow the toggle when it was changed in sunnylink.
 
 ## Testing
 
-**Unit and closed-loop tests:** `pytest sunnypilot/selfdrive/controls/lib/stop_sign_assist`. They use a simulated ID.4 (0.35 s lag, 86% of the command) and cover:
+**Unit and closed-loop tests:** `pytest sunnypilot/selfdrive/controls/lib/stop_sign_assist`. They use a simulated ID.4 (0.35 s lag, 86% of the command), and 0.5 s-delay cars (as a transport delay and as a first-order lag), and cover:
 - replays of stops from logged drives (smoothness, where it stops, peak braking and jerk);
 - every Stop Position setting;
 - gas used as catch-up, creep or skip;
 - queues, crossing traffic and stop-and-go traffic;
 - lights turning green;
 - easing the model's braking;
-- a real `radarState` message.
+- a real `radarState` message;
+- non-finite inputs and phantom leads;
+- inside the real `LongitudinalPlanner`: its candidate in the minimum, easing (and `forceDecel`, `leadTwo`, a model holding the car stopped), and the `stopSign` report.
 
 **Also run:**
 - the SP planner tests;

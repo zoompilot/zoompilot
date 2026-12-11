@@ -11,7 +11,8 @@ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.cruise_sub_layouts.speed
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.cruise_zp import CurveSpeed
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.helpers import icbm_moves_speed_limits
-from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import DISTANCE_MAX_FT, DISTANCE_MIN_FT, DISTANCE_PARAM, FT_TO_M
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import (DISTANCE_MAX_FT, DISTANCE_MIN_FT, DISTANCE_PARAM,
+                                                                                  format_stop_distance)
 from openpilot.system.ui.sunnypilot.lib.switch import Switch
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.system.ui.sunnypilot.lib.styles import style
@@ -38,9 +39,7 @@ STOP_SIGN_DESCRIPTION = tr_noop("Come to a full stop at stop signs instead of th
 
 def stop_distance_label(ft: int) -> str:
   """StopSignDistance is whole feet; shown in meters on metric."""
-  if ui_state.is_metric:
-    return f"{ft * FT_TO_M:+.1f} m" if ft else "0 m"
-  return f"{ft:+d} ft" if ft else "0 ft"
+  return format_stop_distance(ft, ui_state.is_metric)
 
 
 class CruiseLayout(Widget):
@@ -161,7 +160,9 @@ class CruiseLayout(Widget):
     else:
       has_icbm = has_long = False
 
-    # needs openpilot longitudinal: ICBM can't hold the car at a stop
+    # picks up changes made elsewhere (sunnylink, the other device); needs openpilot longitudinal: ICBM can't hold
+    # the car at a stop
+    self.stop_sign_control.action_item.refresh()
     self.stop_sign_control.action_item.set_enabled(has_long)
     self.curve_speed.update_state(has_long or has_icbm)
 

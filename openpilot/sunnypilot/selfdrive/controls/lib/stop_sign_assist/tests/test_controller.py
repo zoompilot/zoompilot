@@ -1,6 +1,7 @@
 from types import SimpleNamespace as NS
 
 import numpy as np
+import pytest
 
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import (DISTANCE_PARAM, PARAM, StopSignAssist, State, find_stop_dip,
                                                                                    margin_from_feet)
@@ -105,7 +106,7 @@ def test_no_trigger_for_stopped_lead():
 def test_sees_a_real_radar_lead():
   # the planner passes radarState.leadOne itself: a field renamed in cereal must not hide every lead again
   # (drive 00000011: `status` became `present`, and no lead ever reached this feature)
-  from cereal import messaging
+  from openpilot.cereal import messaging
   msg = messaging.new_message('radarState')
   lead = msg.radarState.leadOne
   lead.present, lead.dRel, lead.vLead = True, 28.0, 0.0
@@ -573,7 +574,7 @@ def test_never_eases_when_not_braking_for_a_stop_or_past_a_lights_point():
   assert ssa.soften_model(-1.2, False) == (-1.2, False)  # nothing being stopped for
   ssa = _braking_sign()
   from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import Kind
-  ssa.kind, ssa.stop_margin, ssa.sign_crawl = Kind.LIGHT, -0.9, False  # a light, stopping 3 ft past its own point
+  ssa.kind, ssa.stop_margin = Kind.LIGHT, -0.9  # a light, stopping 3 ft past its own point
   ssa.update(True, True, 2.0, False, False, plan(2.0, None), no_lead())
   assert not ssa.soften_ok
 
@@ -721,5 +722,144 @@ def test_a_car_turning_up_at_the_line_doesnt_move_the_stop():
     if ssa.state == State.HOLDING and v < 0.05:
       break
   assert ssa.state == State.HOLDING
-  assert ssa.target_s < first_target + 2.0
+  assert first_target is not None and ssa.target_s < first_target + 2.0
   assert -1.5 < x - line < 0.5
+
+
+# --- PR #37 review ------------------------------------------------------------------------------------------------
+
+def test_never_eases_while_creeping_forward():
+  # stopped short of the point, this feature creeps forward (a_target > 0): a model asking to stop, for a pedestrian
+  # say, must come through untouched, its shouldStop included (review #1: it was eased to +0.5 and shouldStop cleared)
+  ssa = _tracked_sign()
+  ssa.odom = ssa.target_s - 2.0
+  ssa.braking = True  # it braked for this stop, and something stopped the car 2 m short
+  out = ssa.update(True, True, 0.0, True, False, plan(0.0, None), no_lead())
+  assert out is not None and out[0] > 0.0
+  assert not ssa.soften_ok
+  assert ssa.soften_model(-0.4, True) == (-0.4, True)
+
+
+def test_never_clears_the_models_stop_when_not_easing():
+  ssa = _braking_sign()
+  ssa.a_target = -0.6  # braking harder than the model: nothing to ease
+  assert ssa.soften_model(-0.4, True) == (-0.4, True)
+  assert ssa.soften_model(0.3, True) == (0.3, True)  # nor a model that isn't braking
+
+
+def test_eases_only_the_stops_ending_and_never_under_force_decel_or_behind_lead_two():
+  ssa = _tracked_sign()
+  ssa.odom = ssa.target_s - 20.0
+  ssa.braking = True
+  ssa.update(True, True, 6.0, False, False, plan(6.0, None), no_lead())
+  assert not ssa.soften_ok  # 65 ft out: a model braking there is braking for something else (review #1.3)
+  ssa = _braking_sign()
+  ssa.update(True, True, 2.0, False, False, plan(2.0, None), no_lead(), force_decel=True)
+  assert not ssa.soften_ok
+  ssa = _braking_sign()
+  ssa.update(True, True, 2.0, False, False, plan(2.0, None), no_lead(), lead_two=NS(present=True, dRel=4.0, vLead=0.0))
+  assert not ssa.soften_ok
+
+
+def _long_delay_stop(v0, line, first_order, delay=0.5, lag=0.55):
+  """Closed loop on a car with a 0.5 s actuator delay (Mazda / Hyundai / Honda / GM; lag = delay + DT_MDL), as a pure
+  transport delay or a first-order lag. a_ego is what the car is actually doing."""
+  from collections import deque
+  ssa = StopSignAssist(DT, lag=lag)
+  x, v, a_car = 0.0, v0, 0.0
+  pipe = deque([0.0] * int(round(delay / DT)))
+  rows = []
+  for _ in range(3000):
+    d = line - x
+    visible = d > 25.0
+    out = ssa.update(True, True, v, v < 0.05, False, plan(v, d if visible else None), no_lead(), a_ego=a_car)
+    a_stock = -(v ** 2 - ROLL_V ** 2) / (2 * max(d, 0.5)) if visible and v > ROLL_V else 0.0
+    cmd = min(a_stock, out[0]) if out else a_stock
+    if ssa.state == State.HOLDING:
+      cmd = min(cmd, -0.65)
+    if first_order:
+      a_car += (cmd - a_car) * DT / delay
+    else:
+      pipe.append(cmd)
+      a_car = pipe.popleft()
+    rows.append((ssa.remaining, v, int(ssa.state), out[0] if out else np.nan))
+    v = max(v + a_car * DT, 0.0)
+    x += v * DT
+    if v == 0.0 and ssa.state == State.HOLDING:
+      break
+  return np.array(rows), x - line
+
+
+@pytest.mark.parametrize("first_order", [False, True])
+@pytest.mark.parametrize("v0, line", [(12.0, 60.0), (12.0, 90.0), (9.0, 50.0)])
+def test_never_throttles_into_the_stop_on_a_long_actuator_delay(first_order, v0, line):
+  # review #2: with lag 0.55 s the predicted speed hits 0 a few inches out while the curve's is still above it, and
+  # feedback asked up to +0.32 m/s^2 on the tail; the jerk limit carried up to +0.35 into the hold
+  rows, err = _long_delay_stop(v0, line, first_order)
+  moving_tail = (rows[:, 2] == State.TRACKING) & (rows[:, 0] <= 4.2) & (rows[:, 1] >= 0.3)
+  assert np.nanmax(rows[moving_tail, 3]) <= 0.0
+  holding = rows[:, 2] == State.HOLDING
+  assert holding.any() and np.nanmax(rows[holding, 3]) <= 0.0
+  assert -1.2 < err < 0.5  # tuned on the ID.4's 0.35 s: a 0.5 s car stops a couple of feet short, never past
+
+
+def test_a_light_that_turns_green_during_the_hold_is_let_go():
+  # review #3: once holding, the green-light check didn't run, so it held the full 2 s
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import Kind
+  ssa = StopSignAssist(DT, lag=0.35)
+  for _ in range(10):
+    ssa.update(True, True, 12.0, False, False, light_plan(12.0, 40.0), no_lead())
+  ssa.odom = ssa.target_s - 0.1
+  ssa.update(True, True, 0.0, True, False, light_plan(0.0, 0.1), no_lead())
+  assert ssa.state == State.HOLDING and ssa.kind == Kind.LIGHT
+  frames = 0
+  while ssa.state == State.HOLDING and frames < 40:  # it turns green: the model plans to go
+    ssa.update(True, True, 0.0, True, False, plan(0.0, None), no_lead())
+    frames += 1
+  assert ssa.state == State.IDLE and frames * DT < 0.5
+
+
+def test_an_abandoned_stop_doesnt_carry_its_braking_into_the_next():
+  # review #4: overshoot and expiry left the last braking as the next stop's jerk-limit start
+  ssa = _braking_sign()
+  assert ssa.a_prev is not None
+  ssa.odom = ssa.target_s + 5.0  # past it, still moving
+  assert ssa.update(True, True, 3.0, False, False, plan(3.0, None), no_lead()) is None
+  assert ssa.a_prev is None
+  ssa = _braking_sign()
+  ssa.target_age = 1e9
+  ssa.update(True, True, 2.0, False, False, plan(2.0, None), no_lead())
+  assert ssa.a_prev is None
+
+
+def test_non_finite_inputs_dont_poison_it():
+  # review #5: one NaN speed made the odometer NaN for the rest of the drive
+  ssa = _tracked_sign()
+  odom = ssa.odom
+  assert ssa.update(True, True, float('nan'), False, False, plan(10.0, 30.0), no_lead()) is None
+  assert ssa.update(True, True, 10.0, False, False, plan(10.0, 30.0), no_lead(), a_ego=float('inf')) is None
+  assert ssa.odom == odom
+  bad = plan(10.0, 30.0)
+  bad.velocity.x[5] = float('nan')
+  assert find_stop_dip(bad, 10.0) is None
+  assert find_stop_dip(plan(10.0, 30.0), 10.0, NS(present=True, dRel=float('nan'), vLead=0.0)) is not None
+
+
+def test_a_phantom_lead_behind_the_camera_is_no_lead():
+  # review #6: a vision phantom at dRel <= 0 dropped the braking mid-stop
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import lead_present
+  assert not lead_present(NS(present=True, dRel=0.0, vLead=0.0))
+  assert not lead_present(NS(present=True, dRel=-1.0, vLead=0.0))
+  ssa = _braking_sign()
+  assert ssa.update(True, True, 2.0, False, False, plan(2.0, None), NS(present=True, dRel=-0.5, vLead=0.0)) is not None
+
+
+def test_a_late_join_isnt_picked_at_the_tails_edge():
+  # review #8: just over the tail's start, 2*max(d - FADE_D, 0.5) floors at 1 m and ~1 mph over V_FADE read as A_JOIN_MAX
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import A_MAIN, FADE_D, V_FADE
+  ssa = _tracked_sign()
+  ssa.braking, ssa.a_main = True, A_MAIN
+  v = V_FADE + 0.4
+  ssa.odom = ssa.target_s - (FADE_D + 0.3 + v * ssa.lag + v * DT)  # 0.3 m before the tail, once this frame lands
+  ssa.update(True, True, v, False, False, plan(v, None), no_lead())
+  assert ssa.a_main == A_MAIN

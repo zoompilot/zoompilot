@@ -45,6 +45,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from enum import IntEnum
+from typing import Any, TypeGuard
 
 import numpy as np
 
@@ -141,8 +142,11 @@ TAIL_FIRM_MAX = (1.25, 1.6)  # x the tail's braking at most when short of room, 
 # SOFTEN_FLOOR is left alone: that's not a stop's ending. Leads (the lead planner) are never touched.
 SOFTEN_MAX = 1.0           # m/s^2
 SOFTEN_FLOOR = -2.0        # m/s^2
-SOFTEN_LEAD_CLEAR = 5.0    # m past the stop point a lead must be beyond
+SOFTEN_LEAD_CLEAR = 5.0    # m past the stop point a lead (leadOne or leadTwo) must be beyond
+SOFTEN_NEAR = 2.0          # m before the tail: easing is for the stop's ending, not a hazard further out
 A_JOIN_MAX = 2.3           # m/s^2, the firmest main curve a late join may pick
+JOIN_MIN_D = 2.0           # m before the tail a late join may still be picked: closer, the room left is a few feet
+                           # and ~1 mph of speed noise would read as needing A_JOIN_MAX (the tail handles it)
 JOIN_BEHIND = 0.6          # m/s over the picked curve before it's picked again (only ever firmer)
 J_BUILD = 1.5              # m/s^3, how fast this feature's braking may firm up...
 J_BUILD_LATE = 3.0         # m/s^3 ...on a late join (a firmer curve picked): at 1.5 it takes a second to reach the
@@ -177,6 +181,13 @@ def stop_profile(d: float, a_main: float = A_MAIN) -> tuple[float, float]:
   return v, tail_accel(v) / max(v, 0.05)
 
 
+def format_stop_distance(ft: int, metric: bool) -> str:
+  """The Stop Position setting (whole feet) as the settings show it: feet, or meters on metric."""
+  if metric:
+    return f"{ft * FT_TO_M:+.1f} m" if ft else "0 m"
+  return f"{ft:+d} ft" if ft else "0 ft"
+
+
 def margin_from_feet(ft) -> float:
   """Stop Position setting (whole feet before the line) to meters; unset or bad values mean 0."""
   try:
@@ -209,10 +220,17 @@ class Dip:
                     # None: can't tell yet (the slowest point is at the end of the plan's 10 s)
 
 
-def lead_present(lead) -> bool:
-  """radarState.leadOne is there. Read `present` (develop renamed `status` to it): a missing field read through
-  getattr comes back False, which hid every lead from this feature (drive 00000011)."""
-  return lead is not None and bool(lead.present)
+def lead_present(lead: Any) -> TypeGuard[Any]:
+  """A radarState lead (leadOne / leadTwo) is there: present, ahead of the car, and finite. Reads `present` (develop
+  renamed `status` to it: a missing field read through getattr comes back False, which hid every lead from this
+  feature, drive 00000011). A vision-only phantom at dRel <= 0 would otherwise read as a car before the stop point
+  and drop the braking mid-stop."""
+  return (lead is not None and bool(lead.present) and math.isfinite(lead.dRel) and math.isfinite(lead.vLead)
+          and lead.dRel > 0.0)
+
+
+def _finite(*arrays) -> bool:
+  return all(np.isfinite(a).all() for a in arrays)
 
 
 def find_stop_dip(model, v_ego: float, lead=None) -> Dip | None:
@@ -228,6 +246,8 @@ def find_stop_dip(model, v_ego: float, lead=None) -> Dip | None:
   if n < 3:
     return None
   t, x, v, yaw = t[:n], x[:n], v[:n], yaw[:n]
+  if not _finite(t, x, v, yaw):
+    return None
 
   window = (t >= DIP_T_MIN) & (t <= DIP_T_MAX)
   if not window.any():
@@ -282,6 +302,8 @@ def find_line_after_lead(model) -> float | None:
   if n < 3:
     return None
   x, v = x[:n], v[:n]
+  if not _finite(x, v):
+    return None
   ahead = np.nonzero(x >= LINE_X_MIN)[0]
   if not len(ahead):
     return None
@@ -299,7 +321,7 @@ def plan_holds_stop(model) -> bool:
   """The plan brings the car to a stop and keeps it there, at any speed including standstill: a red
   light (or anything else the model is stopping for). False once it plans to go."""
   v = np.asarray(model.velocity.x, dtype=float)
-  if len(v) < 2:
+  if len(v) < 2 or not _finite(v):
     return False
   return bool(v.min() < LIGHT_STOP_V and v[-1] < LIGHT_STOP_V + ROLL_ON_DV)
 
@@ -382,13 +404,13 @@ class StopSignAssist:
     self.cooldown_until = self.odom + COOLDOWN_DIST if cooldown else self.odom
     self.confirm = 0
     self.hold_t = 0.0
+    self.a_prev = None  # the next stop's jerk limit starts from the car, not this stop's last braking
 
   def _skip(self):
     """The driver decided this stop: ignore it until the car is past it, then look for the next one."""
     until = max(self.target_s + SKIP_PAST, self.odom + COOLDOWN_DIST)
     self._clear(cooldown=True)
     self.cooldown_until = until
-    self.a_prev = None
 
   def _required_decel(self, v_ego: float) -> float:
     return v_ego ** 2 / (2.0 * max(self.remaining - v_ego * self.lag, 0.1))
@@ -404,27 +426,45 @@ class StopSignAssist:
 
   def update(self, enabled: bool, long_active: bool, v_ego: float, standstill: bool,
              gas_pressed: bool, model, lead=None, dt: float | None = None, a_ego: float = 0.0,
-             engaged: bool = True):
+             engaged: bool = True, lead_two=None, force_decel: bool = False):
     """Run one model frame. Returns (a_target, should_stop) or None when not braking.
-    engaged: zoompilot is on. long_active: its longitudinal control is acting (not while the driver's
-    foot is on the gas)."""
+    enabled: the toggle is on and the car has openpilot longitudinal. engaged: zoompilot is on. long_active: its
+    longitudinal control is acting (not while the driver's foot is on the gas). lead / lead_two: radarState's
+    leadOne / leadTwo. force_decel: controlsState.forceDecel (the driver's attention lost, etc.)."""
     dt = self.dt if dt is None else dt
     self.enabled = enabled
     self.a_target, self.should_stop = 0.0, False
     self.soften_ok = False
+    if not (math.isfinite(v_ego) and math.isfinite(a_ego) and math.isfinite(dt) and dt > 0.0):
+      # a bad frame: ask for nothing, and keep it out of the odometer (a NaN there would poison every distance
+      # for the rest of the drive)
+      self.a_prev = None
+      return None
     self.clock += dt
     out = self._update(enabled, long_active, v_ego, standstill, gas_pressed, model, lead, dt, a_ego, engaged)
-    if out is not None and self.state in (State.TRACKING, State.HOLDING) and (self.braking or self.state == State.HOLDING):
-      lead_before = lead_present(lead) and lead.dRel < self.remaining + SOFTEN_LEAD_CLEAR
-      at_or_before_model = self.kind == Kind.SIGN or self.stop_margin >= 0.0
-      self.soften_ok = not lead_before and at_or_before_model
+    self.soften_ok = out is not None and self._may_soften(v_ego, standstill, lead, lead_two, force_decel)
     return out
 
+  def _may_soften(self, v_ego: float, standstill: bool, lead, lead_two, force_decel: bool) -> bool:
+    """Whether the model's braking may be eased toward this stop's this frame: only for the stop's ending, while
+    this feature is braking (never creeping forward), nothing is ahead before the stop, and not under forceDecel."""
+    if force_decel or self.a_target >= 0.0 or not self.active:
+      return False
+    ending = self.state == State.HOLDING or (self.braking and self.remaining <= FADE_D + SOFTEN_NEAR
+                                             and v_ego >= STOPPED_V and not standstill)
+    lead_before = any(lead_present(ld) and ld.dRel < self.remaining + SOFTEN_LEAD_CLEAR for ld in (lead, lead_two))
+    at_or_before_model = self.kind == Kind.SIGN or self.stop_margin >= 0.0
+    return ending and not lead_before and at_or_before_model
+
   def soften_model(self, a_model: float, should_stop_model: bool) -> tuple[float, bool]:
-    """The model's (e2e) request, eased toward this stop's own while soften_ok (see SOFTEN_MAX)."""
-    if not self.soften_ok or a_model < SOFTEN_FLOOR:
+    """The model's (e2e) request, eased toward this stop's own while soften_ok (see SOFTEN_MAX). Only ever braking
+    eased toward braking: a model that's accelerating, braking hard (under SOFTEN_FLOOR) or braking less than this
+    stop is left exactly as it is, its shouldStop included."""
+    if not self.soften_ok or a_model < SOFTEN_FLOOR or a_model >= 0.0 or self.a_target >= 0.0:
       return a_model, should_stop_model
-    return max(a_model, min(self.a_target, a_model + SOFTEN_MAX)), self.should_stop
+    if self.a_target <= a_model:
+      return a_model, should_stop_model
+    return min(self.a_target, a_model + SOFTEN_MAX, 0.0), self.should_stop
 
   def _detect(self, v_ego, model, lead):
     """The plan's stop and, while nothing is tracked, latching onto one. Returns the dip (or None)."""
@@ -445,6 +485,7 @@ class StopSignAssist:
         self.target_age = 0.0
         self.stall_t = 0.0
         self.braking = False
+        self.a_prev = None
         self.a_main = A_MAIN
         self.lead_tainted = lead_present(lead) and lead.dRel < dip.x + LEAD_YIELD_D
         self.tainted_s = self.target_s
@@ -460,7 +501,7 @@ class StopSignAssist:
 
     if not enabled or not engaged:
       # disengaged (brake, cancel) or the feature off: forget the stop
-      odom = self.odom
+      odom = self.odom if math.isfinite(self.odom) else 0.0
       self.reset()
       self.odom = odom
       return None
@@ -531,7 +572,6 @@ class StopSignAssist:
         self.light_lost = 0 if still_stopping else self.light_lost + 1
         if self.light_lost >= LIGHT_LOST_FRAMES:
           self._clear(cooldown=False)
-          self.a_prev = None
           return None
 
       if self.remaining < -OVERSHOOT_ABORT and v_ego > STOPPED_V:
@@ -574,6 +614,8 @@ class StopSignAssist:
       if (settled and d < STOP_DONE) or (stopped and self.stall_t >= STALL_TIME):
         self.state = State.HOLDING
         self.hold_t = 0.0
+        if self.a_prev is not None:
+          self.a_prev = min(self.a_prev, 0.0)  # the hold never starts from a forward ask
       else:
         # steer onto the stop curve from where the car will be once this command lands
         v_pred = max(v_ego + a_ego * self.lag, 0.0)
@@ -600,7 +642,7 @@ class StopSignAssist:
         if not self.braking:
           self.a_prev = None
           return None  # the model's own slowdown is doing it: follow its curve
-        if d_pred > FADE_D and v_pred > stop_profile(d_pred, self.a_main)[0] + (0.0 if self.a_main == A_MAIN else JOIN_BEHIND):
+        if d_pred > FADE_D + JOIN_MIN_D and v_pred > stop_profile(d_pred, self.a_main)[0] + (0.0 if self.a_main == A_MAIN else JOIN_BEHIND):
           # over the curve (joined late, or the car well behind it): pick the curve that makes the stop from here
           # and follow that. Feedback chasing the gentle curve from 3 m/s over it (drive 0000000c, 109 ft out at
           # 26 mph) asked the 2.5 limit for 3 s, then eased off as the car fell under it.
@@ -618,15 +660,24 @@ class StopSignAssist:
           a = -slope * v_pred + TRACK_GAIN * (v_ref - v_pred)  # along the curve, plus feedback
         if self.a_prev is None:
           self.a_prev = min(a_ego, 0.0)  # take over from what the car is doing, then build at J_BUILD
-        self.a_target = self._limit_jerk(float(np.clip(a, A_MIN, CREEP_A_MAX)), dt)
-        self.should_stop = d < STOP_DONE and settled
-        return self.a_target, self.should_stop
+        # Never throttle into the stop: on the tail or at the point while still moving it coasts at most. (With a
+        # long actuator delay, 0.5 s on Mazda / Hyundai / Honda / GM, the predicted speed reaches 0 a few inches out
+        # while the curve's is still above it, and feedback asked +0.2 m/s^2.) Only a car stopped short creeps in.
+        a_max = 0.0 if d <= STOP_DONE or (d <= FADE_D and v_ego >= STOPPED_V) else CREEP_A_MAX
+        self.a_target = self._limit_jerk(float(np.clip(a, A_MIN, a_max)), dt)
+        return self.a_target, False
 
     if self.state == State.HOLDING:
+      if self.kind == Kind.LIGHT and not tracking:
+        # held at a light that turns green: let go now, not after HOLD_TIME (the TRACKING check above doesn't run
+        # here, and on the frame the hold starts it already has)
+        self.light_lost = 0 if dip is not None or plan_holds_stop(model) else self.light_lost + 1
+        if self.light_lost >= LIGHT_LOST_FRAMES:
+          self._clear(cooldown=False)
+          return None
       self.hold_t += dt
       if self.hold_t >= HOLD_TIME:
         self._clear(cooldown=True)      # full stop done; normal planning resumes
-        self.a_prev = None
         return None
       self.a_target, self.should_stop = self._limit_jerk(FINAL_ACCEL, dt), True  # ease into the hold
       return self.a_target, True

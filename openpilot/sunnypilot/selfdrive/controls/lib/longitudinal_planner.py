@@ -190,7 +190,8 @@ class LongitudinalPlannerSP:
     return self.stop_sign.update(enabled=self.stop_sign.toggle and self.CP.openpilotLongitudinalControl,
                                  long_active=not reset_state, engaged=sm['carControl'].enabled,
                                  v_ego=CS.vEgo, standstill=CS.standstill, gas_pressed=CS.gasPressed,
-                                 model=sm['modelV2'], lead=sm['radarState'].leadOne, a_ego=CS.aEgo)
+                                 model=sm['modelV2'], lead=sm['radarState'].leadOne, a_ego=CS.aEgo,
+                                 lead_two=sm['radarState'].leadTwo, force_decel=bool(sm['controlsState'].forceDecel))
 
   def soften_e2e_for_stop(self, a_e2e: float, should_stop_e2e: bool) -> tuple[float, bool]:
     """While Stop Sign Assist brings the car to a stop, the model's own braking may be eased toward its curve."""

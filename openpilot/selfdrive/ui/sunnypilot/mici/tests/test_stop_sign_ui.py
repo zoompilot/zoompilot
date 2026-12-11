@@ -11,6 +11,8 @@ crashed the comma four's UI the moment Cruise was opened.
 import os
 os.environ["BIG"] = "0"
 os.environ.setdefault("SCALE", "1")
+import time
+
 import pytest
 
 @pytest.mark.parametrize("has_long", [True, False])
@@ -61,9 +63,24 @@ def test_mici_cruise_render_and_picker(params, monkeypatch, on):
   picker = cruise._stop_sign.create_picker_screen()
   for _ in range(3):
     render(picker)
-  # every step, the off step included, labels and stores without error
-  for value in (SWITCH_VALUE, -3, -1, 0, 5):
-    label = cruise._stop_sign._picker_label_callback(value) if value != SWITCH_VALUE else "off"
-    assert label
+  # every step is labeled as the settings show it, and choosing it stores it: off turns the feature off, a
+  # position turns it on at that position
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts.cruise import stop_distance_label
+  picker.show_event()
+  items = {item.raw_value: item for item in picker._picker_items}
+  assert set(items) == {SWITCH_VALUE, *range(-3, 6)}
+  for value in (SWITCH_VALUE, -3, 0, 5):
+    assert items[value].display_label == ("off" if value == SWITCH_VALUE else stop_distance_label(value))
+    picker._scroll_to_index(list(items).index(value))
+    render(picker)
+    picker._commit_value()
+    want_on = value != SWITCH_VALUE
+    for _ in range(200):  # (params writes land asynchronously)
+      if params.get_bool("StopSignAssist") == want_on and (not want_on or params.get("StopSignDistance") == value):
+        break
+      time.sleep(0.01)
+    assert params.get_bool("StopSignAssist") == want_on
+    if want_on:
+      assert params.get("StopSignDistance") == value
   cruise._stop_sign.refresh()
   render(cruise)

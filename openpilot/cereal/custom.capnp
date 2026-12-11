@@ -697,7 +697,7 @@ struct LongitudinalPlanZP @0xc3b0556e1118c2db {
 
   # Stop Sign Assist (StopSignAssist toggle): a full stop where the model plans a rolling one
   struct StopSign {
-    enabled @0 :Bool;       # toggle on and openpilot longitudinal engaged
+    enabled @0 :Bool;       # toggle on and the car has openpilot longitudinal (engaged or not)
     state @1 :UInt8;        # 0 idle, 1 tracking a remembered stop, 2 holding at the line, 3 cooldown
     active @2 :Bool;        # tracking or holding
     dipVisible @3 :Bool;    # the model's plan shows a stop-like dip this frame
