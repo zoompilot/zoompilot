@@ -705,6 +705,39 @@
               ]
             },
             {
+              "key": "MazdaRadarMode",
+              "widget": "multiple_button",
+              "title": "Radar Method",
+              "description": "Radar Disable: the default, tested method. Vision only. Radar Beta: keeps the radar on for leads. Less tested. Changes only while the car is off.",
+              "options": [
+                {
+                  "value": 0,
+                  "label": "Radar Disable"
+                },
+                {
+                  "value": 1,
+                  "label": "Radar Beta"
+                }
+              ],
+              "visibility": [
+                {
+                  "type": "capability",
+                  "field": "mazda_race_offered",
+                  "equals": true
+                }
+              ],
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                },
+                {
+                  "type": "param",
+                  "key": "AlphaLongitudinalEnabled",
+                  "equals": true
+                }
+              ]
+            },
+            {
               "key": "ExperimentalModeSetSpeed",
               "widget": "toggle",
               "title": "Set Speed Assist",
