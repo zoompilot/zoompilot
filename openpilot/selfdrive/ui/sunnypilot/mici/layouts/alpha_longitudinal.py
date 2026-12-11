@@ -38,7 +38,7 @@ class AlphaLongitudinalTogglesMici:
                                                     values=[RADAR_MODE_TEARDOWN, RADAR_MODE_RACE],
                                                     select_callback=self._on_radar_mode,
                                                     description=tr("radar disable: turns the radar off and stands in for it.\n" +
-                                                                   "radar beta: keeps the radar on and overrides its commands. Experimental.\n" +
+                                                                   "radar beta: experimental. Keeps the radar on and overrides it.\n" +
                                                                    "Changes only while disengaged."))
 
     self._refresh_toggles = (
