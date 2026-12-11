@@ -37,8 +37,8 @@ class AlphaLongitudinalTogglesMici:
     self._radar_mode_toggle = BigMultiParamToggleSP(tr("method"), RADAR_MODE_PARAM, self._radar_mode_options,
                                                     values=[RADAR_MODE_TEARDOWN, RADAR_MODE_RACE],
                                                     select_callback=self._on_radar_mode,
-                                                    description=tr("radar disable: turns the radar off and stands in for it.\n" +
-                                                                   "radar beta: experimental. Keeps the radar on and overrides it.\n" +
+                                                    description=tr("radar disable: the default, tested method. Vision only.\n" +
+                                                                   "radar beta: keeps the radar on for leads. Less tested.\n" +
                                                                    "Changes only while disengaged."))
 
     self._refresh_toggles = (
