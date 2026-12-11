@@ -9,7 +9,7 @@ import time
 import numpy as np
 
 from opendbc.sunnypilot.car.lateral_tune import get_steer_rail_schedule
-from opendbc.sunnypilot.car.stock_ecu import OWNED, TAKEOVER_BRANDS, StockEcuState
+from opendbc.sunnypilot.car.stock_ecu import OWNED, StockEcuState, takes_over_every_drive
 from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.demand import needs_icbm
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.icbm_latch import icbm_active
@@ -101,7 +101,7 @@ class UIStateZP:
       return str(self.sm['carStateSP'].zoompilot.stockEcu) in OWNED
     # offroad and until card's first report: a car that takes over every drive has not yet, and
     # any other keeps its longitudinal UI through ignition as upstream does
-    return self.CP is None or self.CP.brand not in TAKEOVER_BRANDS
+    return self.CP is None or not takes_over_every_drive(self.CP)
 
   @property
   def stock_cruise_on(self) -> bool:

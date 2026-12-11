@@ -17,11 +17,12 @@ import pytest
 
 import openpilot.cereal.messaging as messaging
 from opendbc.car import structs
+from opendbc.car.mazda.values import MazdaFlags
+from opendbc.sunnypilot.car import stock_ecu
 from opendbc.sunnypilot.car.stock_ecu import StockEcuState
 from openpilot.selfdrive.ui.mici.onroad import model_renderer as mici_model_renderer
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer as MiciModelRenderer
 from openpilot.selfdrive.ui.onroad import model_renderer
-from openpilot.selfdrive.ui.sunnypilot import ui_state_zp
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 TAKEOVER = "takeover"
@@ -29,7 +30,7 @@ TAKEOVER = "takeover"
 
 @pytest.fixture(autouse=True)
 def takeover_brand(monkeypatch):
-  monkeypatch.setattr(ui_state_zp, 'TAKEOVER_BRANDS', frozenset({TAKEOVER}))
+  monkeypatch.setattr(stock_ecu, 'TAKEOVER_BRANDS', frozenset({TAKEOVER}))
 
 
 def _set(monkeypatch, *, state="notNeeded", has_long=True, started=True, received=True, brand=TAKEOVER):
@@ -86,8 +87,17 @@ def test_other_cars_keep_longitudinal_through_ignition(monkeypatch, started, bra
 
 def test_mazda_takes_nothing_over():
   # the radar race leaves Mazda's radar in charge of engagement: nothing to wait for
-  from opendbc.sunnypilot.car.stock_ecu import TAKEOVER_BRANDS
-  assert "mazda" not in TAKEOVER_BRANDS
+  assert "mazda" not in stock_ecu.TAKEOVER_BRANDS
+  assert not stock_ecu.takes_over_every_drive(structs.CarParams(brand="mazda", openpilotLongitudinalControl=True))
+
+
+def test_mazda_radar_teardown_takes_over_every_drive(monkeypatch):
+  # the driver's alternative silences the radar on every drive: offroad, longitudinal is not yet ready
+  CP = structs.CarParams(brand="mazda", openpilotLongitudinalControl=True, flags=int(MazdaFlags.RADAR_TEARDOWN))
+  assert stock_ecu.takes_over_every_drive(CP)
+  _set(monkeypatch, started=False, received=False, brand="mazda")
+  monkeypatch.setattr(ui_state, 'CP', CP)
+  assert not ui_state.long_ready
 
 
 def test_quick_toggle_waits_for_the_takeover(monkeypatch):

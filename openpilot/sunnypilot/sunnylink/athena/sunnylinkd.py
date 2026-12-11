@@ -103,6 +103,7 @@ OFFROAD_ONLY_PARAMS = {
   "MazdaEpsAnglePlanLead",
   "MazdaEpsAngleRollBoost",
   "MazdaEpsAngleSpeedLead",  # read when lagd starts
+  "MazdaRadarTeardown",  # alpha long's radar mode, read at fingerprint (not on the sunnylink settings page)
 }
 
 

@@ -4,10 +4,12 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-The alpha switch and Set Speed Assist, at the top of the mici Cruise panel. Developer drops its
+The alpha switch, Set Speed Assist and, on a Mazda, how alpha long takes the car (radar race or
+radar teardown), at the top of the mici Cruise panel. Developer drops its
 copy of the alpha switch (DeveloperLayoutMiciSP) so it appears once.
 """
 from openpilot.selfdrive.ui.mici.layouts.settings.developer import AlphaLongConfirmPage
+from opendbc.sunnypilot.car.mazda.long_mode import RADAR_TEARDOWN_PARAM
 from openpilot.selfdrive.ui.mici.widgets.button import BigToggle
 from openpilot.selfdrive.ui.sunnypilot.longitudinal_mode import longitudinal_reachable
 from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import BigParamControlSP
@@ -28,14 +30,24 @@ class AlphaLongitudinalTogglesMici:
                                                               "The model still makes every slowdown.\n" +
                                                               "Long press home or hold the distance button to switch it."))
 
+    # Mazda: race the radar's frames (default) or silence the radar over UDS and stand in for it. card reads it at
+    # the car start, so onroad a change cycles onroad, after any radar hand-back
+    self._radar_teardown_toggle = BigParamControlSP(tr("radar teardown"), RADAR_TEARDOWN_PARAM,
+                                                    toggle_callback=self._on_radar_teardown,
+                                                    description=tr("On: silences the radar and stands in for it.\n" +
+                                                                   "Off: races the radar's frames.\n" +
+                                                                   "Changes only while disengaged."))
+
     self._refresh_toggles = (
       ("AlphaLongitudinalEnabled", self._alpha_long_toggle),
       ("ExperimentalModeSetSpeed", self._set_speed_toggle),
+      (RADAR_TEARDOWN_PARAM, self._radar_teardown_toggle),
     )
     self.items = [item for _, item in self._refresh_toggles]
 
     # onroad too, for devices powered only with the car on; never mid-engagement
     self._alpha_long_toggle.set_enabled(lambda: not ui_state.engaged)
+    self._radar_teardown_toggle.set_enabled(lambda: not ui_state.engaged)
     ui_state.add_offroad_transition_callback(self.refresh)
     ui_state.add_engaged_transition_callback(self.refresh)
 
@@ -46,6 +58,8 @@ class AlphaLongitudinalTogglesMici:
     self._set_speed_toggle.set_visible(longitudinal_reachable(ui_state))
     # alpha off: locked, keeping its value
     self._set_speed_toggle.set_superseded(not has_long)
+    self._radar_teardown_toggle.set_visible(CP is not None and CP.brand == "mazda" and CP.alphaLongitudinalAvailable and
+                                            not ui_state.is_release and ui_state.params.get_bool("AlphaLongitudinalEnabled"))
 
   def refresh(self):
     for key, item in self._refresh_toggles:
@@ -58,6 +72,10 @@ class AlphaLongitudinalTogglesMici:
       gui_app.push_widget(AlphaLongConfirmPage(lambda: self._set_alpha_long(True)))
     else:
       self._set_alpha_long(False)
+
+  @staticmethod
+  def _on_radar_teardown(on: bool):
+    ui_state.set_car_setup_param(RADAR_TEARDOWN_PARAM, on)
 
   def _set_alpha_long(self, state: bool):
     ui_state.set_alpha_longitudinal(state)
