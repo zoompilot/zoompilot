@@ -30,8 +30,6 @@ def test_mici_cruise_frame(params, monkeypatch, has_long, on):
   monkeypatch.setattr(ui_state, "CP_SP", custom.CarParamsSP.new_message())
   monkeypatch.setattr(ui_state, "has_longitudinal_control", has_long)
   params.put_bool("StopSignAssist", on, block=True)
-  params.put_bool("StopSignCamera", on, block=True)  # Confirm Stop Signs, with its status showing
-  params.put("StopSignCameraStatus", "downloading the detector (25 MB)", block=True)
   params.put("StopSignDistance", 3, block=True)
   cruise = CruiseLayoutMici()
   cruise.show_event()
@@ -55,8 +53,6 @@ def test_mici_cruise_render_and_picker(params, monkeypatch, on):
   monkeypatch.setattr(ui_state, "CP_SP", custom.CarParamsSP.new_message())
   monkeypatch.setattr(ui_state, "has_longitudinal_control", True)
   params.put_bool("StopSignAssist", on, block=True)
-  params.put_bool("StopSignCamera", on, block=True)  # Confirm Stop Signs, with its status showing
-  params.put("StopSignCameraStatus", "downloading the detector (25 MB)", block=True)
   params.put("StopSignDistance", -3, block=True)
   cruise = CruiseLayoutMici()
   cruise.show_event()

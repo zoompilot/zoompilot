@@ -30,7 +30,6 @@ from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.icb
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist_zp import SpeedLimitAssistZP
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import StopSignAssist
-from openpilot.sunnypilot.selfdrive.stop_signs.stopsignd import parse as stopsignd_parse
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.models.helpers import get_active_bundle
 
@@ -188,9 +187,6 @@ class LongitudinalPlannerSP:
     """Stop Sign Assist's candidate for the host's minimum, or None while it asks for nothing.
     Only under openpilot longitudinal: ICBM can't hold a car at a standstill."""
     CS = sm['carState']
-    # stopsignd's sightings (plannerd subscribes; tests and tools may pass a plain dict without them)
-    if getattr(sm, 'updated', {}).get('customReservedRawData1', False) and stopsignd_parse(sm['customReservedRawData1']):
-      self.stop_sign.camera_saw_sign()
     return self.stop_sign.update(enabled=self.stop_sign.toggle and self.CP.openpilotLongitudinalControl,
                                  long_active=not reset_state, engaged=sm['carControl'].enabled,
                                  v_ego=CS.vEgo, standstill=CS.standstill, gas_pressed=CS.gasPressed,

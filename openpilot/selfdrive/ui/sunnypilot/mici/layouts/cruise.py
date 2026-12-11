@@ -85,11 +85,6 @@ class CruiseLayoutMici(NavScroller):
                                      description=tr("Full stops instead of rolling through, this far back from the line.\n" +
                                                     "0 stops at it, 5 ft stops short, -3 ft creeps 3 ft past.\n" +
                                                     "Remembers the stop after the sign leaves view."))
-    self._stop_sign_camera = BigParamControlSP(tr("confirm stop signs with camera"), "StopSignCamera",
-                                               depends_on=lambda: ui_state.params.get_bool("StopSignAssist"),
-                                               description=tr("Only stops fully once the cameras see the sign.\n" +
-                                                              "Downloads a small detector the first time (30 MB).\n" +
-                                                              "Experimental: can miss signs at night."))
     self._custom_acc_btn = BigButtonSP(tr("custom increments"))
     self._speed_limit_btn = BigButtonSP(tr("speed limit"))
 
@@ -100,7 +95,6 @@ class CruiseLayoutMici(NavScroller):
       *self._alpha_long.items,
       self._scc_v_toggle, self._scc_m_toggle, self._curve_speed,
       self._stop_sign,
-      self._stop_sign_camera,
       self._speed_limit_btn, self._custom_acc_btn,
     ])
 
@@ -148,9 +142,6 @@ class CruiseLayoutMici(NavScroller):
     self._scc_m_toggle.refresh()
     self._curve_speed.refresh()
     self._stop_sign.refresh()
-    self._stop_sign_camera.refresh()
-    camera_status = ui_state.params.get("StopSignCameraStatus") or ""
-    self._stop_sign_camera.set_value(camera_status if self._stop_sign_camera._checked else "")
 
     cp_ready = ui_state.CP is not None and ui_state.CP_SP is not None
     has_long = cp_ready and ui_state.has_longitudinal_control
@@ -160,7 +151,6 @@ class CruiseLayoutMici(NavScroller):
       toggle.set_superseded(not (has_long or has_icbm))
     # needs openpilot longitudinal: ICBM can't hold the car at a stop
     self._stop_sign.set_enabled(has_long)
-    self._stop_sign_camera.set_enabled(has_long)
     # nothing reads it with both curve features off
     self._curve_speed.set_superseded(not (has_long or has_icbm) or not (self._scc_v_toggle._checked or self._scc_m_toggle._checked))
     # has_long and has_icbm are False until CP is ready, so CP is not read before then
