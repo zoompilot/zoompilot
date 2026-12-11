@@ -132,7 +132,7 @@ def _tracked_sign(v=10.0, d=35.0):
 def test_catch_up_gas_keeps_the_stop():
   # gas well before the stop, nothing braking yet: closing a gap the model left. The stop stays remembered.
   ssa = _tracked_sign()
-  ssa.v_spotted, ssa.odom = 7.0, ssa.target_s - 33.0
+  ssa.odom = ssa.target_s - 33.0
   for _ in range(20):  # 1 s on the gas at 7 m/s: openpilot long paused (override), still engaged
     assert ssa.update(True, False, 7.0, False, True, plan(7.0, None), no_lead()) is None
   assert ssa.state == State.TRACKING and abs(ssa.remaining - 26.0) < 0.1
@@ -173,7 +173,7 @@ def test_gas_at_the_line_skips_the_hold_once_over_5_mph():
 
 def test_catch_up_that_overruns_the_stop_leaves_it_to_the_model():
   ssa = _tracked_sign()
-  ssa.v_spotted, ssa.odom = 7.0, ssa.target_s - 40.0
+  ssa.odom = ssa.target_s - 40.0
   for _ in range(60):  # 3 s on the gas, 8 m/s: now 16 m out, ~2.4 m/s^2 to make it
     ssa.update(True, False, 8.0, False, True, plan(8.0, None), no_lead())
   assert ssa.state == State.TRACKING

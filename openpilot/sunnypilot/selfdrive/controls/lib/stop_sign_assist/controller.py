@@ -4,31 +4,41 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-Stop Sign Assist: turn the driving model's "rolling stop" into a full stop.
+Stop Sign Assist: turn the driving model's rolling stop at a stop sign into a full stop at the line.
 
-The supercombo model has no explicit stop-sign or stop-line output. What it does
-have is a planned trajectory (modelV2.position / modelV2.velocity) learned from
-human driving, and at stop signs humans roll through at ~2-4 mph, so the plan
-shows a sharp speed *dip* at the point where people slow the most: the stop
-line / crosswalk edge. This module:
+The driving model has no stop-sign or stop-line output. What it has is a planned trajectory (modelV2.position /
+modelV2.velocity, 33 points over 10 s) learned from human driving, and at stop signs people roll through at
+2-4 mph, so the plan shows a speed *dip* where they slow the most: about the stop line. Everything here is
+inferred from that plan, the radar's lead car and the car's own speed. Nothing is added to the model.
 
-  1. DETECTS a stop-like dip in the plan (low minimum speed, well below current
-     speed, not explained by a stopped lead car or by a tight turn), confirmed
-     over several frames.
-  2. LATCHES the stop point as an odometer position ("stop at s = 1234.5 m"),
-     using the *first* point where the plan reaches its slowest speed, i.e. the
-     first line the model wants to slow for, minus a small margin.
-  3. REMEMBERS it: while the dip stays visible the estimate is refined; once the
-     sign leaves the camera's view (or the model stops caring) the target is
-     kept and tracked by dead reckoning with vEgo.
-  4. BRAKES to zero at that point with a constant-decel profile, holds a full
-     stop, then releases and ignores the same intersection for a short distance.
+  1. DETECT  find_stop_dip(): a dip in the plan well under the current speed, not explained by a car ahead
+             (that's the lead planner's job) or a tight turn. Its shape says what it is: the plan pulls away
+             afterwards (a rolling stop: a SIGN) or stays stopped (a full stop: a LIGHT).
+  2. LATCH   after CONFIRM_FRAMES, the stop point is stored as an odometer position: the first point of the
+             plan's slowest section, less the driver's Stop Position setting (-3..+5 ft).
+  3. TRACK   while the dip is in view the point is refined; once the sign leaves view a SIGN is kept by dead
+             reckoning (odometer from vEgo). A LIGHT is only honored while the model still plans to stop for
+             it, so a light that turns green is let go. Behind a car at a sign, the point is moved up to the
+             line once that car leaves (lead_tainted / lead_line_s / find_line_after_lead).
+  4. BRAKE   the model drives the approach. This takes over only once the car is faster than a
+             speed-for-distance curve allows (stop_profile: A_MAIN to V_FADE, then a tapered tail that ends
+             firm, at A_END, and carries straight into the hold), steering onto it from where the car will be
+             once the command lands (the actuator lag). A stop joined late picks a firmer curve. Braking firms
+             and eases at limited jerk.
+  5. HOLD    a full stop for HOLD_TIME, then normal planning resumes, and this intersection is ignored for
+             COOLDOWN_DIST.
 
-It only ever adds a braking candidate; the planner still takes the minimum of
-all candidates, so leads, cruise and the e2e plan keep working as before.
+The driver decides. The gas pressed before braking starts is a catch-up (the stop is kept). Pressed while
+braking or holding, it skips the stop. Under 5 mph after slowing for the stop it's a creep (kept) unless it
+takes the car back over 5 mph. A brake or cancel disengages, and the stop is forgotten.
 
-The core logic is pure python on duck-typed inputs so it can be unit tested
-without cereal / acados.
+It only ever adds a braking candidate. The planner still takes the minimum of all of them, so the lead planner,
+cruise and the e2e plan keep working as before. While braking for a stop with nothing ahead, it may ease the
+model's own braking toward its own by at most SOFTEN_MAX (soften_model), so the model's firm last-feet braking
+doesn't set the end of every stop.
+
+The logic is pure python on duck-typed inputs, so it's unit tested without cereal or acados. See README.md for
+how it got here: what was tried, and why it was kept or dropped.
 """
 from __future__ import annotations
 
@@ -86,10 +96,6 @@ V_CREEP_GAS = 2.235        # m/s (5 mph): once a stop has slowed the car below t
                            # under it the driver is creeping up (behind a lead, to see past something)
 
 # --- braking -----------------------------------------------------------------
-# Take over from the model's own slowdown this far from the stop point, by the speed it was spotted at:
-# 50 ft under 30 mph, 75 ft to 45 mph, 100 ft above. Until then the approach follows the model's curve.
-TAKEOVER_BP = [13.41, 20.12]          # m/s (30, 45 mph)
-TAKEOVER_D = [15.24, 22.86, 30.48]    # m (50, 75, 100 ft)
 A_MIN = -2.5               # m/s^2, firmest decel this feature will ask for
 A_LATCH_MAX = 3.0          # m/s^2, a stop first seen too close to make with less than this isn't one to brake for
 A_RESUME_MAX = 1.8         # m/s^2, ...and right after the driver's own gas press, this: firm braking they
@@ -298,16 +304,9 @@ def plan_holds_stop(model) -> bool:
   return bool(v.min() < LIGHT_STOP_V and v[-1] < LIGHT_STOP_V + ROLL_ON_DV)
 
 
-def takeover_distance(v_spotted: float) -> float:
-  """How far from the stop point braking takes over, by the speed the stop was spotted at."""
-  if v_spotted < TAKEOVER_BP[0]:
-    return TAKEOVER_D[0]
-  if v_spotted < TAKEOVER_BP[1]:
-    return TAKEOVER_D[1]
-  return TAKEOVER_D[2]
-
-
 class StopSignAssist:
+  """One per planner. update() each model frame (20 Hz); fill() reports into LongitudinalPlanZP.stopSign."""
+
   def __init__(self, dt: float, stop_margin: float = STOP_MARGIN_DEFAULT, params=None, lag: float = 0.35):
     self.dt = dt
     self.lag = lag                 # s the car's accel trails the command (CP.longitudinalActuatorDelay)
@@ -359,7 +358,6 @@ class StopSignAssist:
     self.tainted_s = 0.0           # the remembered point when a lead was first seen near it
     self.lead_line_s = None        # where the line looked to be from a car stopped at it (its front bumper)
     self.kind = Kind.SIGN
-    self.v_spotted = 0.0           # m/s when the stop was latched: picks the takeover distance
     self.light_lost = 0            # frames a light's full stop has been missing from the plan
     self.proven = False            # seen as a sign's rolling stop or a full stop: only then does it brake
     self.cooldown_until = 0.0
@@ -452,7 +450,6 @@ class StopSignAssist:
         self.tainted_s = self.target_s
         self.lead_line_s = None
         self.kind = Kind.SIGN if dip.kind == Kind.SIGN else Kind.LIGHT
-        self.v_spotted = v_ego
         self.light_lost = 0
         self.proven = dip.kind is not None  # a sign's rolling stop or a full stop: only then does it brake
         self.slowed = False
@@ -545,15 +542,14 @@ class StopSignAssist:
         return None
 
     if overriding:
-      # (after detection and tracking: a stop the model is slowing for when the driver presses, a catch-up as the
-      # model slows early, is still found and remembered once the sign leaves its view. Nothing's braked till the
-      # foot's off, then not if it's too close to make gently. Drive 00000013, 402 s: pressed while the model
-      # slowed, nothing latched, the sign left the plan, rolled through it.)
-      # The driver is on the gas. Once the stop has slowed the car under 5 mph, pressing is creeping up
-      # (behind a lead, to see past something) unless it takes the car back over 5 mph: that's going.
-      # Before then, a press while this stop is being braked for is a decision about the stop: skip it
-      # until past it. Earlier still it's a catch-up (a gap the model left, a slow model): keep the stop
-      # remembered and do nothing until the foot comes off.
+      # The driver is on the gas. This comes after detection and tracking, so a stop the model is slowing for
+      # when the driver presses is still found and remembered once the sign leaves view (drive 00000013, 402 s:
+      # pressed as the model slowed early, nothing latched, the sign left the plan, and the car rolled through).
+      #  - Once the stop has slowed the car under 5 mph, pressing is creeping up (behind a lead, to see past
+      #    something) unless it takes the car back over 5 mph: that's going, and the stop is skipped.
+      #  - Before that, a press while this stop is being braked for (or held) is a decision about it: skip it.
+      #  - Earlier still it's a catch-up (a gap the model left, a slow model): keep the stop and do nothing
+      #    until the foot comes off (then see the release check above).
       if self.state in (State.TRACKING, State.HOLDING):
         if self.slowed:
           if v_ego > V_CREEP_GAS:
