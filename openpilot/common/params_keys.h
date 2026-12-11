@@ -335,7 +335,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"MazdaEpsAngleRollBoost", {PERSISTENT, BOOL, "0"}},  // angle EPS trial switch: above 40 km/h the moving part of the roll term is sent twice (1), read at car start; simulated only
     {"MazdaEpsAngleSpeedLead", {PERSISTENT, BOOL, "0"}},  // angle EPS trial switch: the model is told up to 0.10 s more delay, ramped in from 42 to 45 km/h (1; needs MazdaEpsAnglePlanLead), read when lagd starts; simulated only
     {"MazdaEpsAnglePlanLead", {PERSISTENT, BOOL, "1"}},  // angle EPS trial switch: the model is told the EPS delay plus 0.15 s (1) or the EPS delay alone (0), read at car start
-    {"MazdaRadarTeardown", {PERSISTENT | BACKUP, BOOL, "0"}},  // alpha long: silence the radar over UDS (1) or race it (0), read at car start
+    {"MazdaRadarMode", {PERSISTENT | BACKUP, INT, "0"}},  // alpha long: silence the radar over UDS (0) or race it (1), read at car start
     {"MazdaTjaButton", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"ModelManager_CarryOver", {PERSISTENT, JSON}},  // model picks waiting to be re-queued after a selector bump (models/default_bootstrap.py)
     {"OffroadModeRequested", {CLEAR_ON_MANAGER_START, BOOL}},

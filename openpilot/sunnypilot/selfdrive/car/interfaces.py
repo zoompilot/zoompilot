@@ -116,7 +116,7 @@ def initialize_params(params) -> list[dict[str, Any]]:
     "MazdaEpsAngleLowSpeedHold",
     "MazdaEpsAnglePlanLead",
     "MazdaEpsAngleRollBoost",
-    "MazdaRadarTeardown",
+    "MazdaRadarMode",
     "MazdaTjaButton",
   ])
 

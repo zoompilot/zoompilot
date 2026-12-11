@@ -1126,8 +1126,10 @@ class TestAlphaLongitudinalPanelMici:
 
     cruise = CruiseLayoutMici()
     alpha = cruise._alpha_long
-    assert [key for key, _ in alpha._refresh_toggles] == ["AlphaLongitudinalEnabled", "ExperimentalModeSetSpeed", "MazdaRadarTeardown"]
-    assert cruise._scroller.items[:3] == alpha.items == [item for _, item in alpha._refresh_toggles]
+    assert [key for key, _ in alpha._refresh_toggles] == ["AlphaLongitudinalEnabled", "ExperimentalModeSetSpeed"]
+    # the radar mode sits right under the alpha switch it belongs to
+    assert alpha.items == [alpha._alpha_long_toggle, alpha._radar_mode_toggle, alpha._set_speed_toggle]
+    assert cruise._scroller.items[:3] == alpha.items
 
   def test_settings_opens_the_sp_panels(self, params, monkeypatch):
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.developer import DeveloperLayoutMiciSP
@@ -1170,7 +1172,7 @@ class TestAlphaLongitudinalPanelMici:
     ("mazda", False, True, False),  # no alpha long on this car
     ("toyota", True, True, False),
   ])
-  def test_radar_teardown_shows_only_on_a_mazda_with_alpha_long(self, params, monkeypatch, brand, alpha, alpha_on, visible):
+  def test_radar_mode_shows_only_on_a_mazda_with_alpha_long(self, params, monkeypatch, brand, alpha, alpha_on, visible):
     from opendbc.car.structs import car
     from openpilot.cereal import custom
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici
@@ -1183,22 +1185,32 @@ class TestAlphaLongitudinalPanelMici:
     monkeypatch.setattr(ui_state, "is_release", False)
     toggles = AlphaLongitudinalTogglesMici()
     toggles.update_state()
-    assert toggles._radar_teardown_toggle.is_visible == visible
+    assert toggles._radar_mode_toggle.is_visible == visible
 
   @pytest.mark.parametrize("engaged", [False, True])
-  def test_radar_teardown_locks_while_engaged_and_cycles_onroad(self, params, monkeypatch, engaged):
+  def test_radar_mode_defaults_to_teardown(self, params):
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici
+
+    params.remove("MazdaRadarMode")
+    toggles = AlphaLongitudinalTogglesMici()
+    toggles.refresh()
+    assert toggles._radar_mode_toggle.value == "teardown"
+
+  @pytest.mark.parametrize("engaged", [False, True])
+  def test_radar_mode_locks_while_engaged_and_cycles_onroad(self, params, monkeypatch, engaged):
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici
     from openpilot.selfdrive.ui.ui_state import ui_state
 
     monkeypatch.setattr(type(ui_state), "engaged", property(lambda self: engaged))
     monkeypatch.setattr(ui_state, "started", True)
     toggles = AlphaLongitudinalTogglesMici()
-    assert toggles._radar_teardown_toggle.enabled == (not engaged)
-    toggles._on_radar_teardown(True)
-    assert params.get_bool("MazdaRadarTeardown")
+    assert toggles._radar_mode_toggle.enabled == (not engaged)
+    toggles._on_radar_mode("race")
+    assert params.get("MazdaRadarMode") == 1
     # card reads it at the car start: onroad the change cycles onroad
     assert params.get_bool("OnroadCycleRequested")
-
+    toggles._on_radar_mode("teardown")
+    assert params.get("MazdaRadarMode") == 0
 
 class TestOverriddenToggles:
   """A toggle another setting overrides draws a grey pill; one only locked onroad keeps its green one."""
