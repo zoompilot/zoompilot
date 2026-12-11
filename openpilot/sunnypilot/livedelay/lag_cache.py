@@ -59,6 +59,19 @@ def read_firmware_tag(params: Params, CP: car.CarParams) -> str | None:
   return params.get(lag_cache_key(CP) + FIRMWARE_SUFFIX)
 
 
+def read_cached_steer_delay(params: Params, CP: car.CarParams) -> float | None:
+  """steerActuatorDelay of the CarParams this steer control type's estimate was written under"""
+  key = lag_cache_key(CP)
+  cp_bytes = params.get(key + CAR_PARAMS_SUFFIX) or params.get("CarParamsPrevRoute")
+  if cp_bytes is None:
+    return None
+  try:
+    with car.CarParams.from_bytes(cp_bytes) as cached:
+      return float(cached.steerActuatorDelay)
+  except Exception:
+    return None
+
+
 def write_lag_cache(params: Params, CP: car.CarParams, cp_bytes: bytes, lag_msg_dat: bytes, firmware: str | None = None) -> None:
   key = lag_cache_key(CP)
   params.put(key, lag_msg_dat)

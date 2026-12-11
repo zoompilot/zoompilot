@@ -434,11 +434,15 @@ def main():
     if sm.frame % 5 == 0:
       lag_learner.update_estimate()
       lag_msg = lag_learner.get_msg(sm.all_checks(), DEBUG)
-      lag_msg_dat = lag_msg.to_bytes()
+      # the angle EPS's speed-band lead (off by default): in what is published, never in what is cached
+      speed_lead = firmware_lag.speed_lead(sm['carState'].vEgo)
+      lag_msg_dat, cache_dat = firmware_lag.published_and_cached(lag_msg, speed_lead)
       pm.send('lateralDelay', lag_msg_dat)
 
       if sm.frame % 1200 == 0 and firmware_lag.may_write(): # cache every 60 seconds
-        write_lag_cache(params, CP, cp_bytes, lag_msg_dat, firmware_lag.tag)
+        write_lag_cache(params, CP, cp_bytes, cache_dat, firmware_lag.tag)
 
-      if sm.frame % 60 == 0:  # read from and write to params every 3 seconds
+      # read from and write to params every 3 seconds (and when the lead has moved by 10 ms)
+      if sm.frame % 60 == 0 or abs(speed_lead - lagd_toggle.speed_lead) >= 0.01:
+        lagd_toggle.speed_lead = speed_lead
         lagd_toggle.update(lag_msg)

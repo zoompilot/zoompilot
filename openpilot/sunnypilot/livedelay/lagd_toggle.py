@@ -17,6 +17,8 @@ class LagdToggle:
     self.lag = 0.0
     # CarParams', until lagd has the EPS firmware's own (firmware_lag.py)
     self.steer_actuator_delay = CP.steerActuatorDelay
+    # the angle EPS's speed-band lead (firmware_lag.py speed_lead), already in what lagd publishes: added to the fixed sum too
+    self.speed_lead = 0.0
 
     self.lagd_toggle = self.params.get_bool("LagdToggle")
     self.software_delay = self.params.get("LagdToggleDelay", return_default=True)
@@ -31,7 +33,7 @@ class LagdToggle:
     if not self.lagd_toggle:
       steer_actuator_delay = self.steer_actuator_delay
       delay = self.software_delay
-      self.lag = (steer_actuator_delay + delay)
+      self.lag = (steer_actuator_delay + delay + self.speed_lead)
       self.params.put("LagdValueCache", self.lag)
       return
 

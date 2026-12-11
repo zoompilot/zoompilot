@@ -527,3 +527,28 @@ class TestEpsFlashLock:
     events, events_sp = self.events(False)
     assert not events.has(EventName.steerUnavailable)
     assert not events_sp.zp.has(EventNameZP.angleEpsFlashLocked)
+
+
+def test_the_car_setup_reads_the_trial_switches():
+  # the angle EPS's two A/B params go to the car code at fingerprint (opendbc: MazdaFlagsSP.ANGLE_*), the plan lead declared
+  # on and the low-speed hold off, changed offroad only
+  import os
+  from openpilot.common.basedir import BASEDIR
+  from openpilot.sunnypilot.selfdrive.car.interfaces import initialize_params
+  from openpilot.sunnypilot.sunnylink.athena.sunnylinkd import OFFROAD_ONLY_PARAMS
+
+  class P:
+    def get(self, k, return_default=False):
+      return {"MazdaEpsAnglePlanLead": False, "MazdaEpsAngleLowSpeedHold": True, "MazdaEpsAngleRollBoost": True}.get(k)
+  got = initialize_params(P())
+  assert {"MazdaEpsAnglePlanLead": False} in got and {"MazdaEpsAngleLowSpeedHold": True} in got and {"MazdaEpsAngleRollBoost": True} in got
+  with open(os.path.join(BASEDIR, "openpilot", "common", "params_keys.h")) as f:
+    keys = f.read()
+  # (the swing package: the roll term and the speed band's lead both off; the lead is lagd's, read there, not by the car
+  # code). Trial switches are not in the sunnylink backup set (no BACKUP flag: backups/manager.py saves and restores only
+  # keys that carry it), so a trial setting cannot come back with a restore. The key table is read as text: the params
+  # library is not built in every checkout this runs in
+  for k, default in (("MazdaEpsAnglePlanLead", "1"), ("MazdaEpsAngleLowSpeedHold", "0"), ("MazdaEpsAngleRollBoost", "0"),
+                     ("MazdaEpsAngleSpeedLead", "0")):
+    assert f'{{"{k}", {{PERSISTENT, BOOL, "{default}"}}}}' in keys and k in OFFROAD_ONLY_PARAMS
+  assert '{"MazdaEpsAngleMode", {PERSISTENT | BACKUP, BOOL, "1"}}' in keys
