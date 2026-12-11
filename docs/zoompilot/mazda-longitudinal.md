@@ -413,6 +413,32 @@ as-is. Nothing in the machine latches; `holding` is recomputed every frame.
 ramp and breakaway below, the slew, ceiling, build and lift limits, then the hold's own commands.
 The controller only feeds it and sends the result.
 
+### Stop distance
+
+Stock MRCC stops a median 3.9 m behind a lead (51 logged stops); upstream stops 6 m behind every
+lead. The planner stops 4 m behind a lead only where both sensors vouch for it, and keeps upstream's
+6 m otherwise (`radar_stop.py`, table `STOCK_STOP_DISTANCE` in `stock_follow.py`; other brands get
+nothing until their stock stop is measured). The 2 m is earned per lead while:
+
+- radard matched it to a radar track and the camera sees it (`modelProb > 0.5`). radard's low speed
+  override can hand the planner a radar track the camera never confirmed; it earns nothing.
+- the radar puts it less than 2 m farther than the camera (`AGREE_TOL`). radard accepts a match
+  within max(5 m, 25%) of the camera, so a match to a farther object would otherwise spend the room
+  the 2 m takes. Over 97 h of logs the radar reads a median 0.2 m farther than the camera under
+  15 m; 99.5% of engaged frames below 3 m/s pass.
+- it stays the same radar track. A new track drains what the old one earned before earning any
+  (about 9 track changes an hour on the same car within 20 m, 10 to another object).
+
+It is earned at 1 m/s and only above 0.3 m/s, held at a standstill, and lost at 4 m/s, never in one
+step. Replayed over 600 segments, 47 of 52 stops behind a radar lead arrive with the full 2 m, and the
+2 m outlives a disagreement only while draining, at most 0.5 s. The solver keeps upstream's
+`STOP_DISTANCE`; the 2 m moves the lead's obstacle back (`stop_bonus` in `long_mpc.update`), which also
+lowers the danger term's standstill margin from 4.5 to 2.5 m behind an agreed lead.
+
+Tried and rejected: 4 m for every radar-matched lead with camera-only leads offset back to 6 m
+(a547f904d8). The offset lived in the solver's `reset()`, which a failed solve calls, the low speed
+override's radar-only leads earned it, and it applied to every brand.
+
 ### Body hold and the relax
 
 Once STOPPING has held a stop for a few seconds, the body ECU takes the standstill hold over and

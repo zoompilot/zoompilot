@@ -4,15 +4,23 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-Following gaps matched to a brand's stock radar cruise, one per distance setting on its dash.
+Stop distances and following gaps matched to a brand's stock radar cruise.
 
-A car whose carstate reports the stock setting (carStateSP.zoompilot.stockGapBars, 1 closest) follows
-at that setting's gap instead of the personality's. Each gap is a time on top of long_mpc.STOP_DISTANCE,
-so a steady follow sits STOP_DISTANCE + gap * v behind the lead, the form the stock systems were
-measured in. To add a brand: measure its stock cruise in steady following per setting, then list one
-(speed m/s, gap s) table per setting, closest first.
+Behind a lead both sensors agree on, radar_stop earns the brand's STOCK_STOP_DISTANCE in place of
+long_mpc.STOP_DISTANCE; every other lead keeps upstream's. A car whose carstate reports the stock
+distance setting (carStateSP.zoompilot.stockGapBars, 1 closest) follows at that setting's gap instead of
+the personality's. Each gap is a time on top of the stop distance, so a steady follow behind an agreed
+lead sits STOCK_STOP_DISTANCE + gap * v behind it, the form the stock systems were measured in. To add
+a brand: measure where its stock cruise stops behind a lead and how it follows per setting, then list
+the stop distance and one (speed m/s, gap s) table per setting, closest first.
 """
 import numpy as np
+
+# Where the stock radar cruise stops behind a lead, m by radarState dRel. MRCC: median 3.9 m over 51
+# logged stops.
+STOCK_STOP_DISTANCE = {
+  'mazda': 4.0,
+}
 
 # Stock MRCC on the 2022 CX-5, from 29.6 h of logged drives: radar lead, speeds matched within 0.5 m/s,
 # |aEgo| < 0.25, held 3 s, set speed above ego. Median (dRel - 4 m) / v per 5 m/s band. 1 bar opens up

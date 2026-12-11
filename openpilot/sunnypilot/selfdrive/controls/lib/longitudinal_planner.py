@@ -29,6 +29,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import pcm_
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.icbm_latch import icbm_active
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist_zp import SpeedLimitAssistZP
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver
+from openpilot.sunnypilot.selfdrive.controls.lib.radar_stop import RadarStopBonus, stock_stop_bonus
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_follow import stock_t_follow
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.models.helpers import get_active_bundle
@@ -72,6 +73,7 @@ class LongitudinalPlannerSP:
     self.source = LongitudinalPlanSource.cruise
     self.e2e_alerts_helper = E2EAlertsHelper()
     self.openpilot_longitudinal = CP.openpilotLongitudinalControl
+    self.radar_stop = RadarStopBonus(stock_stop_bonus(CP.brand) if self.openpilot_longitudinal else 0.0)
 
     self.output_v_target = 0.
     self.output_a_target = 0.
@@ -193,6 +195,10 @@ class LongitudinalPlannerSP:
     if not self.openpilot_longitudinal:
       return None
     return stock_t_follow(self.CP.brand, int(sm['carStateSP'].zoompilot.stockGapBars), v_ego)
+
+  def radar_stop_bonus(self, sm: messaging.SubMaster, v_ego: float):
+    """Each lead's room under STOP_DISTANCE, earned where radar and camera agree on it (radar_stop)."""
+    return self.radar_stop.update(v_ego, sm['radarState'], sm['modelV2'].leadsV3)
 
   def update(self, sm: messaging.SubMaster) -> None:
     self._update_curve_speed()
