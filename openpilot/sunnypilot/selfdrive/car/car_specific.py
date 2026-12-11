@@ -9,7 +9,7 @@ from openpilot.cereal import log, custom
 from opendbc.car import structs
 
 from opendbc.car.chrysler.values import RAM_DT
-from opendbc.car.mazda.values import MazdaFlags
+from opendbc.car.mazda.values import MazdaFlags, radar_teardown
 from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.sunnypilot.mads.mads import SET_SPEED_BUTTONS
 from opendbc.sunnypilot.car.stock_ecu import ENGAGES_NORMALLY
@@ -125,7 +125,7 @@ class CarSpecificEventsSP:
         events.add(EventName.steerTempUnavailable)
       if self.CP.steerControlType == structs.CarParams.SteerControlType.angle:
         self.update_angle_eps(CS_SP, events_sp)
-      if self.CP.openpilotLongitudinalControl and not self.CP.flags & MazdaFlags.RADAR_TEARDOWN:
+      if self.CP.openpilotLongitudinalControl and not radar_teardown(self.CP):
         # The car dropping out of cruise on its own is silent otherwise: pcmDisable only chimes. At
         # a stop that means the brakes let go with nobody told (route 98673c0899e64dff/00000189
         # t+72: the car crept 4 m toward a stopped lead before the driver braked). The race's: the

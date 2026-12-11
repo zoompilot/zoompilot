@@ -9,7 +9,7 @@ Set Speed Assist, at the top of the mici Cruise panel. Developer drops its
 copy of the alpha switch (DeveloperLayoutMiciSP) so it appears once.
 """
 from openpilot.selfdrive.ui.mici.layouts.settings.developer import AlphaLongConfirmPage
-from opendbc.sunnypilot.car.mazda.long_mode import RADAR_MODE_PARAM, RADAR_MODE_RACE, RADAR_MODE_TEARDOWN, race_offered
+from opendbc.sunnypilot.car.mazda.long_mode import RADAR_MODE_PARAM, race_offered
 from openpilot.selfdrive.ui.mici.widgets.button import BigToggle
 from openpilot.selfdrive.ui.sunnypilot.longitudinal_mode import longitudinal_reachable
 from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import BigMultiParamToggleSP, BigParamControlSP
@@ -33,10 +33,9 @@ class AlphaLongitudinalTogglesMici:
     # Mazda: silence the radar over UDS and stand in for it (teardown, the default) or race its frames (race, still
     # being proven), on the PCM classes the race is offered on. card reads it at the car start, so onroad a change
     # cycles onroad, after any radar hand-back. Live only with alpha long on, as it only applies then.
-    self._radar_mode_options = [tr("radar disable"), tr("radar beta")]
-    self._radar_mode_toggle = BigMultiParamToggleSP(tr("method"), RADAR_MODE_PARAM, self._radar_mode_options,
-                                                    values=[RADAR_MODE_TEARDOWN, RADAR_MODE_RACE],
-                                                    select_callback=self._on_radar_mode,
+    # options in RADAR_MODE_* order: the toggle stores the index
+    self._radar_mode_toggle = BigMultiParamToggleSP(tr("method"), RADAR_MODE_PARAM, [tr("radar disable"), tr("radar beta")],
+                                                    select_callback=lambda _: ui_state.request_car_setup_cycle(),
                                                     description=tr("radar disable: the default, tested method. Vision only.\n" +
                                                                    "radar beta: keeps the radar on for leads. Less tested.\n" +
                                                                    "Changes only while disengaged."))
@@ -76,10 +75,6 @@ class AlphaLongitudinalTogglesMici:
       gui_app.push_widget(AlphaLongConfirmPage(lambda: self._set_alpha_long(True)))
     else:
       self._set_alpha_long(False)
-
-  def _on_radar_mode(self, label: str):
-    mode = RADAR_MODE_RACE if self._radar_mode_options.index(label) == 1 else RADAR_MODE_TEARDOWN
-    ui_state.set_car_setup_param(RADAR_MODE_PARAM, mode)
 
   def _set_alpha_long(self, state: bool):
     ui_state.set_alpha_longitudinal(state)

@@ -136,13 +136,14 @@ class UIStateZP:
     if self.CP is not None and self.CP.alphaLongitudinalAvailable:
       self.has_longitudinal_control = on
 
-  def set_car_setup_param(self, key: str, on: bool | int) -> None:
+  def set_car_setup_param(self, key: str, value: bool | int) -> None:
     """A setting card reads at fingerprint, offroad or disengaged onroad. Onroad it cycles the
     onroad state; hardwared holds that cycle for any stock ECU hand-back first."""
-    if isinstance(on, bool):
-      self.params.put_bool(key, on, block=True)
-    else:
-      self.params.put(key, on, block=True)
+    self.params.put(key, value, block=True)
+    self.request_car_setup_cycle()
+
+  def request_car_setup_cycle(self) -> None:
+    """card reads car setup at fingerprint: onroad a change cycles the onroad state."""
     if self.started:
       self.params.put_bool("OnroadCycleRequested", True, block=True)
 

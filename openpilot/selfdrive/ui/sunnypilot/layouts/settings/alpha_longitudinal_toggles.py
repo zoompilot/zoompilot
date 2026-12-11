@@ -45,6 +45,7 @@ class AlphaLongitudinalToggles:
                              "Changes only while disengaged."),
       buttons=[lambda: tr("Radar Disable"), lambda: tr("Radar Beta")], button_width=300,
       selected_index=RADAR_MODE_TEARDOWN, param=RADAR_MODE_PARAM, inline=False,
+      # buttons in RADAR_MODE_* order: the index is the stored value
       callback=lambda i: ui_state.set_car_setup_param(RADAR_MODE_PARAM, i))
     self._radar_mode.action_item.set_enabled(lambda: not ui_state.engaged and ui_state.has_longitudinal_control)
 

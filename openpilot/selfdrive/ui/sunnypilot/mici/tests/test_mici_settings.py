@@ -1219,12 +1219,15 @@ class TestAlphaLongitudinalPanelMici:
     monkeypatch.setattr(ui_state, "has_longitudinal_control", True)
     toggles = AlphaLongitudinalTogglesMici()
     assert toggles._radar_mode_toggle.enabled == (not engaged)
-    toggles._on_radar_mode("radar beta")
-    assert params.get("MazdaRadarMode") == 1
+    if engaged:
+      return
+    toggle = toggles._radar_mode_toggle
+    toggle._handle_mouse_release(None)  # a tap
+    assert toggle.value == "radar beta" and params.get("MazdaRadarMode") == 1
     # card reads it at the car start: onroad the change cycles onroad
     assert params.get_bool("OnroadCycleRequested")
-    toggles._on_radar_mode("radar disable")
-    assert params.get("MazdaRadarMode") == 0
+    toggle._handle_mouse_release(None)
+    assert toggle.value == "radar disable" and params.get("MazdaRadarMode") == 0
 
 class TestOverriddenToggles:
   """A toggle another setting overrides draws a grey pill; one only locked onroad keeps its green one."""
