@@ -33,7 +33,7 @@ def plan(v0, d_line, roll_v=ROLL_V, yaw_at_dip=0.0, decel=1.5):
 
 
 def no_lead():
-  return NS(status=False, dRel=0.0, vLead=0.0)
+  return NS(present=False, dRel=0.0, vLead=0.0)
 
 
 def simulate(v0=13.0, line=90.0, visible_until=25.0, enabled=True, steps=600, model_brakes=True):
@@ -98,8 +98,21 @@ def test_no_trigger_for_turn():
 def test_no_trigger_for_stopped_lead():
   model = plan(10.0, 30.0)
   assert find_stop_dip(model, 10.0) is not None
-  lead = NS(status=True, dRel=28.0, vLead=0.0)
+  lead = NS(present=True, dRel=28.0, vLead=0.0)
   assert find_stop_dip(model, 10.0, lead) is None
+
+
+def test_sees_a_real_radar_lead():
+  # the planner passes radarState.leadOne itself: a field renamed in cereal must not hide every lead again
+  # (drive 00000011: `status` became `present`, and no lead ever reached this feature)
+  from cereal import messaging
+  msg = messaging.new_message('radarState')
+  lead = msg.radarState.leadOne
+  lead.present, lead.dRel, lead.vLead = True, 28.0, 0.0
+  model = plan(10.0, 30.0)
+  assert find_stop_dip(model, 10.0, msg.radarState.leadOne) is None
+  lead.present = False
+  assert find_stop_dip(model, 10.0, msg.radarState.leadOne) is not None
 
 
 def test_no_trigger_at_highway_speed_or_gentle_slowdown():
@@ -515,7 +528,7 @@ def test_waiting_in_a_queue_does_not_expire_the_stop():
 def test_stopped_behind_a_lead_near_the_line_still_stops_at_the_line():
   ssa = _tracked_sign()
   ssa.odom = ssa.target_s - 2.5  # stopped 8 ft short, behind the car at the sign
-  lead = NS(status=True, dRel=4.0, vLead=0.0)
+  lead = NS(present=True, dRel=4.0, vLead=0.0)
   for _ in range(int(5.0 / DT)):
     ssa.update(True, True, 0.0, True, False, plan(0.0, None), lead)
   assert ssa.state == State.TRACKING  # not counted as the stop
@@ -550,7 +563,7 @@ def test_never_eases_hard_model_braking_or_with_a_lead_before_the_stop():
   assert ssa.soften_model(-2.5, True) == (-2.5, True)  # the model braking hard: not a stop's ending
   ssa = _tracked_sign()
   ssa.odom = ssa.target_s - 3.0
-  lead = NS(status=True, dRel=6.0, vLead=0.0)  # a car at the stop
+  lead = NS(present=True, dRel=6.0, vLead=0.0)  # a car at the stop
   ssa.update(True, True, 2.0, False, False, plan(2.0, None), lead)
   assert not ssa.soften_ok and ssa.soften_model(-1.2, True) == (-1.2, True)
 
@@ -648,7 +661,7 @@ def _queue_setup(ssa, lead):
   _queue_stop(ssa, lead)
   ssa.odom = ssa.target_s - 1.0
   for _ in range(40):  # waiting behind it: nothing asked of the car
-    assert ssa.update(True, True, 0.0, True, False, plan(0.0, None), NS(status=True, dRel=3.0, vLead=0.0)) is None
+    assert ssa.update(True, True, 0.0, True, False, plan(0.0, None), NS(present=True, dRel=3.0, vLead=0.0)) is None
   return ssa.target_s, 0.0, ssa.odom
 
 
@@ -658,11 +671,11 @@ def test_a_queue_at_the_sign_stops_at_the_line_not_behind_the_car():
   # (A car ahead explains a slowdown by itself, so the queue needs the cameras' sign: on by default.)
   ssa = StopSignAssist(DT, params=FakeParams(True, camera=True), lag=0.35)
   ssa.camera_saw_sign()
-  _queue_drive(ssa, *_queue_setup(ssa, NS(status=True, dRel=9.0, vLead=5.0)))
+  _queue_drive(ssa, *_queue_setup(ssa, NS(present=True, dRel=9.0, vLead=5.0)))
 
 
 def test_a_queue_behind_a_stopped_car_needs_the_cameras():
-  stopped_car = NS(status=True, dRel=9.0, vLead=0.0)
+  stopped_car = NS(present=True, dRel=9.0, vLead=0.0)
   ssa = StopSignAssist(DT, lag=0.35)  # no camera: a slowdown a stopped car explains isn't taken for a sign
   for _ in range(10):
     ssa.update(True, True, 10.0, False, False, plan(10.0, 30.0), stopped_car)
@@ -674,7 +687,7 @@ def test_a_queue_behind_a_stopped_car_needs_the_cameras():
 
 def test_the_line_is_never_pulled_past_two_car_lengths():
   ssa = StopSignAssist(DT, lag=0.35)
-  lead = NS(status=True, dRel=9.0, vLead=1.0)
+  lead = NS(present=True, dRel=9.0, vLead=1.0)
   for _ in range(10):
     ssa.update(True, True, 10.0, False, False, plan(10.0, 30.0), lead)
   ssa.odom = ssa.target_s - 1.0
@@ -687,12 +700,12 @@ def test_the_line_is_never_pulled_past_two_car_lengths():
 def test_a_longer_queue_moves_the_line_on_car_by_car():
   ssa = StopSignAssist(DT, params=FakeParams(True, camera=True), lag=0.35)
   ssa.camera_saw_sign()
-  _queue_stop(ssa, NS(status=True, dRel=9.0, vLead=5.0))
+  _queue_stop(ssa, NS(present=True, dRel=9.0, vLead=5.0))
   ssa.odom = ssa.target_s - 1.0
   first = ssa.target_s
   for gap in (3.0, 3.0, 3.0):  # three cars ahead, each pulling up to the sign and leaving in turn
     for _ in range(20):
-      ssa.update(True, True, 0.0, True, False, plan(0.0, None), NS(status=True, dRel=gap, vLead=0.0))
+      ssa.update(True, True, 0.0, True, False, plan(0.0, None), NS(present=True, dRel=gap, vLead=0.0))
     ssa.update(True, True, 0.0, True, False, plan(0.0, None), no_lead())  # it's gone
     ssa.odom = ssa.target_s - 1.0  # this car pulls up behind where it was
     assert ssa.state == State.TRACKING
@@ -703,10 +716,10 @@ def test_traffic_slowdowns_are_not_stops():
   # drive 0000000f: ~20 slowdowns in freeway stop-and-go (cars ahead at 5-15 mph) were taken for signs
   ssa = StopSignAssist(DT, lag=0.35)
   for _ in range(20):
-    ssa.update(True, True, 8.0, False, False, plan(8.0, 25.0), NS(status=True, dRel=20.0, vLead=6.0))
+    ssa.update(True, True, 8.0, False, False, plan(8.0, 25.0), NS(present=True, dRel=20.0, vLead=6.0))
   assert ssa.state == State.IDLE
   for _ in range(20):  # a car ahead pulling away doesn't explain a slowdown
-    ssa.update(True, True, 8.0, False, False, plan(8.0, 25.0), NS(status=True, dRel=20.0, vLead=10.0))
+    ssa.update(True, True, 8.0, False, False, plan(8.0, 25.0), NS(present=True, dRel=20.0, vLead=10.0))
   assert ssa.state == State.TRACKING
 
 

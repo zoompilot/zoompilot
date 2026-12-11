@@ -202,6 +202,12 @@ class Dip:
                     # None: can't tell yet (the slowest point is at the end of the plan's 10 s)
 
 
+def lead_present(lead) -> bool:
+  """radarState.leadOne is there. Read `present` (develop renamed `status` to it): a missing field read through
+  getattr comes back False, which hid every lead from this feature (drive 00000011)."""
+  return lead is not None and bool(lead.present)
+
+
 def find_stop_dip(model, v_ego: float, lead=None) -> Dip | None:
   """Return the stop-like dip in the model's plan, or None."""
   if not (V_EGO_MIN <= v_ego <= V_EGO_MAX):
@@ -246,7 +252,7 @@ def find_stop_dip(model, v_ego: float, lead=None) -> Dip | None:
 
   # a car ahead near the slowdown, not pulling away, explains it: the lead planner's job. (Drive 0000000f: ~20
   # slowdowns in freeway stop-and-go, leads at 5-15 mph, taken for signs; only stopped leads were ruled out.)
-  if lead is not None and getattr(lead, 'status', False):
+  if lead_present(lead):
     if lead.dRel < x_stop + LEAD_X_MARGIN and lead.vLead < v_ego + LEAD_PULLING_AWAY:
       return None
 
@@ -416,7 +422,7 @@ class StopSignAssist:
     self.clock += dt
     out = self._update(enabled, long_active, v_ego, standstill, gas_pressed, model, lead, dt, a_ego, engaged)
     if out is not None and self.state in (State.TRACKING, State.HOLDING) and (self.braking or self.state == State.HOLDING):
-      lead_before = lead is not None and getattr(lead, 'status', False) and lead.dRel < self.remaining + SOFTEN_LEAD_CLEAR
+      lead_before = lead_present(lead) and lead.dRel < self.remaining + SOFTEN_LEAD_CLEAR
       at_or_before_model = self.kind == Kind.SIGN or self.stop_margin >= 0.0
       self.soften_ok = not lead_before and at_or_before_model
     return out
@@ -504,7 +510,7 @@ class StopSignAssist:
         self.stall_t = 0.0
         self.braking = False
         self.a_main = A_MAIN
-        self.lead_tainted = lead is not None and getattr(lead, 'status', False) and lead.dRel < dip.x + LEAD_YIELD_D
+        self.lead_tainted = lead_present(lead) and lead.dRel < dip.x + LEAD_YIELD_D
         self.tainted_s = self.target_s
         self.lead_line_s = None
         sign_ok = not self.camera_required or self.camera_confirmed_now()
@@ -542,7 +548,7 @@ class StopSignAssist:
       # A car ahead near the stop: the model slows for it, so the point may be its rear bumper, not the line
       # (drive 0000000c, 371 s: stopped a car length back once the car at the sign had gone). Once it's gone,
       # the line the model shows moves the point forward (never back).
-      lead_near = lead is not None and getattr(lead, 'status', False) and lead.dRel < self.remaining + LEAD_YIELD_D
+      lead_near = lead_present(lead) and lead.dRel < self.remaining + LEAD_YIELD_D
       if lead_near:
         if not self.lead_tainted:
           self.lead_tainted, self.tainted_s = True, self.target_s
@@ -585,7 +591,7 @@ class StopSignAssist:
       d = self.remaining
       stopped = v_ego < STOPPED_V or standstill
       settled = v_ego < SETTLED_V or standstill
-      lead_close = lead is not None and getattr(lead, 'status', False) and lead.dRel < STALL_LEAD_D
+      lead_close = lead_present(lead) and lead.dRel < STALL_LEAD_D
       self.stall_t = self.stall_t + dt if stopped and d < STOP_ZONE and not lead_close else 0.0
       if not self.proven or (self.kind == Kind.SIGN and not self.camera_confirmed):
         # a slowdown not yet shown to be a stop, or (Confirm Stop Signs on) a sign the cameras haven't seen:
@@ -600,7 +606,7 @@ class StopSignAssist:
         v_pred = max(v_ego + a_ego * self.lag, 0.0)
         d_pred = d - v_ego * self.lag
         v_ref, slope = stop_profile(d_pred)
-        lead_first = lead is not None and getattr(lead, 'status', False) and lead.dRel < d + LEAD_YIELD_D
+        lead_first = lead_present(lead) and lead.dRel < d + LEAD_YIELD_D
         if lead_first:
           self.a_prev = None
           return None  # a car ahead before the stop: the lead planner stops for it; this waits until it's gone
