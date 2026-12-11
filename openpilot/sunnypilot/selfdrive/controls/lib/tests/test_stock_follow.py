@@ -90,12 +90,15 @@ class TestRadarStop:
 
   @pytest.mark.parametrize('radar', [True, lambda t: t > 5.], ids=['matched', 'matched late'])
   @pytest.mark.parametrize('scenario', [STOP_BEHIND_LEAD, STOPPED_CAR], ids=['lead brakes to a stop', 'stopped car'])
-  def test_a_stop_from_speed_is_upstreams(self, scenario, radar):
-    # the stop point never moves in while the car brakes toward it
+  def test_a_stop_from_speed_rolls_in_at_a_walk(self, scenario, radar):
     upstream = run_maneuver(brand='honda', **scenario)
     logs = run_maneuver(radar=radar, **scenario)
-    assert logs[:, 6].min() == pytest.approx(upstream[:, 6].min(), abs=0.01)
-    assert logs[-1, 6] == pytest.approx(upstream[-1, 6], abs=0.01)
+    # upstream's stop until the car is down to a walk: the stop point never moves in while it brakes from speed
+    above = logs[:, 3] >= radar_stop.ROLL_IN_SPEED
+    assert logs[above, 6] == pytest.approx(upstream[above, 6], abs=0.01)
+    # then it rolls in to the closer stop, never off a standstill
+    assert stock_follow.STOCK_STOP_DISTANCE['mazda'] <= logs[-1, 6] < upstream[-1, 6] - 0.4
+    assert not ((logs[1:, 3] > 0.05) & (logs[:-1, 3] < 0.01)).any()
 
   @pytest.mark.parametrize('kwargs', [
     {'radar': False},

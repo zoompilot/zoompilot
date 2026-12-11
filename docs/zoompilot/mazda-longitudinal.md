@@ -430,15 +430,21 @@ one lead and needs every check to hold:
 - it stays the same radar track. A new track drains what the old one earned before earning any
   (about 9 track changes an hour on the same car within 20 m, 10 to another object).
 
-It is earned at 1 m/s and only while creeping: between 0.3 and 3 m/s (`CREEP_SPEED`), behind a lead
-moving faster than 0.3 m/s, closing on it slower than 1 m/s and braking no harder than 1 m/s2. At
-3 m/s and above it fades out at 1 m/s, so every approach from speed starts from 6 m. It holds at a
-standstill and while braking, and is lost at 4 m/s on a failed check, never in one step. So the stop
-point never moves in while the car brakes toward a stop: a stop from speed, or toward a stopped
-car, is upstream's. Replayed over 97 h of logs, 113 of 594 stops behind a radar lead arrive with the
-full 2 m, and none earned any of it while braking harder than 1 m/s2. The solver keeps upstream's
-`STOP_DISTANCE`; the 2 m moves the lead's obstacle back (`stop_bonus` in `long_mpc.update`), which also
-lowers the danger term's standstill margin from 4.5 to 2.5 m behind an agreed lead.
+It is earned only at a walk, two ways. Behind a moving lead: between 0.3 and 3 m/s (`CREEP_SPEED`),
+at 1 m/s, closing on the lead slower than 1 m/s and braking no harder than 1 m/s2. Behind a stopped
+lead: rolling in at the end of the stop, between 0.3 and 1.5 m/s (`ROLL_IN_SPEED`), at 2 m/s, and
+only while the lead is more than 1 m past the 4 m point (`ROLL_IN_MARGIN`), so a stop already running
+close is never let in further. The car never moves off a standstill for it. At 3 m/s and above it
+fades out at 1 m/s, so every approach from speed starts from 6 m. It holds at a standstill and is
+lost at 4 m/s on a failed check, never in one step.
+
+So a stop from speed is upstream's until the car is down to a walk, and then rolls in to about 4 m
+(4.3 to 4.4 m in the maneuver simulator, where upstream's stop ends 4.9 to 5.0 m). Replayed over 97 h
+of logs, no stop earns any room above 1.5 m/s while braking harder than 1 m/s2. Upstream slows
+through 1.5 m/s 6.9 to 8.1 m behind a stopped lead in the simulator, so the 1 m margin only bites on
+a stop that already overshot. The solver keeps upstream's `STOP_DISTANCE`; the 2 m moves the lead's
+obstacle back (`stop_bonus` in `long_mpc.update`), which also lowers the danger term's standstill
+margin from 4.5 to 2.5 m behind an agreed lead.
 
 The first version (c3b106c763) earned the 2 m at any speed above 0.3 m/s. On route 000001a8
 (2026-12-11, t=416) the radar matched a stopped car only at 17 m, with the car at 7.4 m/s and

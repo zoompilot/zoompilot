@@ -69,6 +69,20 @@ class TestEarning:
     step(bonus, 5., **kwargs)
     assert bonus.bonus[0] == 0.0
 
+  def test_rolls_in_behind_a_stopped_lead(self):
+    bonus = RadarStopBonus(MAX_BONUS)
+    step(bonus, 0.5, v_ego=1., a_ego=-1.5, one=lead(d_rel=8., v_lead=0.))
+    assert bonus.bonus[0] == pytest.approx(radar_stop.ROLL_IN_RATE * 0.5)
+
+  @pytest.mark.parametrize('kwargs', [
+    {'v_ego': radar_stop.ROLL_IN_SPEED},
+    {'v_ego': 1., 'one': lead(d_rel=STOP_DISTANCE - MAX_BONUS + radar_stop.ROLL_IN_MARGIN, v_lead=0.)},
+  ], ids=['too fast', 'already close'])
+  def test_no_roll_in(self, kwargs):
+    bonus = RadarStopBonus(MAX_BONUS)
+    step(bonus, 5., **{'one': lead(d_rel=8., v_lead=0.), **kwargs})
+    assert bonus.bonus[0] == 0.0
+
   def test_it_fades_above_creep(self):
     bonus = earned()
     step(bonus, 1., v_ego=10., one=lead(v_lead=10.))
