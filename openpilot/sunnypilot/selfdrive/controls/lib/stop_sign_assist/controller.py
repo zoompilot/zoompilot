@@ -42,6 +42,9 @@ PARAM = "StopSignAssist"
 CAMERA_PARAM = "StopSignCamera"     # confirm stop signs with the road cameras (stopsignd) before braking for one
 CAMERA_MEMORY = 6.0                  # s a camera sighting confirms a sign stop for (it often sees the sign before the
                                      # model slows for it, and the sign leaves its view near the line)
+CAMERA_ARM_D = 30.0                  # m: ...and, driving slowly or waiting, for this much driving since (about 100 ft):
+CAMERA_ARM_T = 90.0                  # s at most. A queue for a sign can take a minute, the sign seen on the way in.
+QUEUE_LEAD_D = 30.0                  # m: a car stopped this close ahead, the sign just seen: a queue for it
 DISTANCE_PARAM = "StopSignDistance"  # whole feet before the line: -3 (creep 3 ft past) to 5
 DISTANCE_MIN_FT, DISTANCE_MAX_FT = -3, 5
 FT_TO_M = 0.3048
@@ -66,6 +69,7 @@ LEAD_LENGTH = 4.5          # m: a car stopped at the sign has its front bumper a
                            # roughly the line. Radar's dRel runs from our front bumper, the stop point from the camera,
                            # and a stop at the line puts our front bumper there: the camera-to-bumper offset cancels.
 LEAD_STOPPED_V = 1.0       # m/s: a car ahead this slow is stopped at (or queued for) the line
+LEAD_AT_LINE_V = 0.5       # m/s: ...and marks the line while this slow (not once it's pulling away: ~2 ft more)
 LINE_FORWARD_MAX = 12.0    # m: ...and the farthest past the remembered point (two car lengths): a crawl planned for
                            # somewhere further on (a turn across the intersection) mustn't drag the stop into it
 LIGHT_LOST_FRAMES = 6      # 0.3 s without the full stop in the plan: the light changed, let go
@@ -320,6 +324,8 @@ class StopSignAssist:
     self.enabled = False
     self.clock = 0.0               # s, this feature's own time (update calls x dt)
     self.camera_seen_t = -1e9      # when stopsignd last confirmed a stop sign
+    self.camera_seen_odom = -1e9   # ...and where
+    self.queue_frames = 0          # frames a queue for a seen sign has been ahead
     self.reset()
 
   def refresh(self) -> None:
@@ -347,6 +353,7 @@ class StopSignAssist:
     msg.kind = int(self.kind)
     msg.softening = bool(self.soften_ok)
     msg.cameraConfirmed = bool(self.camera_confirmed)
+    msg.cameraSeen = bool(self.camera_recent())
 
   def reset(self):
     self.state = State.IDLE
@@ -397,6 +404,24 @@ class StopSignAssist:
     self.cooldown_until = until
     self.a_prev = None
 
+  def _queue_ahead(self, v_ego: float, lead) -> bool:
+    return (self.camera_required and self.camera_recent() and v_ego <= V_EGO_MAX and lead_present(lead)
+            and lead.dRel < QUEUE_LEAD_D and lead.vLead < LEAD_STOPPED_V)
+
+  def _latch_queue(self, lead) -> None:
+    self.state = State.TRACKING
+    self.lead_line_s = self.odom + lead.dRel + LEAD_LENGTH
+    self.target_s = self.lead_line_s - self.stop_margin
+    self.tainted_s = self.target_s
+    self.lead_tainted = True
+    self.kind, self.proven, self.sign_crawl, self.camera_ok = Kind.SIGN, True, True, True
+    self.target_age = self.stall_t = 0.0
+    self.braking, self.slowed = False, False
+    self.a_main = A_MAIN
+    self.v_spotted = 0.0
+    self.light_lost = 0
+    self.queue_frames = 0
+
   def _required_decel(self, v_ego: float) -> float:
     return v_ego ** 2 / (2.0 * max(self.remaining - v_ego * self.lag, 0.1))
 
@@ -427,12 +452,21 @@ class StopSignAssist:
       self.soften_ok = not lead_before and at_or_before_model
     return out
 
+  def camera_recent(self) -> bool:
+    """stopsignd saw a stop sign just now, or within the last CAMERA_ARM_D of driving (waiting in a queue for it
+    doesn't use it up)."""
+    since = self.clock - self.camera_seen_t
+    return since <= CAMERA_MEMORY or (since <= CAMERA_ARM_T and self.odom - self.camera_seen_odom <= CAMERA_ARM_D)
+
   def camera_confirmed_now(self) -> bool:
-    return self.camera_ok or self.clock - self.camera_seen_t <= CAMERA_MEMORY
+    return self.camera_ok or self.camera_recent()
 
   def camera_saw_sign(self) -> None:
-    """stopsignd confirmed a stop sign in view."""
-    self.camera_seen_t = self.clock
+    """stopsignd confirmed a stop sign in view. Not while holding at a stop or just past one: that's the sign this
+    stop was for, still in view, and must not arm a queue at the next car ahead."""
+    if self.state in (State.HOLDING, State.COOLDOWN):
+      return
+    self.camera_seen_t, self.camera_seen_odom = self.clock, self.odom
 
   @property
   def camera_confirmed(self) -> bool:
@@ -445,56 +479,15 @@ class StopSignAssist:
       return a_model, should_stop_model
     return max(a_model, min(self.a_target, a_model + SOFTEN_MAX)), self.should_stop
 
-  def _update(self, enabled, long_active, v_ego, standstill, gas_pressed, model, lead, dt, a_ego, engaged):
-
-    if not enabled or not engaged:
-      # disengaged (brake, cancel) or the feature off: forget the stop
-      odom = self.odom
-      self.reset()
-      self.odom = odom
-      return None
-
-    self.odom += max(v_ego, 0.0) * dt
-
-    if self.state in (State.TRACKING, State.HOLDING) and v_ego < V_CREEP_GAS:
-      self.slowed = True
-
-    if gas_pressed or not long_active:
-      # The driver is on the gas. Once the stop has slowed the car under 5 mph, pressing is creeping up
-      # (behind a lead, to see past something) unless it takes the car back over 5 mph: that's going.
-      # Before then, a press while this stop is being braked for is a decision about the stop: skip it
-      # until past it. Earlier still it's a catch-up (a gap the model left, a slow model): keep the stop
-      # remembered and do nothing until the foot comes off.
-      if self.state in (State.TRACKING, State.HOLDING):
-        if self.slowed:
-          if v_ego > V_CREEP_GAS:
-            self._skip()
-        elif self.state == State.HOLDING or self.braking:
-          self._skip()
-      self.overriding = True
-      self.confirm = 0
-      self.a_prev = None
-      return None
-
-    if self.overriding:
-      self.overriding = False
-      if self.state == State.HOLDING:
-        # crept on from the hold: bring it to a stop again (at the line, or here if past it), then hold
-        self.state, self.braking, self.hold_t = State.TRACKING, True, 0.0
-      # after a catch-up (not a creep): a stop now too close to make gently is the driver's, not a hard
-      # brake to spring
-      if self.state == State.TRACKING and not self.slowed and self._required_decel(v_ego) > A_RESUME_MAX:
-        self._skip()
-        return None
-
+  def _detect(self, v_ego, model, lead):
+    """The plan's stop and, while nothing is tracked, latching onto one. Returns the dip (or None)."""
     dip = find_stop_dip(model, v_ego, lead)
-    if dip is None and self.state == State.IDLE and self.camera_required and self.clock - self.camera_seen_t <= CAMERA_MEMORY:
+    if dip is None and self.state == State.IDLE and self.camera_required and self.camera_recent():
       # the cameras saw a stop sign: a slowdown a car ahead explains may be a queue for it. Remember it (its point
       # marked as maybe that car's bumper); it waits behind the car and finds the line once it's gone.
       dip = find_stop_dip(model, v_ego, None)
     self.dip_visible = dip is not None
 
-    # --- detection / latching ---
     if self.state == State.COOLDOWN and self.odom >= self.cooldown_until:
       self.state = State.IDLE
 
@@ -522,9 +515,48 @@ class StopSignAssist:
         # An unconfirmed crawl (a driveway) is watched, never braked for.
         self.proven = dip.kind == Kind.LIGHT or (dip.kind == Kind.SIGN and sign_ok)
         self.slowed = False
-        self.camera_ok = self.clock - self.camera_seen_t <= CAMERA_MEMORY  # seen just before it latched counts
+        self.camera_ok = self.camera_recent()  # seen just before it latched counts
 
-    elif self.state == State.TRACKING:
+      # Behind a stopped car, the sign just seen: a queue for it. The car is too slow for the plan's dip (or that
+      # car explains it), and waiting outlasts the sighting, so the stop is remembered now: at that car's front
+      # bumper, about the line. It waits behind it and pulls up to the line once it's gone.
+      # (2026-12-10: behind a lead, a stop sign skipped entirely.)
+      self.queue_frames = self.queue_frames + 1 if self._queue_ahead(v_ego, lead) else 0
+      if self.state == State.IDLE and self.queue_frames >= CONFIRM_FRAMES:
+        self._latch_queue(lead)
+
+    return dip
+
+  def _update(self, enabled, long_active, v_ego, standstill, gas_pressed, model, lead, dt, a_ego, engaged):
+
+    if not enabled or not engaged:
+      # disengaged (brake, cancel) or the feature off: forget the stop
+      odom = self.odom
+      self.reset()
+      self.odom = odom
+      return None
+
+    self.odom += max(v_ego, 0.0) * dt
+
+    if self.state in (State.TRACKING, State.HOLDING) and v_ego < V_CREEP_GAS:
+      self.slowed = True
+
+    overriding = gas_pressed or not long_active
+    if self.overriding and not overriding:  # the foot just came off
+      self.overriding = False
+      if self.state == State.HOLDING:
+        # crept on from the hold: bring it to a stop again (at the line, or here if past it), then hold
+        self.state, self.braking, self.hold_t = State.TRACKING, True, 0.0
+      # after a catch-up (not a creep): a stop now too close to make gently is the driver's, not a hard
+      # brake to spring
+      if self.state == State.TRACKING and not self.slowed and self._required_decel(v_ego) > A_RESUME_MAX:
+        self._skip()
+        return None
+
+    # --- detection / latching ---
+    tracking = self.state == State.TRACKING
+    dip = self._detect(v_ego, model, lead)
+    if tracking:  # (a stop latched this frame is tracked from the next)
       if v_ego > STOPPED_V:
         self.target_age += dt  # waiting in a queue for the stop doesn't age it
       if dip is not None:
@@ -540,10 +572,14 @@ class StopSignAssist:
         self.sign_crawl = self.sign_crawl or dip.kind == Kind.SIGN
         self.proven = self.proven or dip.kind == Kind.LIGHT
       # else: sign out of view -> keep the remembered target (dead reckoning)
-      self.camera_ok = self.camera_ok or self.clock - self.camera_seen_t <= CAMERA_MEMORY
+      self.camera_ok = self.camera_ok or self.camera_recent()
       if self.sign_crawl and (not self.camera_required or self.camera_ok):
         # a sign's crawl, confirmed: often the cameras' sighting comes after the crawl has left the plan
         self.kind, self.proven = Kind.SIGN, True
+      if self.kind == Kind.LIGHT and self._queue_ahead(v_ego, lead):
+        # a full stop planned behind a stopped car, the sign just seen: a queue for that sign, not a light. Kept
+        # when the car ahead goes (a light would be let go: the model plans to go).
+        self.kind, self.proven, self.sign_crawl, self.camera_ok = Kind.SIGN, True, True, True
 
       # A car ahead near the stop: the model slows for it, so the point may be its rear bumper, not the line
       # (drive 0000000c, 371 s: stopped a car length back once the car at the sign had gone). Once it's gone,
@@ -552,8 +588,12 @@ class StopSignAssist:
       if lead_near:
         if not self.lead_tainted:
           self.lead_tainted, self.tainted_s = True, self.target_s
-        if lead.vLead < LEAD_STOPPED_V:  # stopped at (or queued for) the line: its front bumper is about the line
+        if lead.vLead < LEAD_AT_LINE_V:  # stopped at (or queued for) the line: its front bumper is about the line
           self.lead_line_s = max(self.lead_line_s or -1e9, self.odom + lead.dRel + LEAD_LENGTH)
+          if self.kind == Kind.SIGN:
+            # the line is at least there: a point behind it is that car's bumper, and stopping at it isn't the stop
+            # (it would count as done, then follow the car through the sign)
+            self.target_s = max(self.target_s, self.lead_line_s - self.stop_margin)
       elif self.lead_tainted and self.kind == Kind.SIGN:
         # a car that stopped there is evidence of where the line is (a longer queue moves it on, car by car);
         # the plan's crawl is a guess, held to two car lengths past the remembered point
@@ -585,6 +625,26 @@ class StopSignAssist:
       if self.target_age > TARGET_MAX_AGE:
         self._clear(cooldown=False)
         return None
+
+    if overriding:
+      # (after detection and tracking: a stop the model is slowing for when the driver presses, a catch-up as the
+      # model slows early, is still found and remembered once the sign leaves its view. Nothing's braked till the
+      # foot's off, then not if it's too close to make gently. Drive 00000013, 402 s: pressed while the model
+      # slowed, nothing latched, the sign left the plan, rolled through it.)
+      # The driver is on the gas. Once the stop has slowed the car under 5 mph, pressing is creeping up
+      # (behind a lead, to see past something) unless it takes the car back over 5 mph: that's going.
+      # Before then, a press while this stop is being braked for is a decision about the stop: skip it
+      # until past it. Earlier still it's a catch-up (a gap the model left, a slow model): keep the stop
+      # remembered and do nothing until the foot comes off.
+      if self.state in (State.TRACKING, State.HOLDING):
+        if self.slowed:
+          if v_ego > V_CREEP_GAS:
+            self._skip()
+        elif self.state == State.HOLDING or self.braking:
+          self._skip()
+      self.overriding = True
+      self.a_prev = None
+      return None
 
     # --- braking ---
     if self.state == State.TRACKING:

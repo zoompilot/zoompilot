@@ -659,10 +659,11 @@ def _queue_drive(ssa, point_before, v, x0):
 
 def _queue_setup(ssa, lead):
   _queue_stop(ssa, lead)
+  point = ssa.target_s
   ssa.odom = ssa.target_s - 1.0
-  for _ in range(40):  # waiting behind it: nothing asked of the car
-    assert ssa.update(True, True, 0.0, True, False, plan(0.0, None), NS(present=True, dRel=3.0, vLead=0.0)) is None
-  return ssa.target_s, 0.0, ssa.odom
+  for _ in range(40):  # waiting behind it (its front bumper on the line, 6 m ahead): nothing asked of the car
+    assert ssa.update(True, True, 0.0, True, False, plan(0.0, None), NS(present=True, dRel=1.5, vLead=0.0)) is None
+  return point, 0.0, ssa.odom
 
 
 def test_a_queue_at_the_sign_stops_at_the_line_not_behind_the_car():
@@ -746,3 +747,94 @@ def test_an_unconfirmed_crawl_is_never_braked_for():
   ssa.odom = ssa.target_s - 3.0
   for _ in range(20):
     assert ssa.update(True, True, 2.5, False, False, plan(2.5, 3.0), no_lead()) is None
+
+
+def _behind_a_car_at_the_sign(sightings=(10.0, 30.0), wait=20.0, line=60.0, v0=6.0, margin_ft=0):
+  """Closed loop: a car is stopped at the sign (its front bumper on the line). This car follows it in, waits behind
+  it, then it drives off. The cameras see the sign while this car's front is within `sightings` (m driven). The model
+  plans a full stop behind the car, then (worst case) nothing at all once it goes. A stand-in lead planner follows
+  the car; this feature's output is min'ed with it. Returns (the controller, where the front stopped, the farthest it got)."""
+  ssa = StopSignAssist(DT, params=FakeParams(True, ft=margin_ft, camera=True), lag=0.35)
+  x, v, lead_front, v_lead, t = 0.0, v0, line, 0.0, 0.0
+  held_at, peak_x = None, 0.0
+  for _ in range(int((wait + 40.0) / DT)):
+    t += DT
+    if t > wait:  # it goes
+      v_lead = min(v_lead + 1.5 * DT, 10.0)
+    lead_front += v_lead * DT
+    gap = lead_front - LEAD_LENGTH - x
+    lead = NS(present=gap < 80.0, dRel=gap, vLead=v_lead)
+    if sightings[0] <= x <= sightings[1]:
+      ssa.camera_saw_sign()
+    model = plan(v, max(gap - 4.0, 0.5), roll_v=0.0) if v_lead < 0.5 else plan(v, None)
+    out = ssa.update(True, True, v, v < 0.05, False, model, lead, a_ego=0.0)
+    # stand-in lead planner: keep ~4 m + 1 s back, accelerate gently up to 10 m/s
+    want = max(gap - 4.0 - v, 0.0)
+    a_lead_plan = min(0.8, 0.5 * (want - v)) if gap > 4.0 else -2.0
+    if v > 0 and gap - 4.0 < v * v / 2.0:
+      a_lead_plan = min(a_lead_plan, -v * v / (2.0 * max(gap - 4.0, 0.3)))
+    a = min(a_lead_plan, out[0]) if out else a_lead_plan
+    if out and out[1] and v < 0.3:
+      a = min(a, -1.0)
+    v = max(v + a * DT, 0.0)
+    x += v * DT
+    peak_x = max(peak_x, x)
+    if ssa.state == State.HOLDING and v < 0.05 and held_at is None:
+      held_at = x
+  return ssa, held_at, peak_x
+
+
+LEAD_LENGTH = 4.5
+
+
+def test_behind_a_car_at_a_seen_sign_waits_then_stops_at_the_line():
+  # 2026-12-10: behind a lead, a stop sign skipped entirely. Queued under 5.6 mph there's no dip to latch (and the car
+  # ahead explains it), the sighting was long gone by the time it left, and the model planned to go.
+  _, held_at, _ = _behind_a_car_at_the_sign()
+  assert held_at is not None
+  assert abs(held_at - 60.0) < 1.0  # at the line, not where the car ahead had been waiting behind it
+
+
+def test_behind_a_car_at_a_seen_sign_after_a_long_wait():
+  _, held_at, _ = _behind_a_car_at_the_sign(wait=75.0)
+  assert held_at is not None and abs(held_at - 60.0) < 1.0
+
+
+def test_traffic_with_no_sign_is_followed_through():
+  _, held_at, peak_x = _behind_a_car_at_the_sign(sightings=(-1.0, -1.0))
+  assert held_at is None and peak_x > 100.0
+
+
+def test_a_sign_seen_well_back_doesnt_make_a_queue():
+  # seen, then 40 m more driving before the car stops behind a stopped car: not that sign's queue
+  _, held_at, peak_x = _behind_a_car_at_the_sign(sightings=(0.0, 0.5), line=90.0, v0=8.0)
+  assert held_at is None and peak_x > 130.0
+
+
+def test_the_sign_just_stopped_at_doesnt_arm_the_next_car():
+  ssa = StopSignAssist(DT, params=FakeParams(True, camera=True), lag=0.35)
+  for state in (State.HOLDING, State.COOLDOWN):
+    ssa.state = state
+    ssa.camera_saw_sign()
+    assert not ssa.camera_recent()
+
+
+def test_gas_pressed_before_the_stop_is_seen_still_remembers_it():
+  # drive 00000013, 402 s: the model slowed early, the driver pressed the gas before this feature had latched, the
+  # sign left the plan while the foot was down, and it rolled through. Now it's watched during the press.
+  ssa = StopSignAssist(DT, lag=0.35)
+  x, v, line = 0.0, 8.0, 45.0
+  for _ in range(2000):
+    d = line - x
+    gas = x < 20.0                      # catch-up press (holding 18 mph), released 25 m out
+    model = plan(v, d if d > 28.0 else None)  # out of the plan before the foot comes off
+    out = ssa.update(True, True, v, v < 0.05, gas, model, no_lead())
+    a = 0.0 if gas else (out[0] if out else 0.0)
+    if out and out[1] and v < 0.3:
+      a = min(a, -1.0)
+    v = max(v + a * DT, 0.0)
+    x += v * DT
+    if ssa.state == State.HOLDING and v < 0.05:
+      break
+  assert ssa.state == State.HOLDING
+  assert -1.5 < x - line < 0.5
