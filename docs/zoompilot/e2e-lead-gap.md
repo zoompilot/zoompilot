@@ -18,8 +18,8 @@ with a lead; `--logged` reads on-car results).
 ## The problem
 
 Behind a lead the planner takes `min(mpc, cruise, e2e)`. The MPC holds the personality's gap
-(`T_FOLLOW * v + 6 m + (v^2 - vLead^2) / 5`, 4 m in place of 6 behind a lead radar and camera
-agree on, see mazda-longitudinal.md "Stop distance"); the model keeps its own. In steady following
+(`T_FOLLOW * v + 6 m + (v^2 - vLead^2) / 5`, 4 m in place of 6 creeping behind a lead radar and
+camera agree on, see mazda-longitudinal.md "Stop distance"); the model keeps its own. In steady following
 (lead steady, ego matched to it, lead below the set speed, no pedals) over 1.09 h of
 experimental-mode alpha long with a camera lead, the gap beyond the MPC's was:
 

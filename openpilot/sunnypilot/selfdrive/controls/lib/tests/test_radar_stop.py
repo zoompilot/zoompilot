@@ -12,21 +12,25 @@ from openpilot.sunnypilot.selfdrive.controls.lib.radar_stop import RadarStopBonu
 MAX_BONUS = radar_stop.stock_stop_bonus('mazda')
 
 
-def lead(d_rel=10., present=True, radar=True, track_id=7, model_prob=0.9):
-  return log.RadarState.LeadData(dRel=d_rel, present=present, radar=radar, radarTrackId=track_id, modelProb=model_prob)
+CREEP = 2.  # m/s, the car and the lead both
+
+
+def lead(d_rel=10., present=True, radar=True, track_id=7, model_prob=0.9, v_lead=CREEP):
+  return log.RadarState.LeadData(dRel=d_rel, present=present, radar=radar, radarTrackId=track_id, modelProb=model_prob,
+                                 vLead=v_lead)
 
 
 def camera(d_rel=10.):
   return SimpleNamespace(x=[d_rel + RADAR_TO_CAMERA])
 
 
-def step(bonus, seconds, v_ego=10., one=None, two=None, model_leads=None):
+def step(bonus, seconds, v_ego=CREEP, a_ego=0., one=None, two=None, model_leads=None):
   one = one if one is not None else lead()
   two = two if two is not None else lead(present=False, radar=False, track_id=-1)
   state = log.RadarState(leadOne=one, leadTwo=two)
   model_leads = model_leads if model_leads is not None else [camera(one.dRel), camera(two.dRel)]
   for _ in range(round(seconds / bonus.dt)):
-    bonus.update(v_ego, state, model_leads)
+    bonus.update(v_ego, a_ego, state, model_leads)
 
 
 def earned():
@@ -51,14 +55,34 @@ class TestEarning:
     step(bonus, 4.)
     assert bonus.bonus[0] == MAX_BONUS
 
-  def test_nothing_is_earned_while_stopped(self):
+  @pytest.mark.parametrize('kwargs', [
+    {'v_ego': 0.},
+    {'v_ego': radar_stop.CREEP_SPEED, 'one': lead(v_lead=radar_stop.CREEP_SPEED)},
+    {'one': lead(v_lead=0.)},
+    {'v_ego': CREEP + radar_stop.CLOSING_TOL},
+    {'a_ego': radar_stop.EARN_MIN_ACCEL},
+    # route 000001a8 t=416.5: the radar matched a stopped car at 17 m, the car braking at 2.4 m/s2
+    {'v_ego': 7.4, 'a_ego': -2.4, 'one': lead(d_rel=17., v_lead=-0.5)},
+  ], ids=['stopped', 'above creep', 'lead stopped', 'closing', 'braking', 'late match on a stopped car'])
+  def test_nothing_is_earned_outside_creep(self, kwargs):
     bonus = RadarStopBonus(MAX_BONUS)
-    step(bonus, 5., v_ego=0.)
+    step(bonus, 5., **kwargs)
     assert bonus.bonus[0] == 0.0
 
-  def test_stopping_holds_what_was_earned(self):
+  def test_it_fades_above_creep(self):
     bonus = earned()
-    step(bonus, 10., v_ego=0.)
+    step(bonus, 1., v_ego=10., one=lead(v_lead=10.))
+    assert bonus.bonus[0] == pytest.approx(MAX_BONUS - radar_stop.EARN_RATE * 1.)
+    step(bonus, 1., v_ego=10., one=lead(v_lead=10.))
+    assert bonus.bonus[0] == pytest.approx(0.0, abs=1e-9)
+
+  @pytest.mark.parametrize('kwargs', [
+    {'v_ego': 0., 'one': lead(v_lead=0.)},
+    {'v_ego': 1., 'a_ego': -2., 'one': lead(v_lead=0.)},
+  ], ids=['stopped', 'braking to the stop'])
+  def test_stopping_holds_what_was_earned(self, kwargs):
+    bonus = earned()
+    step(bonus, 10., **kwargs)
     assert bonus.bonus[0] == MAX_BONUS
 
   def test_unmeasured_brand_earns_nothing(self):

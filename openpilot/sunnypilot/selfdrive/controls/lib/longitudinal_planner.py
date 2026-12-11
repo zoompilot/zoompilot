@@ -198,7 +198,7 @@ class LongitudinalPlannerSP:
 
   def radar_stop_bonus(self, sm: messaging.SubMaster, v_ego: float):
     """Each lead's room under STOP_DISTANCE, earned where radar and camera agree on it (radar_stop)."""
-    return self.radar_stop.update(v_ego, sm['radarState'], sm['modelV2'].leadsV3)
+    return self.radar_stop.update(v_ego, sm['carState'].aEgo, sm['radarState'], sm['modelV2'].leadsV3)
 
   def update(self, sm: messaging.SubMaster) -> None:
     self._update_curve_speed()

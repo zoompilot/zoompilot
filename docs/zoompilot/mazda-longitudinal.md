@@ -416,9 +416,10 @@ The controller only feeds it and sends the result.
 ### Stop distance
 
 Stock MRCC stops a median 3.9 m behind a lead (51 logged stops); upstream stops 6 m behind every
-lead. The planner stops 4 m behind a lead only where both sensors vouch for it, and keeps upstream's
-6 m otherwise (`radar_stop.py`, table `STOCK_STOP_DISTANCE` in `stock_follow.py`; other brands get
-nothing until their stock stop is measured). The 2 m is earned per lead while:
+lead. The planner stops 4 m behind a lead only in stop-and-go creep where both sensors vouch for it,
+and keeps upstream's 6 m otherwise (`radar_stop.py`, table `STOCK_STOP_DISTANCE` in
+`stock_follow.py`; other brands get nothing until their stock stop is measured). The 2 m belongs to
+one lead and needs every check to hold:
 
 - radard matched it to a radar track and the camera sees it (`modelProb > 0.5`). radard's low speed
   override can hand the planner a radar track the camera never confirmed; it earns nothing.
@@ -429,11 +430,23 @@ nothing until their stock stop is measured). The 2 m is earned per lead while:
 - it stays the same radar track. A new track drains what the old one earned before earning any
   (about 9 track changes an hour on the same car within 20 m, 10 to another object).
 
-It is earned at 1 m/s and only above 0.3 m/s, held at a standstill, and lost at 4 m/s, never in one
-step. Replayed over 600 segments, 47 of 52 stops behind a radar lead arrive with the full 2 m, and the
-2 m outlives a disagreement only while draining, at most 0.5 s. The solver keeps upstream's
+It is earned at 1 m/s and only while creeping: between 0.3 and 3 m/s (`CREEP_SPEED`), behind a lead
+moving faster than 0.3 m/s, closing on it slower than 1 m/s and braking no harder than 1 m/s2. At
+3 m/s and above it fades out at 1 m/s, so every approach from speed starts from 6 m. It holds at a
+standstill and while braking, and is lost at 4 m/s on a failed check, never in one step. So the stop
+point never moves in while the car brakes toward a stop: a stop from speed, or toward a stopped
+car, is upstream's. Replayed over 97 h of logs, 113 of 594 stops behind a radar lead arrive with the
+full 2 m, and none earned any of it while braking harder than 1 m/s2. The solver keeps upstream's
 `STOP_DISTANCE`; the 2 m moves the lead's obstacle back (`stop_bonus` in `long_mpc.update`), which also
 lowers the danger term's standstill margin from 4.5 to 2.5 m behind an agreed lead.
+
+The first version (c3b106c763) earned the 2 m at any speed above 0.3 m/s. On route 000001a8
+(2026-12-11, t=416) the radar matched a stopped car only at 17 m, with the car at 7.4 m/s and
+braking at 2.4 m/s2 on the camera's lead. The 2 m arrived over the last 2 s of the stop, the
+planner eased off, and the car stopped 2.5 m behind it. The dash showed the radar's emergency brake
+warning as it found the car; the only rare CAN bits in that window are CRZ_CTRL byte 6's three low
+bits with byte 5 0x18, pulsing for 2 s from the match, so they are most likely that warning. Over 97 h that
+version earned at least 1 m while braking harder than 1 m/s2 in 211 of 594 stops.
 
 Tried and rejected: 4 m for every radar-matched lead with camera-only leads offset back to 6 m
 (a547f904d8). The offset lived in the solver's `reset()`, which a failed solve calls, the low speed

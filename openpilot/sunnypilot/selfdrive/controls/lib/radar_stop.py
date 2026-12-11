@@ -19,8 +19,12 @@ bonus, which moves the lead's obstacle back in long_mpc) only while every check 
 - it is the radar track it has been. A new track is a new object: what the old one earned drains
   away before the new one earns any.
 
-The bonus is earned slowly and only while moving, so a match that arrives late never pulls the stop
-point in under a stopped car, and it goes quickly, never in one step, on any failed check.
+The bonus is earned only while creeping behind a moving lead: below CREEP_SPEED, the lead moving, the
+car closing on it slower than CLOSING_TOL and braking no harder than EARN_MIN_ACCEL. So the stop
+point never moves in while the car brakes toward a stop: a stop from speed, or toward a stopped car,
+keeps the distance the approach began with, and a match that arrives late never pulls it in. Above
+CREEP_SPEED the bonus fades back out, so every approach from speed starts from STOP_DISTANCE. It holds
+at a standstill and goes quickly, never in one step, on any failed check.
 """
 import numpy as np
 
@@ -35,12 +39,16 @@ from openpilot.sunnypilot.selfdrive.controls.lib.stock_follow import STOCK_STOP_
 # frames below 3 m/s pass (99.3% at standstill).
 AGREE_TOL = 2.0
 MIN_MODEL_PROB = 0.5  # radard's own bar for a camera lead
-# The rates and the speed floor, replayed over 600 logged Mazda segments: 47 of 52 stops behind a radar
-# lead arrive with the full bonus (38 at 0.5 m/s and a 1 m/s floor, which stop-and-go creep rarely
-# passes). The bonus held at a disagreement only on its way out, never past 0.5 s.
-EARN_RATE = 1.0  # m/s: the full 2 m takes 2 s of agreement
+EARN_RATE = 1.0  # m/s: the full 2 m takes 2 s of creeping; also the fade above CREEP_SPEED
 LOSE_RATE = 4.0  # m/s: gone in 0.5 s
 EARN_MIN_SPEED = 0.3  # m/s: below this an earned bonus holds but nothing more is earned
+# Creep, replayed over 97 h of Mazda logs: 113 of 594 stops behind a radar lead arrive with the full
+# bonus, and none earned any of it while braking harder than 1 m/s2. Earning at any speed (the first
+# version) earned at least 1 m that way in 211 of them, and stopped 2.5 m behind a stopped car the
+# radar matched at 17 m (route 000001a8, 2026-12-11).
+CREEP_SPEED = 3.0  # m/s: at and above this nothing is earned and the bonus fades out
+CLOSING_TOL = 1.0  # m/s: the most the car may close on the lead and still earn
+EARN_MIN_ACCEL = -1.0  # m/s2: braking harder than this earns nothing
 
 
 def stock_stop_bonus(brand: str) -> float:
@@ -62,7 +70,7 @@ class RadarStopBonus:
     # the radar track each lead's room belongs to; another track takes it over only once it has drained
     self.owners = [-1, -1]
 
-  def update(self, v_ego: float, radar_state, model_leads) -> np.ndarray:
+  def update(self, v_ego: float, a_ego: float, radar_state, model_leads) -> np.ndarray:
     """Steps the room of radarState's leadOne and leadTwo against modelV2.leadsV3."""
     if self.max_bonus == 0.0:
       return self.bonus
@@ -74,7 +82,10 @@ class RadarStopBonus:
 
       if track != self.owners[i] or not sensors_agree(lead, model_lead):
         target, rate = 0.0, LOSE_RATE
-      elif v_ego > EARN_MIN_SPEED:
+      elif v_ego >= CREEP_SPEED:
+        target, rate = 0.0, EARN_RATE
+      elif (v_ego > EARN_MIN_SPEED and lead.vLead > EARN_MIN_SPEED and v_ego - lead.vLead < CLOSING_TOL and
+            a_ego > EARN_MIN_ACCEL):
         target, rate = self.max_bonus, EARN_RATE
       else:
         continue
