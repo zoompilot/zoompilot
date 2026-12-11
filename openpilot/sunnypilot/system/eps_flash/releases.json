@@ -17,6 +17,14 @@
    "stock_sha256": "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c",
    "result_sha256": "c61a26eb52c19937ade9d68a16cfa600d071c02876b5072ffd858f9f2a34851c",
    "result_f188": "KSD5+3210X+C+00"
+  },
+  {
+   "name": "angle 10 r9b",
+   "build": 16,
+   "cal_id": 5047,
+   "stock_sha256": "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c",
+   "result_sha256": "040128a6ae9e0d43a43f2aac51cb79b06d0e89455cae61b4526b1cbee01bf3eb",
+   "result_f188": "KSD5+3210X+C+00"
   }
  ]
 }
