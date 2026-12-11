@@ -69,6 +69,9 @@ LEAD_LENGTH = 4.5          # m: a car stopped at the sign has its front bumper a
                            # roughly the line. Radar's dRel runs from our front bumper, the stop point from the camera,
                            # and a stop at the line puts our front bumper there: the camera-to-bumper offset cancels.
 LEAD_STOPPED_V = 1.0       # m/s: a car ahead this slow is stopped at (or queued for) the line
+LATE_LEAD_D = 12.0         # m: a car first near the stop once it's closer than this isn't a queue for it (drive
+                           # 00000014, 926 s: a crossing car 34 ft ahead, 14 ft from the line, moved the point 36 ft
+                           # into the intersection)
 LEAD_AT_LINE_V = 0.5       # m/s: ...and marks the line while this slow (not once it's pulling away: ~2 ft more)
 LINE_FORWARD_MAX = 12.0    # m: ...and the farthest past the remembered point (two car lengths): a crawl planned for
                            # somewhere further on (a turn across the intersection) mustn't drag the stop into it
@@ -585,10 +588,10 @@ class StopSignAssist:
       # (drive 0000000c, 371 s: stopped a car length back once the car at the sign had gone). Once it's gone,
       # the line the model shows moves the point forward (never back).
       lead_near = lead_present(lead) and lead.dRel < self.remaining + LEAD_YIELD_D
-      if lead_near:
-        if not self.lead_tainted:
-          self.lead_tainted, self.tainted_s = True, self.target_s
-        if lead.vLead < LEAD_AT_LINE_V:  # stopped at (or queued for) the line: its front bumper is about the line
+      if lead_near and not self.lead_tainted and self.remaining > LATE_LEAD_D:
+        self.lead_tainted, self.tainted_s = True, self.target_s
+      if lead_near and self.lead_tainted:
+        if -LEAD_AT_LINE_V < lead.vLead < LEAD_AT_LINE_V:  # stopped at (or queued for) the line: its front bumper is about the line
           self.lead_line_s = max(self.lead_line_s or -1e9, self.odom + lead.dRel + LEAD_LENGTH)
           if self.kind == Kind.SIGN:
             # the line is at least there: a point behind it is that car's bumper, and stopping at it isn't the stop
@@ -666,7 +669,9 @@ class StopSignAssist:
         v_pred = max(v_ego + a_ego * self.lag, 0.0)
         d_pred = d - v_ego * self.lag
         v_ref, slope = stop_profile(d_pred)
-        lead_first = lead_present(lead) and lead.dRel < d + LEAD_YIELD_D
+        # (a car first seen once the stop is close isn't queued at it: crossing traffic, or one that pulled out past
+        # the line. Only one before the point itself is stopped for first; the lead planner has the rest.)
+        lead_first = lead_present(lead) and lead.dRel < d + (LEAD_YIELD_D if self.lead_tainted else 0.0)
         if lead_first:
           self.a_prev = None
           return None  # a car ahead before the stop: the lead planner stops for it; this waits until it's gone

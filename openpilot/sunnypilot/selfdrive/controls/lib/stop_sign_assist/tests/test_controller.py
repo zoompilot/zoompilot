@@ -838,3 +838,29 @@ def test_gas_pressed_before_the_stop_is_seen_still_remembers_it():
       break
   assert ssa.state == State.HOLDING
   assert -1.5 < x - line < 0.5
+
+
+def test_a_car_turning_up_at_the_line_doesnt_move_the_stop():
+  # drive 00000014, 926 s: braking for a seen sign 14 ft out, a crossing car showed up 34 ft ahead, nearly still. It
+  # was taken for a car queued at the line: the point moved 36 ft into the intersection and the stop waited behind it.
+  ssa = StopSignAssist(DT, params=FakeParams(True, camera=True), lag=0.35)
+  x, v, line = 0.0, 8.0, 45.0
+  first_target = None
+  for _ in range(1200):
+    d = line - x
+    ssa.camera_saw_sign()
+    cross = 2.0 < d < 8.0  # a car across the road ahead, seen once the stop is close (7 m out, as in the drive)
+    lead = NS(present=cross, dRel=d + 7.0, vLead=-1.5 if cross else 0.0)
+    out = ssa.update(True, True, v, v < 0.05, False, plan(v, d if d > 25.0 else None), lead)
+    if ssa.state == State.TRACKING and first_target is None:
+      first_target = ssa.target_s
+    a = out[0] if out else (-(v ** 2 - ROLL_V ** 2) / (2 * max(d, 0.5)) if d > 25.0 and v > ROLL_V else 0.0)
+    if out and out[1] and v < 0.3:
+      a = min(a, -1.0)
+    v = max(v + a * DT, 0.0)
+    x += v * DT
+    if ssa.state == State.HOLDING and v < 0.05:
+      break
+  assert ssa.state == State.HOLDING
+  assert ssa.target_s < first_target + 2.0
+  assert -1.5 < x - line < 0.5
