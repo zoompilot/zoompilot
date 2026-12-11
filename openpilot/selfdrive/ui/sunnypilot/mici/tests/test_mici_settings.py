@@ -1173,14 +1173,13 @@ class TestAlphaLongitudinalPanelMici:
     ("toyota", True, True, False),
   ])
   def test_radar_method_shows_only_on_a_race_pcm(self, params, monkeypatch, brand, alpha, race_pcm, visible):
-    from opendbc.car.mazda.values import MazdaFlags
     from opendbc.car.structs import car
     from openpilot.cereal import custom
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici
     from openpilot.selfdrive.ui.ui_state import ui_state
 
     monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand=brand, alphaLongitudinalAvailable=alpha,
-                                                                  flags=int(MazdaFlags.RACE_PCM) if race_pcm else 0))
+                                                                  carFw=[{'ecu': 'engine', 'fwVersion': b'PX2G-188K2-H'}] if race_pcm else [{'ecu': 'engine', 'fwVersion': b'PYFB-188K2-A'}]))
     monkeypatch.setattr(ui_state, "CP_SP", custom.CarParamsSP.new_message())
     monkeypatch.setattr(ui_state, "is_release", False)
     toggles = AlphaLongitudinalTogglesMici()
@@ -1188,13 +1187,12 @@ class TestAlphaLongitudinalPanelMici:
     assert toggles._radar_mode_toggle.is_visible == visible
 
   def test_radar_method_follows_the_alpha_switch(self, params, monkeypatch):
-    from opendbc.car.mazda.values import MazdaFlags
     from opendbc.car.structs import car
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici
     from openpilot.selfdrive.ui.ui_state import ui_state
 
     monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand="mazda", alphaLongitudinalAvailable=True,
-                                                                  flags=int(MazdaFlags.RACE_PCM)))
+                                                                  carFw=[{'ecu': 'engine', 'fwVersion': b'PX2G-188K2-H'}]))
     monkeypatch.setattr(ui_state, "started", False)
     toggles = AlphaLongitudinalTogglesMici()
     for on in (False, True, False):

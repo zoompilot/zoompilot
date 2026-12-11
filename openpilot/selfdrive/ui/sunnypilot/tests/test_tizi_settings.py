@@ -40,26 +40,24 @@ def test_moved_switches_appear_once(params):
 
 @pytest.mark.parametrize(("brand", "race_pcm", "visible"), [("mazda", True, True), ("mazda", False, False), ("toyota", True, False)])
 def test_radar_method_shows_only_on_a_race_pcm(params, monkeypatch, brand, race_pcm, visible):
-  from opendbc.car.mazda.values import MazdaFlags
   from opendbc.car.structs import car
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
   from openpilot.selfdrive.ui.ui_state import ui_state
 
   monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand=brand, alphaLongitudinalAvailable=True,
-                                                                flags=int(MazdaFlags.RACE_PCM) if race_pcm else 0))
+                                                                carFw=[{'ecu': 'engine', 'fwVersion': b'PX2G-188K2-H'}] if race_pcm else [{'ecu': 'engine', 'fwVersion': b'PYFB-188K2-A'}]))
   alpha = AlphaLongitudinalToggles()
   alpha.update_state()
   assert alpha._radar_mode.is_visible == visible
 
 
 def test_radar_method_follows_the_alpha_switch_and_cycles_onroad(params, monkeypatch):
-  from opendbc.car.mazda.values import MazdaFlags
   from opendbc.car.structs import car
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
   from openpilot.selfdrive.ui.ui_state import ui_state
 
   monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand="mazda", alphaLongitudinalAvailable=True,
-                                                                flags=int(MazdaFlags.RACE_PCM)))
+                                                                carFw=[{'ecu': 'engine', 'fwVersion': b'PX2G-188K2-H'}]))
   monkeypatch.setattr(ui_state, "started", False)
   alpha = AlphaLongitudinalToggles()
   for on in (False, True):

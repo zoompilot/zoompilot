@@ -6,7 +6,6 @@ See the LICENSE.md file in the root directory for more details.
 """
 import json
 
-from opendbc.car.mazda.values import MazdaFlags
 from opendbc.car.structs import car
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
@@ -39,14 +38,14 @@ class TestRadarMethodRow(OpenpilotTestCase):
     assert generate_capabilities(Params())["mazda_race_offered"] is False
 
   def test_follows_the_car(self):
-    for brand, alpha, flags, offered in [
-      ("mazda", True, int(MazdaFlags.RACE_PCM), True),
-      ("mazda", True, 0, False),
-      ("mazda", False, int(MazdaFlags.RACE_PCM), False),
-      ("toyota", True, int(MazdaFlags.RACE_PCM), False),
+    for brand, alpha, pcm, offered in [
+      ("mazda", True, b'PX2G-188K2-H', True),
+      ("mazda", True, b'PYFB-188K2-A', False),
+      ("mazda", False, b'PX2G-188K2-H', False),
+      ("toyota", True, b'PX2G-188K2-H', False),
     ]:
-      caps = self._caps(brand=brand, alphaLongitudinalAvailable=alpha, flags=flags)
-      assert caps["mazda_race_offered"] is offered, (brand, alpha, flags)
+      caps = self._caps(brand=brand, alphaLongitudinalAvailable=alpha, carFw=[{'ecu': 'engine', 'fwVersion': pcm}])
+      assert caps["mazda_race_offered"] is offered, (brand, alpha, pcm)
 
   def test_row_matches_the_device(self):
     with open(DEFINITION_PATH) as f:
