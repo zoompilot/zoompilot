@@ -863,3 +863,21 @@ def test_a_late_join_isnt_picked_at_the_tails_edge():
   ssa.odom = ssa.target_s - (FADE_D + 0.3 + v * ssa.lag + v * DT)  # 0.3 m before the tail, once this frame lands
   ssa.update(True, True, v, False, False, plan(v, None), no_lead())
   assert ssa.a_main == A_MAIN
+
+
+def test_a_car_driving_on_through_the_intersection_isnt_waited_for():
+  # drive 0000001a, 210 s: a red light (the plan's crawl made it a sign) with a car turning through the intersection
+  # ahead. It was taken for a car to wait behind: this handed over to the lead planner, which only followed the
+  # turning car, and the car rolled toward the red until the driver braked hard
+  ssa = _tracked_sign()
+  ssa.odom = ssa.target_s - 30.0
+  v = 8.5  # over the curve 30 m out
+  turning = NS(present=True, dRel=26.0, vLead=3.5)  # ahead of the stop point's car-length, driving on
+  out = ssa.update(True, True, v, False, False, plan(v, None), turning)
+  for _ in range(10):
+    out = ssa.update(True, True, v, False, False, plan(v, None), turning)
+  assert out is not None and out[0] < -0.5
+  # a stopped car there is still waited for: the lead planner stops for it
+  ssa = _tracked_sign()
+  ssa.odom = ssa.target_s - 30.0
+  assert ssa.update(True, True, v, False, False, plan(v, None), NS(present=True, dRel=26.0, vLead=0.5)) is None

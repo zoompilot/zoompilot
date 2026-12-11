@@ -108,6 +108,9 @@ STALL_LEAD_D = 10.0        # m ...unless a car this close ahead is what holds us
 LEAD_YIELD_D = 8.0         # m: a car ahead closer than the stop point plus this is what the car stops for first:
                            # the lead planner's job, this feature waits (2026-12-10 drive 0000000c, 214 s: it held a
                            # car 2 s behind another at a green light)
+LEAD_YIELD_V = 2.0         # m/s: ...when it's stopped or creeping (a queue). A car driving on through the
+                           # intersection isn't waited for: the lead planner only follows it (drive 0000001a,
+                           # 210 s: a car turning ahead at a red light, waited for, and the car rolled toward the red)
 STOPPED_V = 0.3            # m/s
 SETTLED_V = 0.1            # m/s, at the stop point: roll on down to this before handing over to the hold
 HOLD_TIME = 2.0            # s full stop before releasing
@@ -621,9 +624,12 @@ class StopSignAssist:
         v_pred = max(v_ego + a_ego * self.lag, 0.0)
         d_pred = d - v_ego * self.lag
         v_ref, slope = stop_profile(d_pred)
-        # (a car first seen once the stop is close isn't queued at it: crossing traffic, or one that pulled out past
-        # the line. Only one before the point itself is stopped for first; the lead planner has the rest.)
-        lead_first = lead_present(lead) and lead.dRel < d + (LEAD_YIELD_D if self.lead_tainted else 0.0)
+        # Waited for: a stopped or creeping car before the stop (or, queued at it, just past the remembered point,
+        # which may be its bumper). Not a car driving on through the intersection, nor one first seen once the stop
+        # is close (crossing traffic, one that pulled out past the line). The lead planner keeps its distance from
+        # any car either way: the planner takes the firmer of the two.
+        lead_first = (lead_present(lead) and lead.vLead < LEAD_YIELD_V
+                      and lead.dRel < d + (LEAD_YIELD_D if self.lead_tainted else 0.0))
         if lead_first:
           self.a_prev = None
           return None  # a car ahead before the stop: the lead planner stops for it; this waits until it's gone
