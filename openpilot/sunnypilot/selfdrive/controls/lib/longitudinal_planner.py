@@ -29,6 +29,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import pcm_
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.icbm_latch import icbm_active
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist_zp import SpeedLimitAssistZP
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver
+from openpilot.sunnypilot.selfdrive.controls.lib.stock_follow import stock_t_follow
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.models.helpers import get_active_bundle
 
@@ -186,6 +187,12 @@ class LongitudinalPlannerSP:
     scc_curves = self.scc.vision.enabled and self.openpilot_longitudinal
     if scc_curves != isinstance(self.curve_speed, NoCurveSpeed):
       self.curve_speed = NoCurveSpeed() if scc_curves else CurveSpeed(self.dt)
+
+  def stock_t_follow(self, sm: messaging.SubMaster, v_ego: float) -> float | None:
+    """The follow time of the stock cruise's distance setting, where the car reports one (stock_follow)."""
+    if not self.openpilot_longitudinal:
+      return None
+    return stock_t_follow(self.CP.brand, int(sm['carStateSP'].zoompilot.stockGapBars), v_ego)
 
   def update(self, sm: messaging.SubMaster) -> None:
     self._update_curve_speed()
