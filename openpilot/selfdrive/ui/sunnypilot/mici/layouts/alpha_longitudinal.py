@@ -4,13 +4,15 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-The alpha switch and Set Speed Assist, at the top of the mici Cruise panel. Developer drops its
+The alpha switch, on a Mazda how alpha long takes the car (radar teardown or radar race), and
+Set Speed Assist, at the top of the mici Cruise panel. Developer drops its
 copy of the alpha switch (DeveloperLayoutMiciSP) so it appears once.
 """
 from openpilot.selfdrive.ui.mici.layouts.settings.developer import AlphaLongConfirmPage
+from opendbc.sunnypilot.car.mazda.long_mode import RADAR_MODE_PARAM, race_offered
 from openpilot.selfdrive.ui.mici.widgets.button import BigToggle
 from openpilot.selfdrive.ui.sunnypilot.longitudinal_mode import longitudinal_reachable
-from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import BigParamControlSP
+from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import BigMultiParamToggleSP, BigParamControlSP
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr
@@ -28,14 +30,27 @@ class AlphaLongitudinalTogglesMici:
                                                               "The model still makes every slowdown.\n" +
                                                               "Long press home or hold the distance button to switch it."))
 
+    # Mazda: silence the radar over UDS and stand in for it (teardown, the default) or race its frames (race, still
+    # being proven), on the PCM classes the race is offered on. card reads it at the car start, so onroad a change
+    # cycles onroad, after any radar hand-back. Live only with alpha long on, as it only applies then.
+    # options in RADAR_MODE_* order: the toggle stores the index
+    self._radar_mode_toggle = BigMultiParamToggleSP(tr("method"), RADAR_MODE_PARAM, [tr("radar disable"), tr("radar beta")],
+                                                    select_callback=lambda _: ui_state.request_car_setup_cycle(),
+                                                    description=tr("radar disable: the default, tested method. Vision only.\n" +
+                                                                   "radar beta: keeps the radar on for leads. Less tested.\n" +
+                                                                   "Changes only while disengaged."))
+
     self._refresh_toggles = (
       ("AlphaLongitudinalEnabled", self._alpha_long_toggle),
       ("ExperimentalModeSetSpeed", self._set_speed_toggle),
     )
-    self.items = [item for _, item in self._refresh_toggles]
+    self.items = [self._alpha_long_toggle, self._radar_mode_toggle, self._set_speed_toggle]
 
     # onroad too, for devices powered only with the car on; never mid-engagement
     self._alpha_long_toggle.set_enabled(lambda: not ui_state.engaged)
+    self._radar_mode_toggle.set_enabled(lambda: not ui_state.engaged)
+    # alpha off: locked with a grey pill, keeping its value
+    self._radar_mode_toggle.set_superseded(lambda: not ui_state.has_longitudinal_control)
     ui_state.add_offroad_transition_callback(self.refresh)
     ui_state.add_engaged_transition_callback(self.refresh)
 
@@ -46,10 +61,12 @@ class AlphaLongitudinalTogglesMici:
     self._set_speed_toggle.set_visible(longitudinal_reachable(ui_state))
     # alpha off: locked, keeping its value
     self._set_speed_toggle.set_superseded(not has_long)
+    self._radar_mode_toggle.set_visible(CP is not None and race_offered(CP) and not ui_state.is_release)
 
   def refresh(self):
     for key, item in self._refresh_toggles:
       item.set_checked(ui_state.params.get_bool(key))
+    self._radar_mode_toggle.refresh()
 
   def _on_alpha_long(self, state: bool):
     if state:

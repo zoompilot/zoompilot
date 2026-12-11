@@ -100,6 +100,9 @@ class ControlsExt(ModelStateBase, ControlsLateralZP):
     CC_SP.intelligentCruiseButtonManagement.sendButton = icbm_src.sendButton
     CC_SP.intelligentCruiseButtonManagement.vTarget = icbm_src.vTarget
     CC_SP.zoompilot.icbmHold = sm['selfdriveStateSP'].zoompilot.icbmHold
+    # the plan's accel also while the driver's gas overrides, when controlsd's own output is zero: the
+    # Mazda radar race keeps the PCM on openpilot's command through a press, as stock MRCC does
+    CC_SP.zoompilot.planAccel = float(sm['longitudinalPlan'].aTarget)
 
     # lane-change pace clamp telemetry, for offline validation
     CC_SP.zoompilot.laneChangeSmoothing.jerkFactor = float(self.lane_change_smoothing.jerk_factor)

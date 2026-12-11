@@ -34,7 +34,39 @@ def test_moved_switches_appear_once(params):
 
   alpha = AlphaLongitudinalToggles()
   assert [key for key, _ in alpha._refresh_toggles] == ["AlphaLongitudinalEnabled", "ExperimentalModeSetSpeed"]
-  assert alpha.items == [item for _, item in alpha._refresh_toggles]
+  # the Mazda radar method sits right under the alpha switch it belongs to
+  assert alpha.items == [alpha._alpha_long_toggle, alpha._radar_mode, alpha._set_speed_toggle]
+
+
+@pytest.mark.parametrize(("brand", "race_pcm", "visible"), [("mazda", True, True), ("mazda", False, False), ("toyota", True, False)])
+def test_radar_method_shows_only_on_a_race_pcm(params, monkeypatch, brand, race_pcm, visible):
+  from opendbc.car.structs import car
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
+  from openpilot.selfdrive.ui.ui_state import ui_state
+
+  monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand=brand, alphaLongitudinalAvailable=True,
+                                                                carFw=[{'ecu': 'engine', 'fwVersion': b'PX2G-188K2-H'}] if race_pcm else [{'ecu': 'engine', 'fwVersion': b'PYFB-188K2-A'}]))
+  alpha = AlphaLongitudinalToggles()
+  alpha.update_state()
+  assert alpha._radar_mode.is_visible == visible
+
+
+def test_radar_method_follows_the_alpha_switch_and_cycles_onroad(params, monkeypatch):
+  from opendbc.car.structs import car
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
+  from openpilot.selfdrive.ui.ui_state import ui_state
+
+  monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand="mazda", alphaLongitudinalAvailable=True,
+                                                                carFw=[{'ecu': 'engine', 'fwVersion': b'PX2G-188K2-H'}]))
+  monkeypatch.setattr(ui_state, "started", False)
+  alpha = AlphaLongitudinalToggles()
+  for on in (False, True):
+    ui_state.set_alpha_longitudinal(on)
+    assert alpha._radar_mode.action_item.enabled == on
+  monkeypatch.setattr(ui_state, "started", True)
+  alpha._radar_mode.action_item.callback(1)
+  assert params.get("MazdaRadarMode") == 1
+  assert params.get_bool("OnroadCycleRequested")
 
 
 def test_alpha_longitudinal_heads_cruise(params, monkeypatch):

@@ -53,7 +53,13 @@ T_IDXS = np.array(T_IDXS_LST)
 FCW_IDXS = T_IDXS < 5.0
 T_DIFFS = np.diff(T_IDXS, prepend=[0.])
 COMFORT_BRAKE = 2.5
-STOP_DISTANCE = 6.0
+STOP_DISTANCE = 4.0  # m behind a radar-confirmed lead, where stock radar cruise stops (MRCC 3.9 m)
+VISION_STOP_DISTANCE = 6.0  # m behind a lead only the camera sees, upstream's distance for every lead
+VISION_STOP_OFFSET = VISION_STOP_DISTANCE - STOP_DISTANCE
+# The room added behind a camera-only lead comes back fast and goes slowly, so a radar match that
+# flickers or arrives late never pulls the stop point in at once.
+VISION_STOP_OFFSET_RISE = 4.0  # m/s
+VISION_STOP_OFFSET_FALL = 0.5  # m/s
 MIN_X_LEAD_FACTOR = 0.5
 
 # model/radar fusion
@@ -241,6 +247,7 @@ class LongitudinalMpc:
       self.solver.set(i, 'x', np.zeros(X_DIM))
 
     self.last_cloudlog_t = 0
+    self.vision_stop_offset = np.full(2, VISION_STOP_OFFSET)
     self.crash_cnt = 0.0
     self.solution_status = 0
     # timers
@@ -319,7 +326,8 @@ class LongitudinalMpc:
 
       # smoothly fall back to the more pessimistic radar trajectory when radar requires hard braking
       x_obs_radar = radar_xv[0, 0] + get_stopped_equivalence_factor(radar_xv[0, 1], brake=max(-ACCEL_MIN, -a_lead))
-      d_hi, d_lo = (STOP_DISTANCE + get_stopped_equivalence_factor(v_ego, brake=a) for a in LEAD_FALLBACK_RANGE)
+      # upstream's fallback window, which is the more cautious one for a radar lead
+      d_hi, d_lo = (VISION_STOP_DISTANCE + get_stopped_equivalence_factor(v_ego, brake=a) for a in LEAD_FALLBACK_RANGE)
       w = np.interp(x_obs_radar, [d_lo, d_hi + 0.5], [1.0, 0.0])
 
       x_obs_fused_comfort = lead_xv[:, 0] + get_stopped_equivalence_factor(lead_xv[:, 1])
@@ -330,8 +338,17 @@ class LongitudinalMpc:
 
     return radar_xv
 
-  def update(self, modelV2, radarstate, personality=log.LongitudinalPersonality.standard):
-    t_follow = get_T_FOLLOW(personality)
+  def update_vision_stop_offset(self, radar_leads):
+    for i, lead in enumerate(radar_leads):
+      target = 0.0 if lead.present and lead.radar else VISION_STOP_OFFSET
+      rate = VISION_STOP_OFFSET_RISE if target > self.vision_stop_offset[i] else VISION_STOP_OFFSET_FALL
+      step = rate * self.dt
+      self.vision_stop_offset[i] = float(np.clip(target, self.vision_stop_offset[i] - step, self.vision_stop_offset[i] + step))
+
+  def update(self, modelV2, radarstate, personality=log.LongitudinalPersonality.standard, t_follow=None):
+    if t_follow is None:
+      t_follow = get_T_FOLLOW(personality)
+    self.update_vision_stop_offset((radarstate.leadOne, radarstate.leadTwo))
 
     lead_xv_0 = self.process_lead(modelV2.leadsV3[0] if modelV2 is not None else None, radarstate.leadOne)
     lead_xv_1 = self.process_lead(modelV2.leadsV3[1] if modelV2 is not None else None, radarstate.leadTwo)
@@ -339,8 +356,9 @@ class LongitudinalMpc:
     # To estimate a safe distance from a moving lead, we calculate how much stopping
     # distance that lead needs as a minimum. We can add that to the current distance
     # and then treat that as a stopped car/obstacle at this new distance.
-    lead_0_obstacle = lead_xv_0[:,0] + get_stopped_equivalence_factor(lead_xv_0[:,1])
-    lead_1_obstacle = lead_xv_1[:,0] + get_stopped_equivalence_factor(lead_xv_1[:,1])
+    # A camera-only lead is treated as that much closer, which keeps VISION_STOP_DISTANCE behind it.
+    lead_0_obstacle = lead_xv_0[:,0] + get_stopped_equivalence_factor(lead_xv_0[:,1]) - self.vision_stop_offset[0]
+    lead_1_obstacle = lead_xv_1[:,0] + get_stopped_equivalence_factor(lead_xv_1[:,1]) - self.vision_stop_offset[1]
 
     x_obstacles = np.column_stack([lead_0_obstacle, lead_1_obstacle])
     self.source = MPC_SOURCES[np.argmin(x_obstacles[0])]

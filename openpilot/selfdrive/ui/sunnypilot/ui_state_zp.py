@@ -9,7 +9,7 @@ import time
 import numpy as np
 
 from opendbc.sunnypilot.car.lateral_tune import get_steer_rail_schedule
-from opendbc.sunnypilot.car.stock_ecu import OWNED, TAKEOVER_BRANDS, StockEcuState
+from opendbc.sunnypilot.car.stock_ecu import OWNED, StockEcuState, takes_over_every_drive
 from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.demand import needs_icbm
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.icbm_latch import icbm_active
@@ -101,7 +101,7 @@ class UIStateZP:
       return str(self.sm['carStateSP'].zoompilot.stockEcu) in OWNED
     # offroad and until card's first report: a car that takes over every drive has not yet, and
     # any other keeps its longitudinal UI through ignition as upstream does
-    return self.CP is None or self.CP.brand not in TAKEOVER_BRANDS
+    return self.CP is None or not takes_over_every_drive(self.CP)
 
   @property
   def stock_cruise_on(self) -> bool:
@@ -131,11 +131,19 @@ class UIStateZP:
 
   def set_alpha_longitudinal(self, on: bool) -> None:
     self.set_car_setup_param("AlphaLongitudinalEnabled", on)
+    # rows that follow the switch (Set Speed Assist, the Mazda radar method) follow it on this frame, not at
+    # the next update_params
+    if self.CP is not None and self.CP.alphaLongitudinalAvailable:
+      self.has_longitudinal_control = on
 
-  def set_car_setup_param(self, key: str, on: bool) -> None:
+  def set_car_setup_param(self, key: str, value: bool | int) -> None:
     """A setting card reads at fingerprint, offroad or disengaged onroad. Onroad it cycles the
     onroad state; hardwared holds that cycle for any stock ECU hand-back first."""
-    self.params.put_bool(key, on, block=True)
+    self.params.put(key, value, block=True)
+    self.request_car_setup_cycle()
+
+  def request_car_setup_cycle(self) -> None:
+    """card reads car setup at fingerprint: onroad a change cycles the onroad state."""
     if self.started:
       self.params.put_bool("OnroadCycleRequested", True, block=True)
 

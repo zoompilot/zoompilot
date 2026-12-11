@@ -7,6 +7,7 @@ See the LICENSE.md file in the root directory for more details.
 
 from openpilot.cereal import log, messaging
 from opendbc.car import structs
+from opendbc.car.mazda.values import MazdaFlags
 from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.sunnypilot.selfdrive.car.car_specific import MAZDA_OWN_CANCEL_FRAMES, CarSpecificEventsSP
 from openpilot.sunnypilot.selfdrive.selfdrived.events_base import ET
@@ -15,10 +16,11 @@ EventName = log.OnroadEvent.EventName
 ButtonType = structs.CarState.ButtonEvent.Type
 
 
-def _car_events(op_long=True) -> CarSpecificEventsSP:
+def _car_events(op_long=True, teardown=False) -> CarSpecificEventsSP:
   CP = structs.CarParams()
   CP.brand = 'mazda'
   CP.openpilotLongitudinalControl = op_long
+  CP.flags = MazdaFlags.RADAR_TEARDOWN.value if teardown else 0
   return CarSpecificEventsSP(CP, structs.CarParamsSP())
 
 
@@ -61,4 +63,8 @@ class TestMazdaCruiseDropEvent:
 
   def test_stock_longitudinal_keeps_upstreams_events(self):
     out = _run(_car_events(op_long=False), [_cs()] * (MAZDA_OWN_CANCEL_FRAMES + 1) + [_cs(enabled=False)])
+    assert not any(e.has(EventName.cruiseDisabled) for e in out)
+
+  def test_radar_teardown_keeps_upstreams_events(self):
+    out = _run(_car_events(teardown=True), [_cs()] * (MAZDA_OWN_CANCEL_FRAMES + 1) + [_cs(enabled=False)])
     assert not any(e.has(EventName.cruiseDisabled) for e in out)

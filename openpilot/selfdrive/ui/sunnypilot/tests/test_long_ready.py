@@ -6,8 +6,8 @@ See the LICENSE.md file in the root directory for more details.
 """
 
 # Until openpilot longitudinal owns the stock ECU it stands in for, the onroad UI is the lateral-only
-# one: the speed dial instead of the car and distance bars, no lead chevron. No brand takes over
-# today, so the takeover cases run on a stand-in brand.
+# one: the speed dial instead of the car and distance bars, no lead chevron. The takeover cases run on
+# Mazda's radar teardown.
 
 import inspect
 from types import SimpleNamespace
@@ -17,23 +17,19 @@ import pytest
 
 import openpilot.cereal.messaging as messaging
 from opendbc.car import structs
-from opendbc.sunnypilot.car.stock_ecu import StockEcuState
+from opendbc.car.mazda.values import MazdaFlags
+from opendbc.sunnypilot.car.stock_ecu import StockEcuState, takes_over_every_drive
 from openpilot.selfdrive.ui.mici.onroad import model_renderer as mici_model_renderer
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer as MiciModelRenderer
 from openpilot.selfdrive.ui.onroad import model_renderer
-from openpilot.selfdrive.ui.sunnypilot import ui_state_zp
 from openpilot.selfdrive.ui.ui_state import ui_state
 
-TAKEOVER = "takeover"
-
-
-@pytest.fixture(autouse=True)
-def takeover_brand(monkeypatch):
-  monkeypatch.setattr(ui_state_zp, 'TAKEOVER_BRANDS', frozenset({TAKEOVER}))
+TAKEOVER = "takeover"  # Mazda on the radar teardown
 
 
 def _set(monkeypatch, *, state="notNeeded", has_long=True, started=True, received=True, brand=TAKEOVER):
-  monkeypatch.setattr(ui_state, 'CP', structs.CarParams(brand=brand))
+  CP = structs.CarParams(brand="mazda", flags=int(MazdaFlags.RADAR_TEARDOWN)) if brand == TAKEOVER else structs.CarParams(brand=brand)
+  monkeypatch.setattr(ui_state, 'CP', CP)
   cs_sp = messaging.new_message('carStateSP').carStateSP
   cs_sp.zoompilot.stockEcu = state
   monkeypatch.setattr(ui_state, 'has_longitudinal_control', has_long)
@@ -84,10 +80,16 @@ def test_other_cars_keep_longitudinal_through_ignition(monkeypatch, started, bra
   assert not ui_state.long_ready
 
 
-def test_mazda_takes_nothing_over():
+def test_mazda_race_takes_nothing_over():
   # the radar race leaves Mazda's radar in charge of engagement: nothing to wait for
-  from opendbc.sunnypilot.car.stock_ecu import TAKEOVER_BRANDS
-  assert "mazda" not in TAKEOVER_BRANDS
+  assert not takes_over_every_drive(structs.CarParams(brand="mazda", openpilotLongitudinalControl=True))
+
+
+def test_mazda_radar_teardown_takes_over_every_drive(monkeypatch):
+  # the default silences the radar on every drive: offroad, longitudinal is not yet ready
+  assert takes_over_every_drive(structs.CarParams(brand="mazda", flags=int(MazdaFlags.RADAR_TEARDOWN)))
+  _set(monkeypatch, started=False, received=False)
+  assert not ui_state.long_ready
 
 
 def test_quick_toggle_waits_for_the_takeover(monkeypatch):
