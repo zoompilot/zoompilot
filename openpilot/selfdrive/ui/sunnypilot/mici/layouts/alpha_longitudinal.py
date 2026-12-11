@@ -32,11 +32,12 @@ class AlphaLongitudinalTogglesMici:
 
     # Mazda: silence the radar over UDS and stand in for it (teardown, the default) or race its frames (race, still
     # being proven). card reads it at the car start, so onroad a change cycles onroad, after any radar hand-back
-    self._radar_mode_toggle = BigMultiParamToggleSP(tr("radar mode"), RADAR_MODE_PARAM, [tr("teardown"), tr("race")],
+    self._radar_mode_options = [tr("radar disable"), tr("radar beta")]
+    self._radar_mode_toggle = BigMultiParamToggleSP(tr("method"), RADAR_MODE_PARAM, self._radar_mode_options,
                                                     values=[RADAR_MODE_TEARDOWN, RADAR_MODE_RACE],
                                                     select_callback=self._on_radar_mode,
-                                                    description=tr("teardown: silences the radar and stands in for it.\n" +
-                                                                   "race: keeps the radar on and overrides its commands. Experimental.\n" +
+                                                    description=tr("radar disable: turns the radar off and stands in for it.\n" +
+                                                                   "radar beta: keeps the radar on and overrides its commands. Experimental.\n" +
                                                                    "Changes only while disengaged."))
 
     self._refresh_toggles = (
@@ -75,7 +76,7 @@ class AlphaLongitudinalTogglesMici:
       self._set_alpha_long(False)
 
   def _on_radar_mode(self, label: str):
-    mode = RADAR_MODE_RACE if label == tr("race") else RADAR_MODE_TEARDOWN
+    mode = RADAR_MODE_RACE if self._radar_mode_options.index(label) == 1 else RADAR_MODE_TEARDOWN
     ui_state.set_car_setup_param(RADAR_MODE_PARAM, mode)
 
   def _set_alpha_long(self, state: bool):

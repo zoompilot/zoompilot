@@ -1187,14 +1187,13 @@ class TestAlphaLongitudinalPanelMici:
     toggles.update_state()
     assert toggles._radar_mode_toggle.is_visible == visible
 
-  @pytest.mark.parametrize("engaged", [False, True])
   def test_radar_mode_defaults_to_teardown(self, params):
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici
 
     params.remove("MazdaRadarMode")
     toggles = AlphaLongitudinalTogglesMici()
     toggles.refresh()
-    assert toggles._radar_mode_toggle.value == "teardown"
+    assert toggles._radar_mode_toggle.value == "radar disable"
 
   @pytest.mark.parametrize("engaged", [False, True])
   def test_radar_mode_locks_while_engaged_and_cycles_onroad(self, params, monkeypatch, engaged):
@@ -1205,11 +1204,11 @@ class TestAlphaLongitudinalPanelMici:
     monkeypatch.setattr(ui_state, "started", True)
     toggles = AlphaLongitudinalTogglesMici()
     assert toggles._radar_mode_toggle.enabled == (not engaged)
-    toggles._on_radar_mode("race")
+    toggles._on_radar_mode("radar beta")
     assert params.get("MazdaRadarMode") == 1
     # card reads it at the car start: onroad the change cycles onroad
     assert params.get_bool("OnroadCycleRequested")
-    toggles._on_radar_mode("teardown")
+    toggles._on_radar_mode("radar disable")
     assert params.get("MazdaRadarMode") == 0
 
 class TestOverriddenToggles:
