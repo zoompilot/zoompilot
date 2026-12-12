@@ -58,14 +58,19 @@ def nudge_share(pull: float, full: float = COLOR_FULL) -> float:
 
 
 class BlendfulRendererZP(BlendfulRenderer):
-  """The line colored by the nudge; draw replaces the base's, so its readout box never shows."""
+  """The line colored by the nudge; draw replaces the base's."""
 
   def __init__(self, rect_relative: bool = False):
-    super().__init__(rect_relative=rect_relative)  # never readout=False: it also stops the push the color follows
+    super().__init__(rect_relative=rect_relative)
     self._line_color = IDLE
+    # the push the color follows; blendful.py dropped its own filter with the readout (sunnypilot #2172)
+    self._pull_display = FirstOrderFilter(0.0, 0.5, DT_MDL)
 
   def update(self, renderer, max_idx: int, *map_args) -> None:
-    super().update(renderer, max_idx, *map_args)  # the line, filters, trust and the fade
+    super().update(renderer, max_idx, *map_args)  # the line, trust and the fade
+    if ui_state.sm.updated['modelDataV2SP']:
+      blendful = ui_state.sm['modelDataV2SP']
+      self._pull_display.update(pull_at_lookahead(blendful.blendfulCurvature, ui_state.sm['carState'].vEgo))
     if not self._center_points.size:
       return
     nudge = nudge_share(self._pull_display.x)

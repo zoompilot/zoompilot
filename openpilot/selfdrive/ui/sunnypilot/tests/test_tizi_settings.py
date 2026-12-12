@@ -365,6 +365,49 @@ def test_lane_center_gauge_needs_lane_center(monkeypatch, lane_center, gauge, sh
   assert bar._active == shown
 
 
+def test_lane_center_line_follows_the_push(monkeypatch):
+  """BlendfulRendererZP colors the line by its own filtered push: blendful.py dropped the
+  readout filter it used to read (sunnypilot #2172), which crashed the onroad UI."""
+  from types import SimpleNamespace
+
+  import numpy as np
+
+  from openpilot.selfdrive.ui.sunnypilot.onroad import blendful_zp
+  from openpilot.selfdrive.ui.ui_state import ui_state
+
+  class SM(dict):
+    updated = {"modelDataV2SP": True}
+
+  blendful = SimpleNamespace(blendfulTrust=1.0, blendfulCurvature=0.002, blendfulLeftProb=0.9, blendfulRightProb=0.9,
+                             blendfulLaneWidth=3.6)
+  monkeypatch.setattr(ui_state, "sm", SM(modelDataV2SP=blendful, carState=SimpleNamespace(vEgo=25.0),
+                                         modelV2=SimpleNamespace(laneLineStds=[0.1, 0.1, 0.1, 0.1])))
+  xs = np.linspace(0, 50, 10)
+  lanes = [SimpleNamespace(raw_points=np.stack([xs, np.full_like(xs, y), np.zeros_like(xs)], axis=1)) for y in (-5.4, -1.8, 1.8, 5.4)]
+  renderer = SimpleNamespace(_lane_lines=lanes, _map_line_to_polygon=lambda line, *_: np.ones((4, 2), dtype=np.float32))
+  line = blendful_zp.BlendfulRendererZP()
+  for _ in range(100):
+    line.update(renderer, 10)
+  assert line._center_points.size
+  assert line._pull_display.x > 0.1
+  assert line._line_color.b > line._line_color.r  # blue, not the idle grey
+
+
+@pytest.mark.parametrize("sponsor", [False, True])
+def test_sunnylink_pairing_qr_is_sunnylinks(monkeypatch, sponsor):
+  """PairingDialog now draws comma connect's QR from prime_state (openpilot #39621); the
+  sunnylink dialog keeps its own."""
+  from openpilot.system.ui.sunnypilot.widgets import sunnylink_pairing_dialog as dialog
+  from openpilot.selfdrive.ui.ui_state import ui_state
+
+  urls = []
+  monkeypatch.setattr(dialog, "make_texture", lambda url: urls.append(url))
+  monkeypatch.setattr(dialog.SunnylinkApi, "get_token", lambda self: "token")
+  monkeypatch.setattr(ui_state.prime_state, "get_pairing_url", lambda: "https://connect.comma.ai/?pair=x")
+  dialog.SunnylinkPairingDialog(sponsor_pairing=sponsor)._generate_qr_code()
+  assert len(urls) == 1 and "connect.comma.ai" not in urls[0]
+  assert ("/sso?state=" in urls[0]) == sponsor
+
 @pytest.mark.parametrize(("has_long", "vision", "map_", "enabled"), [
   (True, True, False, True),
   (True, False, True, True),
