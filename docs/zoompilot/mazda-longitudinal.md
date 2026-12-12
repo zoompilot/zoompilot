@@ -799,7 +799,26 @@ So when the plan is at zero or above, the car is moving and the DSC still report
 the command at which the bit cleared at town speeds and under the 5>4 kickdown point) until the
 DSC lets go, then returns to the plan at the lift rate. One attempt lasts at most
 `ACCEL_BRAKE_RELEASE_T` (0.75 s). A plan that still asks to slow is left alone: the PCM's
-hysteresis between -0.33 and the release is what keeps the brakes from chattering. On the car
+hysteresis between -0.33 and the release is what keeps the brakes from chattering.
+
+Under the race the release follows the DSC's report more closely. The PX2G firmware
+(`mazda_re/modules/pcm/brake_path_2026-12-11`) shows that while 0x21E BRAKE_ACTIVE is set the PCM
+clamps its disturbance term to -1.0, which holds the engine at fuel cut, and that BRAKE_REQUEST
+drops one frame after BRAKE_ACTIVE falls, with torque back at once (0 of 15 logged clears came from
+the PCM while the DSC braked). So the walk down at the lift rate was throttle after the brakes were
+off. Under the race:
+
+- The walk stops at `ACCEL_BRAKE_RELEASE_V` by speed: 0.45 up to 7 m/s, 0.35 at 10, 0.27 at 15 and
+  0.23 from 20. These are the p90 of the forwarded command at the moment the DSC let go, over 196
+  openpilot let-gos with the command above 0 (1,566 openpilot segments scanned; the old 0.45 cap
+  was touched 3 times). About half of all let-gos, stock and openpilot alike, come with the command
+  still below 0: the DSC often lets go by itself.
+- The frame the DSC lets go the command drops back to where the plan's own shaping would have had
+  it. The shaping runs underneath the release for that purpose.
+- With no surge to fear, an attempt lasts up to `ACCEL_BRAKE_RELEASE_T_RACE` (1.5 s), past 92 to 97%
+  of logged releases.
+
+The teardown keeps the original behaviour. On the car
 pending.
 
 ### The resume button
@@ -960,6 +979,8 @@ the dash lane indicators, so those two stay zeroed.
 | `ACCEL_BRAKE_RELEASE_MAX` | 0.45 m/s2 | command at which the PCM's brake request cleared, p90 at 5.5 to 13 m/s (0.28 at 13 to 22) | 240 alpha-long segments |
 | `ACCEL_BRAKE_RELEASE_RAMP` | 1.5 m/s3 | reaches the flat-road threshold (0.17) from zero in 0.11 s | same |
 | `ACCEL_BRAKE_RELEASE_T` | 0.75 s | ramp to the ceiling plus the DSC's answer | same |
+| `ACCEL_BRAKE_RELEASE_V` | 0.45, 0.35, 0.27, 0.23 m/s2 at 7, 10, 15, 20 m/s | race only: p90 of the command at the DSC's let-go | 196 openpilot let-gos, 1,566 segments |
+| `ACCEL_BRAKE_RELEASE_T_RACE` | 1.5 s | race only: past 92 to 97% of releases | same |
 | `stopAccel` | -1.0 m/s2 | stock hold raw -1024 | corpus |
 | `longitudinalActuatorDelay` | 0.5 s | friction brake -0.5 m/s2 at 0.75-0.85 s after any step | 0000005f maneuvers, 4 stock steps |
 | `HOLD_PERIOD` | 0.1 s | CRZ_BTNS 10 Hz, 99 to 101 ms for 95% of 7.2k gaps | 0b |
