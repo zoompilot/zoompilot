@@ -5,7 +5,7 @@ import pytest
 from openpilot.cereal import custom
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE
 from openpilot.selfdrive.test.longitudinal_maneuvers.maneuver import Maneuver
-from openpilot.sunnypilot.selfdrive.controls.lib import radar_stop, stock_follow
+from openpilot.sunnypilot.selfdrive.controls.lib import radar_stop, stock_follow, stock_gap
 import openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner as planner_sp
 from openpilot.sunnypilot.selfdrive.controls.lib.radar_stop import RadarStopBonus
 
@@ -30,9 +30,10 @@ class TestStockFollowTable:
             assert t is None or stock_follow.MIN_T_FOLLOW <= t <= stock_follow.MAX_T_FOLLOW
 
 
-def run_maneuver(gap_bars=0, radar=True, camera_shift=0.0, brand='mazda', **kwargs):
+def run_maneuver(gap_bars=0, radar=True, camera_shift=0.0, brand='mazda', room=True, **kwargs):
   """A maneuver on the planner with a brand's stock tables. radar is the radar match, or a function of
-  time; camera_shift moves the camera's lead distance against the radar's."""
+  time; camera_shift moves the camera's lead distance against the radar's; room=False follows on the
+  solver's STOP_DISTANCE, the way the stock gap did before stock_gap."""
   make_messages = Maneuver._make_messages
 
   def messages(self, i):
@@ -48,13 +49,16 @@ def run_maneuver(gap_bars=0, radar=True, camera_shift=0.0, brand='mazda', **kwar
     msgs['carStateSP'] = cs_sp
     return msgs
 
-  def brand_t_follow(_, bars, v_ego):
-    return stock_follow.stock_t_follow(brand, bars, v_ego)
+  def brand_stock_gap(_):
+    gap = stock_gap.StockGap(brand)
+    if not room:
+      gap.max_room = 0.0
+    return gap
 
   def brand_stop_bonus(_):
     return radar_stop.stock_stop_bonus(brand)
 
-  with (mock.patch.object(Maneuver, '_make_messages', messages), mock.patch.object(planner_sp, 'stock_t_follow', brand_t_follow),
+  with (mock.patch.object(Maneuver, '_make_messages', messages), mock.patch.object(planner_sp, 'StockGap', brand_stock_gap),
         mock.patch.object(planner_sp, 'stock_stop_bonus', brand_stop_bonus)):
     valid, logs = Maneuver('stock follow', lead_relevancy=True, **kwargs).evaluate()
   assert valid
@@ -72,15 +76,52 @@ STOPPED_CAR = {'duration': 30., 'initial_speed': 15.5, 'initial_distance_lead': 
                'speed_lead_values': [0., 0.], 'cruise_values': [15.5] * 2}
 
 
+def steady_follow(bars, speed, **kwargs):
+  return run_maneuver(bars, duration=60., initial_speed=speed, initial_distance_lead=40., breakpoints=[0., 60.],
+                      speed_lead_values=[speed, speed], cruise_values=[speed + 5.] * 2, **kwargs)
+
+
 class TestStockFollowPlanner:
   @pytest.mark.parametrize('bars', (1, 2, 3, 4))
   @pytest.mark.parametrize('speed', (10., 25.))
   def test_steady_follow_matches_stock_gap(self, bars, speed):
-    # the stock time gap; the closer stop is earned only at creep, so above it the distance is upstream's
-    logs = run_maneuver(bars, duration=60., initial_speed=speed, initial_distance_lead=40., breakpoints=[0., 60.],
-                        speed_lead_values=[speed, speed], cruise_values=[speed + 5.] * 2)
-    expected = STOP_DISTANCE + stock_follow.stock_t_follow('mazda', bars, speed) * speed
-    assert logs[-1, 6] == pytest.approx(expected, rel=0.02)
+    # the stock cruise's gap, on its own stop distance, behind a lead both sensors agree on
+    expected = stock_follow.STOCK_STOP_DISTANCE['mazda'] + stock_follow.stock_t_follow('mazda', bars, speed) * speed
+    assert steady_follow(bars, speed)[-1, 6] == pytest.approx(expected, abs=0.25)
+
+  @pytest.mark.parametrize('kwargs', [
+    {'radar': False},
+    {'camera_shift': -6.},  # the radar 6 m farther than the camera, past max(AGREE_TOL, 10% of ~38 m)
+  ], ids=['camera only', 'radar farther than the camera'])
+  def test_solver_stop_distance_otherwise(self, kwargs):
+    # without agreement the gap keeps the solver's STOP_DISTANCE, the buffer against a wrong radar match
+    expected = STOP_DISTANCE + stock_follow.stock_t_follow('mazda', 2, 25.) * 25.
+    assert steady_follow(2, 25., **kwargs)[-1, 6] == pytest.approx(expected, abs=0.25)
+
+  def test_unmeasured_brand_keeps_its_personality(self):
+    assert steady_follow(2, 25., brand='honda')[-1, 6] == pytest.approx(steady_follow(0, 25., brand='honda')[-1, 6], abs=0.01)
+
+  def test_never_closer_than_the_stock_cruises_closest_gap(self):
+    for speed in (5., 10., 20., 30., 40.):
+      logs = steady_follow(1, speed)
+      assert logs[-1, 6] >= stock_follow.STOCK_STOP_DISTANCE['mazda'] + stock_follow.MIN_T_FOLLOW * speed - 0.25
+
+  @pytest.mark.parametrize('bars', (1, 2, 4))
+  def test_a_stopped_car_is_approached_and_stopped_for_as_before(self, bars):
+    # a stopped lead never earns the room, so the whole approach is the solver's own
+    logs = run_maneuver(bars, **STOPPED_CAR)
+    before = run_maneuver(bars, room=False, **STOPPED_CAR)
+    assert logs[:, 6] == pytest.approx(before[:, 6], abs=0.01)
+    assert logs[:, 5] == pytest.approx(before[:, 5], abs=0.01)
+
+  @pytest.mark.parametrize('bars', (1, 2, 4))
+  def test_a_lead_braking_to_a_stop_ends_where_it_did(self, bars):
+    logs = run_maneuver(bars, **STOP_BEHIND_LEAD)
+    before = run_maneuver(bars, room=False, **STOP_BEHIND_LEAD)
+    # the same stop point, never braking much harder for the room it gives back
+    assert logs[-1, 6] == pytest.approx(before[-1, 6], abs=0.05)
+    assert logs[:, 5].min() >= before[:, 5].min() - 0.3
+    assert (logs[:, 6] >= before[:, 6] - 2.0 - 0.05).all()
 
 
 class TestRadarStop:

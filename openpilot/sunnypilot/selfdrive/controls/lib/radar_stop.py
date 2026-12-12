@@ -69,10 +69,11 @@ def stock_stop_bonus(brand: str) -> float:
   return max(0.0, STOP_DISTANCE - STOCK_STOP_DISTANCE.get(brand, STOP_DISTANCE))
 
 
-def sensors_agree(lead, model_lead) -> bool:
+def sensors_agree(lead, model_lead, tol: float = AGREE_TOL) -> bool:
+  """The lead is radar matched, seen by the camera, and no more than tol farther by radar than by camera."""
   if model_lead is None or not (lead.present and lead.radar and lead.modelProb > MIN_MODEL_PROB):
     return False
-  return lead.dRel - (model_lead.x[0] - RADAR_TO_CAMERA) < AGREE_TOL
+  return lead.dRel - (model_lead.x[0] - RADAR_TO_CAMERA) < tol
 
 
 def creeping(v_ego: float, a_ego: float, lead, stop_point: float) -> bool:

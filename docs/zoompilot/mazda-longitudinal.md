@@ -464,6 +464,40 @@ as-is. Nothing in the machine latches; `holding` is recomputed every frame.
 ramp and breakaway below, the slew, ceiling, build and lift limits, then the hold's own commands.
 The controller only feeds it and sends the result.
 
+### Following gap
+
+The car reports the wheel's distance setting (`carStateSP.zoompilot.stockGapBars`, 1 closest), and
+the planner follows at the gap stock MRCC keeps for it (`stock_follow.py`, `MAZDA_GAPS`, from 29.6 h
+of stock drives: radar lead, speeds within 0.5 m/s, |aEgo| < 0.25, held 3 s). Each gap is a time on
+top of stock's 4 m stop: 1 bar 1.36 to 0.97 s (closing up with speed), 2 bars 1.28 s, 3 bars 1.77 s,
+4 bars 2.25 s, never under 0.95 s.
+
+The solver adds its own 6 m stop distance instead, so the table alone follows 2 m farther back than
+stock, which it did from c3b106c763 (route 000001a8 on). `stock_gap.py` gives the 2 m back as a
+follow time, `t - room / v`, so the steady gap is stock's `4 m + t * v`. As a time it shrinks with
+the planned speed, so a planned stop still ends 6 m back and `radar_stop` alone decides the last
+2 m. The room is also the buffer against a wrong, farther radar match, so it is earned only where
+both sensors agree on every lead:
+
+- radar matched, seen by the camera, and the radar no more than max(2 m, 10% of dRel) farther than
+  the camera. The camera's range error grows with distance: on 000001aa/ab the radar read a median
+  1.3 m and a p90 2.8 to 4.7 m farther at 20 to 60 m; 10% is well inside radard's 25% match window.
+- a radar dropout or a disagreement on the same track holds it 1 s (p90 dropout 1.0 s); another
+  track that disagrees drains it at once.
+- the car and every lead above 6 m/s, fading out to nothing at 3 m/s, so a slow or stopped lead
+  is followed and stopped for exactly as before.
+
+It earns at 0.5 m/s and drains at 1 m/s, never in one step, and radar_stop's room counts against
+it. Replayed over 000001aa/ab steady following it averages 1.66 of the 2 m (all of it 70% of the
+time). In the maneuver simulator steady following sits 2.0 m closer at every setting and speed, a
+stopped car is approached identically, and a lead braking to a stop ends within 0.08 m of the old
+stop with peak braking within 0.07 m/s2. Logged as `longitudinalPlanSP.zoompilot.stockGapTFollow`
+and `stockGapRoom`.
+
+While following, experimental mode's own plan is in charge 34 to 60% of the time on these drives
+(planner takes the lower of it and the lead MPC), so the setting's gap is the closest the car
+follows; the model often keeps more.
+
 ### Stop distance
 
 Stock MRCC stops a median 3.9 m behind a lead (51 logged stops); upstream stops 6 m behind every

@@ -794,6 +794,10 @@ struct LongitudinalPlanZP @0xc3b0556e1118c2db {
   # lowest planned speed on the model horizon, m/s (smart cruise control vision); 0 = no
   # lookahead (feature off, long disabled, or no model), 255 caps "nothing binding ahead"
   sccVAheadMin @3 :Float32;
+  # stock_gap: the follow time handed to the solver from the stock cruise's distance setting, s (0 = the
+  # personality's), and the m of STOP_DISTANCE given back behind leads radar and camera agree on
+  stockGapTFollow @4 :Float32;
+  stockGapRoom @5 :Float32;
 
   # Experimental mode's follow-distance assist, retired 2026-10-27 (Set Speed Assist lifts toward the
   # lead MPC too): what it added to the model's acceleration behind a lead and, when nothing, why.
