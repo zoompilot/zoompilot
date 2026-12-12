@@ -99,6 +99,11 @@ class ControlsLateralZP:
     lac.reset()
     cloudlog.warning("controlsd: %s model, swapped to its torque tune", "big" if big else "small")
 
+  @property
+  def lat_active(self) -> bool:
+    """This frame's get_lat_active, which publish() reads without stepping it again."""
+    return self._lat_active_last
+
   def get_lat_active(self, sm: messaging.SubMaster) -> bool:
     # controlsd asks twice a frame (state_control and publish), and every call steps the blinker
     # pause's re-engage timer, which would then run at twice its set speed: decide once per frame
