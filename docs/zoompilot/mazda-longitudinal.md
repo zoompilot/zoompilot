@@ -870,8 +870,13 @@ where the research expected 0.34 to 0.58 s. The quick ones (0.33 to 0.38 s) came
 slowing 0.3 to 1.0 m/s2 less than asked; the 4.9 and 5.1 s waits came with engine braking and a
 6-to-5 downshift already giving within 0.06 of the request, so nothing more was needed. That is the
 rule the Mazda 6 DSC firmware shows (brake only when the request is under measured accel, 0.1
-deadband). One start does not fit it: segment 7 +6.1 s, where the car slowed about 0.36 less than
-asked for most of a 1.9 s wait (under investigation).
+deadband). The 1.9 s wait at segment 7 +6.1 s fits it too: for 1.6 s the request sat within about
+0.1 of what the car did coasting, and the brakes came on 0.3 s after the plan switched to a lead and
+the request fell away. Across 1,288 brake requests while moving (stock MRCC 618, older openpilot 626,
+race 44) the DSC answers a request that falls clearly under measured accel in a median 0.31 to 0.32 s
+(p90 0.44 to 0.49 s) in every class, and waits over 1 s on 23% of stock's requests and 29 to 34% of
+openpilot's, mostly with the request at what the car already does. Flat, shallow requests wait
+longest; requests under -0.6 m/s2 get the brakes in a median 0.32 s.
 
 The coast line is the PCM's vehicle model, not a table: fuel-cut engine drag (fitted at -30 Nm;
 -8 Nm below 1150 rpm, one event) through the gear and final drive, less road load, over the
