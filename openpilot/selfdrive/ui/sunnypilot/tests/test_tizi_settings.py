@@ -45,7 +45,7 @@ def test_radar_method_shows_only_on_a_race_pcm(params, monkeypatch, brand, race_
   from openpilot.selfdrive.ui.ui_state import ui_state
 
   monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand=brand, alphaLongitudinalAvailable=True,
-                                                                carFw=[{'ecu': 'engine', 'fwVersion': b'PX2G-188K2-H'}] if race_pcm else [{'ecu': 'engine', 'fwVersion': b'PYFB-188K2-A'}]))
+                                                                carFw=[{'ecu': 'engine', 'fwVersion': b'PX2G-188K2-H' if race_pcm else b'PYFB-188K2-A'}]))
   alpha = AlphaLongitudinalToggles()
   alpha.update_state()
   assert alpha._radar_mode.is_visible == visible
