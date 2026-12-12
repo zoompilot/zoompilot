@@ -861,7 +861,17 @@ The PCM asks the DSC to brake once the cruise request is 0.15 m/s2 under what th
 coasting in its gear on this road (PX2G firmware, `mazda_re/modules/pcm/brake_path_2026-12-11`,
 section 1). Between that coast line and the brake start a request changes nothing: the engine is
 already at its minimum and no brake is asked for. A plan that eases down through the band at
--0.5 m/s3 spends 0.3 s in it, and the DSC then takes a median 0.58 s (0.34 s at best) to brake.
+-0.5 m/s3 spends 0.3 s in it.
+
+The DSC then brakes only once the request is clearly under what the car is already doing, not on a
+timer after the PCM's brake request. On route 000001b1 (2026-12-11, the first drive that logs the
+coast line) it started braking 0.33 to 5.1 s after the brake request, a median 1.3 s over 10 starts,
+where the research expected 0.34 to 0.58 s. The quick ones (0.33 to 0.38 s) came with the car
+slowing 0.3 to 1.0 m/s2 less than asked; the 4.9 and 5.1 s waits came with engine braking and a
+6-to-5 downshift already giving within 0.06 of the request, so nothing more was needed. That is the
+rule the Mazda 6 DSC firmware shows (brake only when the request is under measured accel, 0.1
+deadband). One start does not fit it: segment 7 +6.1 s, where the car slowed about 0.36 less than
+asked for most of a 1.9 s wait (under investigation).
 
 The coast line is the PCM's vehicle model, not a table: fuel-cut engine drag (fitted at -30 Nm;
 -8 Nm below 1150 rpm, one event) through the gear and final drive, less road load, over the
@@ -874,10 +884,17 @@ in-sample: the 12 driving starts it was tuned on are the ones it was checked on.
 
 So under the race opendbc's `coast.py` computes the line every frame and the fork logs it as
 `carStateSP.zoompilot.coastModel` (coast, brakeLine, grade, gear, fuel cut, observer held). The
-controller does not use it. The intended use, once fresh drives confirm the line: when the plan's
-trajectory stays under the brake line for the next ~0.5 s, step the command across the band in one
-or two frames instead of easing through it, then follow the plan. A brief dip must not step: it
-would start a brake episode that needs the release, and re-arm the PCM's 3 s window after one.
+controller does not use it. On 000001b1 the logged line matched an offline replay of `coast.py`
+exactly, but missed the PCM's brake starts by a median 0.105 m/s2 (p90 0.18, 12 starts, no false
+starts): about 0.1 too low on the flat in 6th at 1500 to 1600 rpm, where the PCM behaves as if
+the engine is firing rather than in fuel cut, and about 0.17 too high downhill, where the PCM's
+disturbance observer reads less than the accelerometer grade.
+
+On hold: stepping the command across the band in one or two frames when the plan's trajectory
+stays under the brake line. With the DSC waiting for the request to fall under measured accel, a
+step only sets the PCM's brake request sooner; the brakes come on no sooner unless the step asks
+for more than the plan. A brief dip must never step either: it would start a brake episode that
+needs the release, and re-arm the PCM's 3 s window after one.
 
 ### The resume button
 
