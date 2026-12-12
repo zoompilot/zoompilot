@@ -33,7 +33,7 @@ IcbmActivation = custom.CarStateZP.IcbmActivation
 
 IS_MICI = HARDWARE.get_device_type() == 'mici'
 # the angle EPS's update hint: the current release, by its name in the flasher (eps_flash releases.json)
-EPS_UPDATE_TEXT = "Update the EPS to v4 in Developer settings"
+EPS_UPDATE_TEXT = "Update the EPS to V4 in Developer settings"
 
 EVENT_NAME_ZP = {v: k for k, v in EventNameZP.schema.enumerants.items()}
 

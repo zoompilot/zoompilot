@@ -265,12 +265,12 @@ class TestReleases:
     assert {p["result_sha256"] for _, p in shipped if not p["test_only"]} <= listed, "a car patch is not in releases.json"
 
   def test_a_release_and_its_patch_share_a_name(self):
-    # the name is what the flasher shows and what the onroad alert asks for (selfdrived events_zp EPS_UPDATE_TEXT: "v4")
+    # the name is what the flasher shows and what the onroad alert asks for (selfdrived events_zp EPS_UPDATE_TEXT: "V4")
     patches = {p["result_sha256"]: p["name"] for _, p in S.load_patches(S.PATCH_DIRS[:1])}
     releases = S.load_releases()
     assert all(r["name"] == patches[r["result_sha256"]] for r in releases)
     assert len({r["name"] for r in releases}) == len(releases)
-    assert {(r["build"], r["name"]) for r in releases} >= {(0x0A, "angle 0A target"), (0x0C, "angle 0C r8q"), (0x10, "v3 (2.8)")}
+    assert {(r["build"], r["name"]) for r in releases} >= {(0x0A, "angle 0A target"), (0x0C, "angle 0C r8q"), (0x10, "V3"), (0x11, "V4")}
 
   def test_release_entry(self, stock, m1):
     e = P.release_entry(P.make(stock, m1, "car.bin", for_car=True, build=0x0A, cal_id=0xF272))
