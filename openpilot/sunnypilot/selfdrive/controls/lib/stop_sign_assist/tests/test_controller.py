@@ -3,12 +3,26 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
+import openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller as controller
+
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import (DISTANCE_PARAM, PARAM, StopSignAssist, State, find_stop_dip,
                                                                                    margin_from_feet)
 
 DT = 0.05
 T_IDXS = np.array([10.0 * (i / 32) ** 2 for i in range(33)])  # same spacing as ModelConstants.T_IDXS
 ROLL_V = 1.8  # m/s (~4 mph): what the model plans at stop signs
+
+
+SIGN_FORWARD_TESTS = {"test_full_stop_before_line_with_sign_out_of_view", "test_catch_up_gas_keeps_the_stop",
+                      "test_a_line_marked_by_the_car_ahead_gets_the_same_allowance"}
+
+
+@pytest.fixture(autouse=True)
+def _no_sign_forward(request, monkeypatch):
+  """Most tests place stops by the synthetic plan's own stop point. SIGN_FORWARD (a sign's stop ending past it, where
+  the real line is) is checked on its own, by SIGN_FORWARD_TESTS."""
+  if request.node.name not in SIGN_FORWARD_TESTS:
+    monkeypatch.setattr(controller, "SIGN_FORWARD", 0.0)
 
 
 def plan(v0, d_line, roll_v=ROLL_V, yaw_at_dip=0.0, decel=1.5):
@@ -67,8 +81,7 @@ def test_full_stop_before_line_with_sign_out_of_view():
   assert len(stopped), "never stopped"
   stop_x = stopped[0, 0]
   # the plan's slowest point (`line` here) sits about SIGN_FORWARD before the real line: stops up to it, never past
-  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import SIGN_FORWARD
-  assert line - 3.0 < stop_x <= line + SIGN_FORWARD, stop_x
+  assert line - 3.0 < stop_x <= line + controller.SIGN_FORWARD, stop_x
   assert State.HOLDING in log[:, 2]
   assert log[:, 3].min() >= -2.5 - 1e-6  # never brakes harder than the limit
 
@@ -137,8 +150,7 @@ def test_catch_up_gas_keeps_the_stop():
   ssa.odom = ssa.target_s - 33.0
   for _ in range(20):  # 1 s on the gas at 7 m/s: openpilot long paused (override), still engaged
     assert ssa.update(True, False, 7.0, False, True, plan(7.0, None), no_lead()) is None
-  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import SIGN_FORWARD
-  assert ssa.state == State.TRACKING and abs(ssa.remaining - (26.0 + SIGN_FORWARD)) < 0.1
+  assert ssa.state == State.TRACKING and abs(ssa.remaining - (26.0 + controller.SIGN_FORWARD)) < 0.1
   # foot off: it carries on and stops at the point
   v = 7.0
   for _ in range(800):
@@ -887,36 +899,30 @@ def test_a_car_driving_on_through_the_intersection_isnt_waited_for():
 
 # --- queues: the line from the car ahead, and a closer gap ----------------------------------------------------------
 
-def test_a_line_marked_by_the_car_ahead_is_a_little_past_its_bumper():
+def test_a_line_marked_by_the_car_ahead_gets_the_same_allowance():
   # drive 0000001b, 1391 s: a minivan stopped short of the line, and longer than LEAD_LENGTH: ~5 ft short at 0 ft
-  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import LEAD_LINE_EXTRA
-  ssa = StopSignAssist(DT, params=FakeParams(True), lag=0.35)
-  _queue_stop(ssa, NS(present=True, dRel=9.0, vLead=12.0))
-  ssa.odom = ssa.target_s - 1.0
-  waiting = NS(present=True, dRel=1.5, vLead=0.0)
-  for _ in range(5):
-    ssa.update(True, True, 0.0, True, False, plan(0.0, None), waiting)
-  bumper = ssa.lead_line_s
-  ssa.update(True, True, 1.0, False, False, plan(1.0, None), no_lead())  # it's gone; the plan shows no line
-  assert abs(ssa.target_s - (bumper + LEAD_LINE_EXTRA)) < 1e-6
-  assert abs((ssa.remaining + ssa.odom) - (bumper + 5 * 0.3048)) < 0.01  # 5 ft past its bumper, all told, at 0 ft
-
-
-def test_the_line_the_plan_shows_wins_over_the_car_aheads():
-  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import LEAD_LINE_EXTRA
   ssa = StopSignAssist(DT, params=FakeParams(True), lag=0.35)
   _queue_stop(ssa, NS(present=True, dRel=9.0, vLead=12.0))
   ssa.odom = ssa.target_s - 1.0
   for _ in range(5):
     ssa.update(True, True, 0.0, True, False, plan(0.0, None), NS(present=True, dRel=1.5, vLead=0.0))
   bumper = ssa.lead_line_s
-  line = bumper - ssa.odom + 0.3  # the plan shows the line 1 ft past its bumper
+  ssa.update(True, True, 1.0, False, False, plan(1.0, None), no_lead())  # it's gone; the plan shows no line
+  assert abs((ssa.remaining + ssa.odom) - (bumper + controller.SIGN_FORWARD)) < 0.01  # 6 ft past its bumper at 0 ft
+
+
+def test_the_line_the_plan_shows_moves_the_stop_up_from_the_car_aheads():
+  ssa = StopSignAssist(DT, params=FakeParams(True), lag=0.35)
+  _queue_stop(ssa, NS(present=True, dRel=9.0, vLead=12.0))
+  ssa.odom = ssa.target_s - 1.0
+  for _ in range(5):
+    ssa.update(True, True, 0.0, True, False, plan(0.0, None), NS(present=True, dRel=1.5, vLead=0.0))
+  bumper = ssa.lead_line_s
+  line = bumper - ssa.odom + 2.0  # the plan shows the line 6 ft past its bumper
   for _ in range(5):
     ssa.update(True, True, 3.0, False, False, plan(3.0, line), no_lead())
     line -= 3.0 * DT
-  for _ in range(5):  # (then not: the car's position, plus the allowance, doesn't come back)
-    ssa.update(True, True, 3.0, False, False, plan(3.0, None), no_lead())
-  assert ssa.target_s < bumper + LEAD_LINE_EXTRA - 0.5
+  assert ssa.target_s > bumper + 1.0
 
 
 def test_closes_the_gap_behind_a_queued_car_only_while_moving():

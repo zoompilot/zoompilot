@@ -20,7 +20,7 @@ Full stops at stop signs, at the line, where the driving model only plans a roll
 - **Red lights:** the model already stops for these. This only shapes the last ~14 ft (where the car ends up and how it settles), and it lets go the moment the model plans to go.
 - **Behind a car at a sign:**
   - It waits behind the car; the lead planner handles that.
-  - Once the car leaves, it pulls up to the line and stops. If the plan doesn't show the line, the line is taken as 5 ft past where that car's front bumper stopped.
+  - Once the car leaves, it pulls up to the line and stops. If the plan doesn't show the line, where that car's front bumper stopped stands in for the plan's slowest point, and gets the same 6 ft (`SIGN_FORWARD`).
 - **Queues (under 9 mph, behind a stopped or creeping car):** openpilot's lead planner stops ~4 m (13 ft) behind a stopped car, which reads as a large gap in a queue. With this feature on, it's shortened to about 2.5 m (8 ft). It only closes while moving, never creeping forward from a stop, and eases in and out. openpilot's forward-collision check keeps the true distance.
 - **The driver decides:**
   - Gas before braking starts is a *catch-up*: the stop is kept.
@@ -37,7 +37,7 @@ The driving model has no stop-sign or stop-line output. It does have a planned t
 | Step | Where | What |
 |---|---|---|
 | Detect | `find_stop_dip` | A dip under 6.7 mph and under 60% of the current speed, 3–120 m ahead. It must not be a tight turn (yaw rate at the dip), and not explained by a car ahead that isn't pulling away. The dip's shape names it: the plan speeds back up afterwards (a rolling stop, **SIGN**), or stays stopped (a full stop, **LIGHT**). |
-| Latch | `_detect` | After 0.3 s of frames, the first point of the plan's slowest section is stored as an **odometer position**, less the Stop Position setting. For a sign, the stop ends 3 ft past that point (`SIGN_FORWARD`): the plan's slowest point sits about that far before the line. A stop first seen too close to make under 3 m/s² is left to the model. |
+| Latch | `_detect` | After 0.3 s of frames, the first point of the plan's slowest section is stored as an **odometer position**, less the Stop Position setting. For a sign, the stop ends 6 ft past that point (`SIGN_FORWARD`): the plan's slowest point sits about that far before the line. A stop first seen too close to make under 3 m/s² is left to the model. |
 | Track | `_update` | While the dip is visible, the point is refined with a low-pass filter that trusts closer estimates more. After that, the odometer (dead reckoning on `vEgo`) carries it. A SIGN is kept once the sign leaves view. A LIGHT is let go as soon as the model stops planning a stop. |
 | Brake | `stop_profile` | The model drives the approach. This takes over only once the car is faster than a **speed-for-distance curve** allows:<br>• **Main phase:** 1.2 m/s² down to 6 mph, ~14 ft out.<br>• **Tail:** the braking tapers with speed, from 1.0 m/s² down to 0.65 m/s² at standstill, and carries straight into the hold.<br>• **Lag:** the car is steered onto the curve from where it will be once the command lands (`CP.longitudinalActuatorDelay`).<br>• **Jerk:** braking firms at 1.5 m/s³ and eases at 3 m/s³. |
 | Hold | | It holds at −0.65 m/s² (the tail's own end) for 2 s, then ignores this intersection for the next 20 m. A red light that turns green during the hold is let go at once. |
