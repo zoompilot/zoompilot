@@ -298,6 +298,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SmartCruiseControlMap", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"SmartCruiseControlVision", {PERSISTENT | BACKUP, BOOL, "0"}},
 
+    // Stop Sign Assist
+    {"StopSignAssist", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"StopSignDistance", {PERSISTENT | BACKUP, INT, "0"}},  // ft before the line, -3 (3 ft past) to 5
+
     // Torque lateral control custom params
     {"CustomTorqueParams", {PERSISTENT | BACKUP , BOOL}},
     {"EnforceTorqueControl", {PERSISTENT | BACKUP, BOOL}},

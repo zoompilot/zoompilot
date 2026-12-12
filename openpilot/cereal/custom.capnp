@@ -693,6 +693,20 @@ struct LongitudinalPlanZP @0xc3b0556e1118c2db {
   # lowest planned speed on the model horizon, m/s (smart cruise control vision); 0 = no
   # lookahead (feature off, long disabled, or no model), 255 caps "nothing binding ahead"
   sccVAheadMin @3 :Float32;
+  stopSign @4 :StopSign;
+
+  # Stop Sign Assist (StopSignAssist toggle): a full stop where the model plans a rolling one
+  struct StopSign {
+    enabled @0 :Bool;       # toggle on and the car has openpilot longitudinal (engaged or not)
+    state @1 :UInt8;        # 0 idle, 1 tracking a remembered stop, 2 holding at the line, 3 cooldown
+    active @2 :Bool;        # tracking or holding
+    dipVisible @3 :Bool;    # the model's plan shows a stop-like dip this frame
+    distance @4 :Float32;   # m left to the remembered stop point (0 when not active)
+    aTarget @5 :Float32;    # m/s^2 this feature asks for (0 when it asks for nothing)
+    shouldStop @6 :Bool;
+    kind @7 :UInt8;         # 0 stop sign (rolling stop, remembered), 1 red light (full stop, let go when it plans to go)
+    softening @8 :Bool;     # the model's own braking may be eased toward this stop's curve this frame
+  }
 
   # Experimental mode's follow-distance assist, retired 2026-10-27 (Set Speed Assist lifts toward the
   # lead MPC too): what it added to the model's acceleration behind a lead and, when nothing, why.
