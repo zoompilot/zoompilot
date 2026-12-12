@@ -32,6 +32,8 @@ AssistState = custom.LongitudinalPlanSP.SpeedLimit.AssistState
 IcbmActivation = custom.CarStateZP.IcbmActivation
 
 IS_MICI = HARDWARE.get_device_type() == 'mici'
+# the angle EPS's update hint: the current release, by its name in the flasher (eps_flash releases.json)
+EPS_UPDATE_TEXT = "Update the EPS to v4 in Developer settings"
 
 EVENT_NAME_ZP = {v: k for k, v in EventNameZP.schema.enumerants.items()}
 
@@ -235,30 +237,6 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2),
   },
 
-  # The angle EPS's latched angle reference has failed openpilot's check for 5 s in a row
-  # (CarSpecificEventsSP.update_angle_eps): no steering until a new reference, which takes a
-  # restart. steerTempUnavailable already says steering is off; this says what fixes it.
-  # PERMANENT, as the check only runs while openpilot owns the EPS's frame, and MID so the
-  # small steerTempUnavailableSilent banner cannot cover it.
-  EventNameZP.angleEpsRestartRequired: {
-    ET.PERMANENT: Alert(
-      "Steering Unavailable",
-      "Restart the car to steer again",
-      AlertStatus.userPrompt, AlertSize.mid,
-      Priority.MID, VisualAlert.steerRequired, AudibleAlert.prompt, .2),
-  },
-
-  # The angle EPS's output is not following its target (opendbc angle.py tracking monitor): the car
-  # side has dropped to STANDBY and retries on its own, about every 3.5 s while the output stays
-  # stuck, with no steer fault. Held across those retries (update_angle_eps), so one chime.
-  EventNameZP.angleEpsTracking: {
-    ET.WARNING: Alert(
-      "Take Control",
-      "Steering Is Not Following",
-      AlertStatus.userPrompt, AlertSize.mid,
-      Priority.MID, VisualAlert.steerRequired, AudibleAlert.prompt, .2),
-  },
-
   # DRIVE ended on the car side three times within 10 s (panda refused, the EPS never steered, its
   # target clamp): each retries on its own and raises no fault. Held until 10 s pass without one.
   EventNameZP.angleEpsNotSteering: {
@@ -282,9 +260,10 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # An EPS build or calibration this openpilot does not speak: steerFaultPermanent, so upstream's
   # steerUnavailable already refuses entry and disables, but its "restart the car" does not help.
   # These say which side to update. PERMANENT and MID, over steerUnavailable's LOWER / LOW texts.
+  # Every angle car runs the current release (v4), so an older build or any other calibration is
+  # an EPS to update; eps_flash recognises the older releases and updates them.
   EventNameZP.angleEpsBuildOld: {
-    ET.PERMANENT: NormalPermanentAlert("EPS Firmware Older Than openpilot", "Flash the matching EPS build",
-                                       priority=Priority.MID),
+    ET.PERMANENT: NormalPermanentAlert("EPS Firmware Needs Updating", EPS_UPDATE_TEXT, priority=Priority.MID),
   },
   # An EPS flash or restore from the developer page has not ended with the EPS application reporting the
   # expected image (sunnypilot/system/eps_flash, EpsFlashLock): steerUnavailable refuses steering, this
@@ -296,7 +275,7 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.PERMANENT: NormalPermanentAlert("openpilot Older Than EPS Firmware", "Update openpilot", priority=Priority.MID),
   },
   EventNameZP.angleEpsCalUnknown: {
-    ET.PERMANENT: NormalPermanentAlert("Unknown EPS Calibration", "Flash a supported EPS calibration", priority=Priority.MID),
+    ET.PERMANENT: NormalPermanentAlert("Unknown EPS Calibration", EPS_UPDATE_TEXT, priority=Priority.MID),
   },
   # The EPS refuses its own calibration block (reason 10 with FAULT): it never clears, a restart
   # does not help, only a reflash of the calibration.
@@ -306,7 +285,7 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # A feedback frame that breaks the EPS protocol (a call-gap frame with a counter or ARMED set): not
   # the EPS build this openpilot speaks.
   EventNameZP.angleEpsProtocol: {
-    ET.PERMANENT: NormalPermanentAlert("EPS Firmware Not Recognized", "Flash the matching EPS build", priority=Priority.MID),
+    ET.PERMANENT: NormalPermanentAlert("EPS Firmware Not Recognized", EPS_UPDATE_TEXT, priority=Priority.MID),
   },
 
   # Set Speed Assist switched, from the distance button or the UI (selfdrived_zp)

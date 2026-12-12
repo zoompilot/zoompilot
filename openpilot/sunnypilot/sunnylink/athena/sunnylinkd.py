@@ -99,9 +99,7 @@ ONROAD_CYCLE_PARAMS = {
 # then drops steering mid-drive; onroad the device's own toggle, which checks MADS too, is the way.
 OFFROAD_ONLY_PARAMS = {
   "MazdaEpsAngleMode",  # the angle EPS's steering mode, read at fingerprint (not on the sunnylink settings page)
-  "MazdaEpsAngleLowSpeedHold",  # the angle EPS's trial switches, read at fingerprint
-  "MazdaEpsAnglePlanLead",
-  "MazdaEpsAngleRollBoost",
+  "MazdaEpsAnglePlanLead",  # the angle EPS's trial switch, read at fingerprint
   "MazdaEpsAngleSpeedLead",  # read when lagd starts
   "MazdaRadarMode",  # alpha long's radar mode, read at fingerprint
 }

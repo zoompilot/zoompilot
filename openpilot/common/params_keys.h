@@ -331,8 +331,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LiveTorqueCarParams", {PERSISTENT, BYTES}},  // the CarParams LiveTorqueParameters was written under (torqued keys its restore on it)
     {"LiveTorqueParametersSP", {PERSISTENT | DONT_LOG, BYTES}},
     {"MazdaEpsAngleMode", {PERSISTENT | BACKUP, BOOL, "1"}},  // angle EPS: steer by angle (1) or by torque as on stock (0), read at car start
-    {"MazdaEpsAngleLowSpeedHold", {PERSISTENT, BOOL, "0"}},  // angle EPS trial switch: below 2.5 m/s do not unwind on modeld's speed floor (1; only for models with an action output) or send the plan as it comes (0), read at car start
-    {"MazdaEpsAngleRollBoost", {PERSISTENT, BOOL, "0"}},  // angle EPS trial switch: above 40 km/h the moving part of the roll term is sent twice (1), read at car start; simulated only
     {"MazdaEpsAngleSpeedLead", {PERSISTENT, BOOL, "0"}},  // angle EPS trial switch: the model is told up to 0.10 s more delay, ramped in from 42 to 45 km/h (1; needs MazdaEpsAnglePlanLead), read when lagd starts; simulated only
     {"MazdaEpsAnglePlanLead", {PERSISTENT, BOOL, "1"}},  // angle EPS trial switch: the model is told the EPS delay plus 0.15 s (1) or the EPS delay alone (0), read at car start
     {"MazdaRadarMode", {PERSISTENT | BACKUP, INT, "0"}},  // alpha long: silence the radar over UDS (0) or race it (1), read at car start

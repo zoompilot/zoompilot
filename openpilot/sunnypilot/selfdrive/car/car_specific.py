@@ -29,18 +29,14 @@ AngleEpsCause = custom.CarStateZP.AngleEps.Cause
 
 # A cruise drop this long after the driver's brake, cancel press or main-off is the car's own.
 MAZDA_OWN_CANCEL_FRAMES = 50  # 0.5 s of carState
-# the angle EPS's reference check refusing DRIVE this long, in a row, asks for a restart
-ANGLE_EPS_RESTART_FRAMES = round(5. / DT_CTRL)
-# A tracking trip holds its alert this long: longer than the ~3.5 s between the trips of an output
-# that stays stuck (1.5 s to trip, 1 s blocked, the re-arm), so a stuck output is one alert.
-ANGLE_EPS_TRACKING_HOLD_FRAMES = round(5. / DT_CTRL)
 # DRIVE ending on the sender's side (the panda refused it, the EPS never steered, its target clamp)
 # retries by itself; this many times within the window is no longer a one-off. The alert holds until
 # the window passes with no new one.
 ANGLE_EPS_DROP_COUNT = 3
 ANGLE_EPS_DROP_WINDOW_FRAMES = round(10. / DT_CTRL)
 ANGLE_EPS_DROP_CAUSES = (AngleEpsCause.pandaRefused, AngleEpsCause.notRunning, AngleEpsCause.targetClamp)
-# the feedback's causes nothing on the car fixes: which side to update, or the calibration
+# the feedback's causes nothing on the car fixes: which side to update, or the calibration. An EPS build or calibration
+# other than the one listed pair (opendbc angle.py BUILD_ID / CAL_ID) says to update the EPS (eps_flash, Developer settings)
 ANGLE_EPS_PERMANENT_EVENTS = {
   AngleEpsCause.buildOld: EventNameZP.angleEpsBuildOld,
   AngleEpsCause.buildNew: EventNameZP.angleEpsBuildNew,
@@ -66,12 +62,9 @@ class CarSpecificEventsSP:
     self.cruise_prev = False
     self.driver_cancel_frames = 0
     self.stock_ecu_prev = StockEcuState.notNeeded
-    # frames in a row the angle EPS's reference check has refused DRIVE (angleEpsRestartRequired)
-    self.angle_ref_check_frames = 0
     self.angle_frame = 0
     self.angle_cause_prev = AngleEpsCause.none
     self.angle_feedback_cause_prev = AngleEpsCause.none
-    self.angle_tracking_frame: int | None = None   # the last tracking trip
     self.angle_drop_frames: list[int] = []         # the sender's drops within the window
     self.angle_drop_alert = False
     params = params or Params()
@@ -168,12 +161,9 @@ class CarSpecificEventsSP:
     reaches the driver through upstream's events: steerFaultTemporary (steerTempUnavailable; the silent
     one only for a self-clearing cause, steer_fault_silent), steerFaultPermanent (steerUnavailable).
     These say what those cannot:
-    - the reference check refusing DRIVE for 5 s: only a new reference (a restart) clears it;
     - an EPS build or calibration this side does not speak, a calibration the EPS refuses, or a
       feedback frame that breaks the protocol: steerUnavailable's "restart" will not help, the
       driver has to update or reflash one side;
-    - the tracking monitor dropping DRIVE (the EPS's output not following its target): the sender
-      retries every ~3.5 s and raises no fault, so a stuck output is otherwise never shown;
     - DRIVE ending on the sender's side again and again (panda refused, EPS not steering, target
       clamp): each retries by itself and raises no fault either;
     - the EPS re-initialising its own state (stateFault): once per occurrence.
@@ -183,22 +173,11 @@ class CarSpecificEventsSP:
     cause, feedback_cause = angle_eps.cause.raw, angle_eps.feedbackCause.raw
     self.angle_frame += 1
 
-    if feedback_cause == AngleEpsCause.refCheck:
-      self.angle_ref_check_frames += 1
-    else:
-      self.angle_ref_check_frames = 0
-    if self.angle_ref_check_frames >= ANGLE_EPS_RESTART_FRAMES:
-      events_sp.zp.add(EventNameZP.angleEpsRestartRequired)
-
     if feedback_cause in ANGLE_EPS_PERMANENT_EVENTS:
       events_sp.zp.add(ANGLE_EPS_PERMANENT_EVENTS[feedback_cause])
 
     # the sender's cause holds from a DRIVE ending until DRIVE resumes: a new one is an edge
     new_cause = cause != self.angle_cause_prev
-    if new_cause and cause == AngleEpsCause.tracking:
-      self.angle_tracking_frame = self.angle_frame
-    if self.angle_tracking_frame is not None and self.angle_frame - self.angle_tracking_frame < ANGLE_EPS_TRACKING_HOLD_FRAMES:
-      events_sp.zp.add(EventNameZP.angleEpsTracking)
 
     if new_cause and cause in ANGLE_EPS_DROP_CAUSES:
       self.angle_drop_frames.append(self.angle_frame)

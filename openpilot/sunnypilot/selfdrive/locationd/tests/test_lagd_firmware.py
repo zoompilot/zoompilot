@@ -211,7 +211,7 @@ def test_card_fills_the_firmware():
 class TestSpeedLead:
   """The swing study's speed band, off by default: switched on, up to 0.10 s more told delay, ramped in from 42 to 45 km/h,
   for the firmwares the car side lists."""
-  R8Q = (0x0C, 0xDAA2, 0.40)
+  CUR = (0x11, 0x13B7, 0.40)   # the listed pair, told with its plan lead
   ON = {"MazdaEpsAngleSpeedLead": True}
 
   def _lag(self, fw, d=None):
@@ -224,14 +224,14 @@ class TestSpeedLead:
     return lag, angle
 
   def test_off_by_default(self):
-    # nothing is added on any firmware at any speed: r8q is told what it was before the band existed
+    # nothing is added on any firmware at any speed: it is told what it was before the band existed
     from opendbc.car.mazda import angle
     for fw in angle.FIRMWARES:
       lag, _ = self._lag((*fw, 0.40))
       assert not lag.speed_lead_on and all(lag.speed_lead(kph / 3.6) == 0. for kph in range(0, 200, 3))
 
   def test_ramp(self):
-    lag, angle = self._lag(self.R8Q, self.ON)
+    lag, angle = self._lag(self.CUR, self.ON)
     assert (firmware_lag.PLAN_LEAD_HIGH_KPH, firmware_lag.PLAN_LEAD_HIGH_RAMP_KPH) == (45., 3.)
     assert firmware_lag.PLAN_LEAD_HIGH_EXTRA_S == pytest.approx(0.10) and angle.PLAN_LEAD_S + firmware_lag.PLAN_LEAD_HIGH_EXTRA_S == 0.25
     got = [round(lag.speed_lead(kph / 3.6), 4) for kph in (0, 30, 42, 42.75, 43.5, 44.25, 45, 80, 43.5, 41)]
@@ -243,15 +243,14 @@ class TestSpeedLead:
   def test_every_listed_firmware_and_no_other(self):
     from opendbc.car.mazda import angle
     high = firmware_lag.PLAN_LEAD_HIGH_FIRMWARES
-    assert high == angle.PLAN_LEAD_FIRMWARES and (0x0C, 0xDAA2) in high
-    assert all((angle.BUILD_13, c) in high for c in angle.BUILD_13_CALS) and all((angle.BUILD_16, c) in high for c in angle.BUILD_16_CALS)
+    assert high == angle.PLAN_LEAD_FIRMWARES == frozenset(angle.FIRMWARES) == {(angle.BUILD_ID, angle.CAL_ID)}
     for fw in angle.FIRMWARES:
       lag, _ = self._lag((*fw, 0.40), self.ON)
       assert lag.speed_lead(30.) == pytest.approx(0.10 if fw in high else 0.)
-    for fw in (R5, R8N, FD_R5):
+    for fw in (R5, R8N, FD_R5, R8Q_LEAD, (0x10, 0x13B7, 0.40)):   # the older firmwares, v3 included: no longer listed
       assert self._lag(fw, self.ON)[0].speed_lead(30.) == 0.
     # before a firmware is known, and while its delay is not
-    assert self._lag(None, self.ON)[0].speed_lead(30.) == 0. and self._lag((0x0C, 0xDAA2, 0.0), self.ON)[0].speed_lead(30.) == 0.
+    assert self._lag(None, self.ON)[0].speed_lead(30.) == 0. and self._lag((0x11, 0x13B7, 0.0), self.ON)[0].speed_lead(30.) == 0.
 
   @pytest.mark.parametrize("d,on", [({}, False), ({"MazdaEpsAngleSpeedLead": False}, False), ({"MazdaEpsAngleSpeedLead": b"0"}, False),
                                     ({"MazdaEpsAngleSpeedLead": True}, True), ({"MazdaEpsAngleSpeedLead": b"1"}, True),
@@ -259,13 +258,13 @@ class TestSpeedLead:
                                     ({"MazdaEpsAnglePlanLead": "0", "MazdaEpsAngleSpeedLead": "1"}, False)])
   def test_switches(self, d, on):
     # off unless set on, and only with the plan lead itself
-    assert self._lag(self.R8Q, d)[0].speed_lead(30.) == (0.10 if on else 0.)
+    assert self._lag(self.CUR, d)[0].speed_lead(30.) == (0.10 if on else 0.)
 
   def test_not_in_the_tag_or_the_cache(self):
     # the estimate and what is cached are the same with the band on or off: the lead is in the published message only
     # (FirmwareLag.published_and_cached, the step lagd's loop runs: executed here, on a real message)
-    a, b = self._lag(self.R8Q, self.ON)[0], self._lag(self.R8Q)[0]
-    assert a.tag == b.tag == firmware_tag(*self.R8Q)
+    a, b = self._lag(self.CUR, self.ON)[0], self._lag(self.CUR)[0]
+    assert a.tag == b.tag == firmware_tag(*self.CUR)
 
     def msg():
       m = messaging.new_message('lateralDelay')

@@ -18,8 +18,7 @@ import pytest
 from openpilot.cereal import custom, log, messaging
 from opendbc.car import structs
 from openpilot.selfdrive.selfdrived.events import Events
-from openpilot.sunnypilot.selfdrive.car.car_specific import ANGLE_EPS_DROP_WINDOW_FRAMES, ANGLE_EPS_RESTART_FRAMES, \
-  ANGLE_EPS_TRACKING_HOLD_FRAMES, CarSpecificEventsSP
+from openpilot.sunnypilot.selfdrive.car.car_specific import ANGLE_EPS_DROP_WINDOW_FRAMES, CarSpecificEventsSP
 from openpilot.sunnypilot.selfdrive.car.card_ext import angle_eps_cause_name, fill_angle_eps
 from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import EVENTS_ZP
 
@@ -82,13 +81,13 @@ class TestFill:
 
   def test_from_the_mazda_carstate(self):
     angle = angle_module()
-    fb = SimpleNamespace(cause=angle.Cause.REF_CHECK, reason=int(angle.Reason.NO_REQUEST))
+    fb = SimpleNamespace(cause=angle.Cause.SPEED_UNKNOWN, reason=int(angle.Reason.NO_REQUEST))
     car_state = SimpleNamespace(angle_eps=True, angle_fb=fb, angle_auth_clipped=True)
     controller = SimpleNamespace(angle_sender=SimpleNamespace(cause=angle.Cause.SPEED_MISMATCH))
     cs_sp = car_state_sp()
     fill_angle_eps(cs_sp.zoompilot.angleEps, car_state, controller)
     a = cs_sp.zoompilot.angleEps
-    assert a.cause == "speedMismatch" and a.feedbackCause == "refCheck"
+    assert a.cause == "speedMismatch" and a.feedbackCause == "speedUnknown"
     assert a.epsReason == angle.Reason.NO_REQUEST and a.authorityLimited
     assert not a.faultSelfClearing and a.seeds == 0
 
@@ -117,14 +116,14 @@ class TestFill:
     a = cs_sp.zoompilot.angleEps
     assert a.cause == "none" and a.feedbackCause == "build"  # no IDENT page seen yet
     assert hasattr(CI.CS, "angle_fault_self_clearing") and not a.faultSelfClearing
-    assert hasattr(CI.CS.angle_fb, "seeds") and a.seeds == 0  # no TBAR page yet
+    assert hasattr(CI.CS.angle_fb, "seeds") and a.seeds == 0  # no LAW page yet
     CI.CS.angle_fb.seeds = 3
     CI.CS.angle_fault_self_clearing = True
     fill_angle_eps(cs_sp.zoompilot.angleEps, CI.CS, CI.CC)
     assert cs_sp.zoompilot.angleEps.seeds == 3 and cs_sp.zoompilot.angleEps.faultSelfClearing
-    CI.CC.angle_sender.cause = angle.Cause.TRACKING
+    CI.CC.angle_sender.cause = angle.Cause.NOT_RUNNING
     fill_angle_eps(cs_sp.zoompilot.angleEps, CI.CS, CI.CC)
-    assert cs_sp.zoompilot.angleEps.cause == "tracking"
+    assert cs_sp.zoompilot.angleEps.cause == "notRunning"
 
 
 def update(car_events, cs_sp, frames=1):
@@ -141,41 +140,6 @@ def mazda_events(steer_control_type="angle"):
   return CarSpecificEventsSP(CP, structs.CarParamsSP(), params=SimpleNamespace(get_bool=lambda k: False))
 
 
-class TestRestartEvent:
-  def test_raised_after_five_seconds_of_reference_check(self):
-    car_events = mazda_events()
-    cs_sp = car_state_sp()
-    cs_sp.zoompilot.angleEps.feedbackCause = "refCheck"
-    assert not update(car_events, cs_sp, ANGLE_EPS_RESTART_FRAMES - 1).zp.has(EventNameZP.angleEpsRestartRequired)
-    assert update(car_events, cs_sp).zp.has(EventNameZP.angleEpsRestartRequired)
-
-  def test_a_clear_frame_starts_over(self):
-    car_events = mazda_events()
-    cs_sp = car_state_sp()
-    cs_sp.zoompilot.angleEps.feedbackCause = "refCheck"
-    update(car_events, cs_sp, ANGLE_EPS_RESTART_FRAMES - 1)
-    cs_sp.zoompilot.angleEps.feedbackCause = "none"
-    update(car_events, cs_sp)
-    cs_sp.zoompilot.angleEps.feedbackCause = "refCheck"
-    assert not update(car_events, cs_sp, ANGLE_EPS_RESTART_FRAMES - 1).zp.has(EventNameZP.angleEpsRestartRequired)
-
-  @pytest.mark.parametrize("cause", [c for c in SCHEMA_CAUSES if c != "refCheck"])
-  def test_other_causes_use_upstream_events(self, cause):
-    car_events = mazda_events()
-    cs_sp = car_state_sp()
-    cs_sp.zoompilot.angleEps.feedbackCause = cause
-    assert not update(car_events, cs_sp, ANGLE_EPS_RESTART_FRAMES + 1).zp.has(EventNameZP.angleEpsRestartRequired)
-
-  def test_torque_mazda_never_raises_it(self):
-    car_events = mazda_events("torque")
-    cs_sp = car_state_sp()
-    cs_sp.zoompilot.angleEps.feedbackCause = "refCheck"
-    assert not update(car_events, cs_sp, ANGLE_EPS_RESTART_FRAMES + 1).zp.has(EventNameZP.angleEpsRestartRequired)
-
-  def test_has_an_alert(self):
-    assert EventNameZP.angleEpsRestartRequired in EVENTS_ZP
-
-
 def drive(car_events, cs_sp, steps):
   """steps: (cause, feedbackCause, frames). The zoompilot event names raised on each frame."""
   out = []
@@ -185,42 +149,6 @@ def drive(car_events, cs_sp, steps):
     for _ in range(frames):
       out.append(set(car_events.update(structs.CarState(), Events(), cs_sp).zp.names))
   return out
-
-
-def stuck_output(trips, steering=150, blocked=100, rearm=100):
-  """The sender as angle.py runs it against an output that stays stuck: DRIVE for 1.5 s until the
-  tracking monitor trips, TRACKING through the 1 s block and the re-arm, DRIVE again."""
-  steps = []
-  for _ in range(trips):
-    steps += [("none", "none", steering), ("tracking", "none", blocked + rearm)]
-  return steps
-
-
-class TestTrackingEvent:
-  def test_one_trip_is_one_alert(self):
-    frames = drive(mazda_events(), car_state_sp(), stuck_output(1) + [("none", "none", 1000)])
-    on = [EventNameZP.angleEpsTracking in f for f in frames]
-    first = on.index(True)
-    assert first == 150
-    # held for the hold time from the trip, then gone; one rising edge
-    assert sum(on) == ANGLE_EPS_TRACKING_HOLD_FRAMES
-    assert sum(1 for a, b in pairwise(on) if b and not a) == 1
-
-  def test_a_stuck_output_is_one_alert_not_a_flicker(self):
-    frames = drive(mazda_events(), car_state_sp(), stuck_output(6))
-    on = [EventNameZP.angleEpsTracking in f for f in frames]
-    first = on.index(True)
-    assert all(on[first:]), "the alert dropped between trips"
-
-  def test_trips_far_apart_are_separate_alerts(self):
-    steps = stuck_output(1) + [("none", "none", 1500)] + stuck_output(1)
-    on = [EventNameZP.angleEpsTracking in f for f in drive(mazda_events(), car_state_sp(), steps)]
-    assert sum(1 for a, b in pairwise(on) if b and not a) == 2
-
-  def test_feedback_tracking_is_not_a_trip(self):
-    # the trip is the sender's: the feedback never names it
-    frames = drive(mazda_events(), car_state_sp(), [("none", "tracking", 1000)])
-    assert not any(EventNameZP.angleEpsTracking in f for f in frames)
 
 
 class TestNotSteeringEvent:
@@ -287,9 +215,9 @@ class TestPermanentCauses:
     """steerUnavailable (no entry, disable) comes from steerFaultPermanent: the car side sets it for each."""
     angle = angle_module()
     fb = angle.AngleFeedback()
-    fb.bad_build, fb.build_bad = angle.BUILD_IDS[0] - 1, True
+    fb.bad_build, fb.build_bad = angle.BUILD_ID - 1, True
     assert fb.cause == angle.Cause.BUILD_OLD and fb.permanent_fault
-    fb.bad_build = angle.BUILD_IDS[-1] + 1
+    fb.bad_build = angle.BUILD_ID + 1
     assert fb.cause == angle.Cause.BUILD_NEW and fb.permanent_fault
     fb = angle.AngleFeedback()
     fb.build_ok, fb.cal_bad = True, True
@@ -305,11 +233,11 @@ class TestPermanentCauses:
     from openpilot.selfdrive.selfdrived.events import ET
     texts = [(EVENTS_ZP[e][ET.PERMANENT].alert_text_1, EVENTS_ZP[e][ET.PERMANENT].alert_text_2) for e in
              (EventNameZP.angleEpsBuildOld, EventNameZP.angleEpsBuildNew, EventNameZP.angleEpsCalUnknown,
-              EventNameZP.angleEpsCalInvalid, EventNameZP.angleEpsProtocol, EventNameZP.angleEpsRestartRequired)]
+              EventNameZP.angleEpsCalInvalid, EventNameZP.angleEpsProtocol)]
     assert len({t[0] for t in texts}) == len(texts)
 
 
-@pytest.mark.parametrize("event", [EventNameZP.angleEpsTracking, EventNameZP.angleEpsNotSteering, EventNameZP.angleEpsStateFault,
+@pytest.mark.parametrize("event", [EventNameZP.angleEpsNotSteering, EventNameZP.angleEpsStateFault,
                                    EventNameZP.angleEpsBuildOld, EventNameZP.angleEpsBuildNew, EventNameZP.angleEpsCalUnknown,
                                    EventNameZP.angleEpsCalInvalid, EventNameZP.angleEpsProtocol])
 def test_every_angle_event_has_an_alert(event):
@@ -317,7 +245,8 @@ def test_every_angle_event_has_an_alert(event):
 
 
 def test_torque_mazda_raises_none():
-  steps = stuck_output(4) + [("none", "buildOld", 10), ("none", "calInvalid", 10), ("none", "protocol", 10), ("stateFault", "stateFault", 2)] + \
+  steps = [("notRunning", "none", 10), ("none", "none", 10)] * 4 + \
+          [("none", "buildOld", 10), ("none", "calInvalid", 10), ("none", "protocol", 10), ("stateFault", "stateFault", 2)] + \
           [("none", "none", 100), ("notRunning", "none", 100)] * 3
   assert not any(drive(mazda_events("torque"), car_state_sp(), steps))
 
@@ -439,18 +368,6 @@ class TestSilentBanner:
     assert len(faulted) > 400
     assert all(TEMP in frames[i][1] and TEMP_SILENT not in frames[i][1] and not frames[i][4] for i in faulted)
 
-  def test_reference_check_is_alerted(self, monkeypatch):
-    """The reference check refusing (REF_CHECK, indefinite): never silent from the car-specific swap, and the restart
-    alert after 5 s."""
-    recs, frames = self._faulted(monkeypatch, lambda st: [("x", 1200, True, lambda i: 0., None)],
-                                 sim_setup=lambda sim: setattr(sim, "theta_offset", 2.))
-    faulted = [i for i, r in enumerate(recs) if r["fault_temp"]]
-    assert faulted
-    # every fault frame the full alert, from the first, though it rose in upstream's silent window (the first 1.5 s)
-    assert faulted[0] * 0.01 < 1.5
-    assert all(TEMP in frames[i][1] and TEMP_SILENT not in frames[i][1] and not frames[i][4] for i in faulted)
-    assert any(EventNameZP.angleEpsRestartRequired in f[3] for f in frames)
-
   def test_call_gap_storm_is_silent_only_within_its_bound(self, monkeypatch):
     """A storm of call gaps (CALL_GAP, the EPS re-arms on its own): silent while the car side calls it self-clearing,
     which ends 5 s into not-ready; from there the full alert."""
@@ -480,9 +397,9 @@ class TestStopAndGo:
     pull = [i for i, r in enumerate(recs) if r["phase"] == "pull"]
     i03 = next(i for i in pull if recs[i]["v_ego"] > 0.3)
     steer = next(i for i in pull if recs[i]["eps_drive"] and recs[i]["reason"] == stack.Reason.STEERING)
-    # the wait is there and the sender names it (the stock gate's silence, then the re-arm)
+    # the wait is there and the sender names it (the stock gate's silence, then the re-arm waiting on a SPEED page)
     assert 3.0 <= (steer - i03) * 0.01 <= 4.0
-    assert {"noTelemetry", "refPending"} <= {frames[i][0] for i in range(i03, steer)}
+    assert {"noTelemetry", "speedUnknown"} <= {frames[i][0] for i in range(i03, steer)}
     # past the parser's first second (startup's wrongGear and the like), not one event of any kind: the stop, the
     # wait after it, the re-arm, the steering after it
     settled = next(i for i, r in enumerate(recs) if r["mode"] == stack.angle.MODE_DRIVE)
@@ -530,8 +447,8 @@ class TestEpsFlashLock:
 
 
 def test_the_car_setup_reads_the_trial_switches():
-  # the angle EPS's two A/B params go to the car code at fingerprint (opendbc: MazdaFlagsSP.ANGLE_*), the plan lead declared
-  # on and the low-speed hold off, changed offroad only
+  # the angle EPS's A/B param goes to the car code at fingerprint (opendbc: MazdaFlagsSP.ANGLE_NO_PLAN_LEAD), declared on,
+  # changed offroad only. The older firmwares' switches (MazdaEpsAngleLowSpeedHold, MazdaEpsAngleRollBoost) are gone
   import os
   from openpilot.common.basedir import BASEDIR
   from openpilot.sunnypilot.selfdrive.car.interfaces import initialize_params
@@ -541,14 +458,16 @@ def test_the_car_setup_reads_the_trial_switches():
     def get(self, k, return_default=False):
       return {"MazdaEpsAnglePlanLead": False, "MazdaEpsAngleLowSpeedHold": True, "MazdaEpsAngleRollBoost": True}.get(k)
   got = initialize_params(P())
-  assert {"MazdaEpsAnglePlanLead": False} in got and {"MazdaEpsAngleLowSpeedHold": True} in got and {"MazdaEpsAngleRollBoost": True} in got
+  assert {"MazdaEpsAnglePlanLead": False} in got
+  assert not any("MazdaEpsAngleLowSpeedHold" in d or "MazdaEpsAngleRollBoost" in d for d in got)
   with open(os.path.join(BASEDIR, "openpilot", "common", "params_keys.h")) as f:
     keys = f.read()
-  # (the swing package: the roll term and the speed band's lead both off; the lead is lagd's, read there, not by the car
-  # code). Trial switches are not in the sunnylink backup set (no BACKUP flag: backups/manager.py saves and restores only
-  # keys that carry it), so a trial setting cannot come back with a restore. The key table is read as text: the params
+  # (the speed band's lead is lagd's, read there, not by the car code). Trial switches are not in the sunnylink backup
+  # set (no BACKUP flag: backups/manager.py saves and restores only keys that carry it), so a trial setting cannot come
+  # back with a restore. The key table is read as text: the params
   # library is not built in every checkout this runs in
-  for k, default in (("MazdaEpsAnglePlanLead", "1"), ("MazdaEpsAngleLowSpeedHold", "0"), ("MazdaEpsAngleRollBoost", "0"),
-                     ("MazdaEpsAngleSpeedLead", "0")):
+  for k, default in (("MazdaEpsAnglePlanLead", "1"), ("MazdaEpsAngleSpeedLead", "0")):
     assert f'{{"{k}", {{PERSISTENT, BOOL, "{default}"}}}}' in keys and k in OFFROAD_ONLY_PARAMS
+  for k in ("MazdaEpsAngleLowSpeedHold", "MazdaEpsAngleRollBoost"):
+    assert f'"{k}"' not in keys and k not in OFFROAD_ONLY_PARAMS
   assert '{"MazdaEpsAngleMode", {PERSISTENT | BACKUP, BOOL, "1"}}' in keys
