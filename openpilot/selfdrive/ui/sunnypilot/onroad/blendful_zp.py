@@ -18,10 +18,12 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.ui.mici.onroad.torque_bar import TORQUE_ANGLE_SPAN, TORQUE_VIEW_W, TorqueBar, arc_bar_pts
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
-from openpilot.selfdrive.ui.sunnypilot.onroad.blendful import BLENDFUL_COLOR, FULL_BAR, BlendfulRenderer
+from openpilot.selfdrive.ui.sunnypilot.onroad.blendful import BLENDFUL_COLOR, BlendfulRenderer
 from openpilot.selfdrive.ui.sunnypilot.ui_state import UIStateSP
 from openpilot.sunnypilot.modeld_v2.blendful import LOOKAHEAD_TIME, MIN_LOOKAHEAD
 from openpilot.system.ui.lib.polygon import draw_polygon
+
+FULL_BAR = 1.0   # the push that fills the bar (blendful.py dropped it with the pill, sunnypilot #2172)
 
 BLUE = rl.Color(*BLENDFUL_COLOR, 255)
 IDLE = rl.Color(150, 160, 168, 255)  # the line with no nudge: grey, so a nudge stands out
