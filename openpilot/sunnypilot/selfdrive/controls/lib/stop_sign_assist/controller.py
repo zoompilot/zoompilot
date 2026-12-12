@@ -32,10 +32,11 @@ The driver decides. The gas pressed before braking starts is a catch-up (the sto
 braking or holding, it skips the stop. Under 5 mph after slowing for the stop it's a creep (kept) unless it
 takes the car back over 5 mph. A brake or cancel disengages, and the stop is forgotten.
 
-It only ever adds a braking candidate. The planner still takes the minimum of all of them, so the lead planner,
-cruise and the e2e plan keep working as before. While braking for a stop with nothing ahead, it may ease the
-model's own braking toward its own by at most SOFTEN_MAX (soften_model), so the model's firm last-feet braking
-doesn't set the end of every stop.
+It adds a braking candidate. The planner still takes the minimum of all of them, so cruise and the e2e plan keep
+working as before and a car ahead always wins. Two narrow exceptions: at a stop's end with nothing ahead, it may
+ease the model's own braking toward its own by at most SOFTEN_MAX (soften_model), so the model's firm last-feet
+braking doesn't set the end of every stop; and in a slow queue it shortens the lead planner's standstill gap by up
+to QUEUE_GAP_SHORTEN (gap_shorten, read by LongitudinalMpc).
 
 The logic is pure python on duck-typed inputs, so it's unit tested without cereal or acados. See README.md for
 how it got here: what was tried, and why it was kept or dropped.

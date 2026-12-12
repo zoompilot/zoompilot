@@ -28,7 +28,7 @@ Full stops at stop signs, at the line, where the driving model only plans a roll
   - Gas under 5 mph after slowing for the stop is a *creep* (to see past something, or to close up behind a car), so the stop is kept. Going back over 5 mph skips it.
   - Brake or cancel disengages as usual, and the stop is forgotten.
 
-It only ever adds a braking candidate. The planner takes the minimum of all candidates, so the lead planner, cruise and the e2e plan work exactly as before. A car ahead always wins.
+It adds a braking candidate, and the planner takes the minimum of all candidates, so cruise and the e2e plan work as before and a car ahead always wins. It changes the others in two narrow ways: it may ease the model's own braking at the end of a stop (below), and in slow queues it shortens the lead planner's standstill gap (above).
 
 ## How it works
 
@@ -48,7 +48,8 @@ Telemetry is in `longitudinalPlanSP.zoompilot.stopSign`, which is in qlogs: stat
 ### Files
 
 - `controller.py`: all the logic, as pure Python on duck-typed inputs.
-- `tests/test_controller.py`: 59 tests of the controller, and `tests/test_planner_integration.py`: 5 tests of it inside the real `LongitudinalPlanner` (described under Testing below).
+- `tests/test_controller.py`: 65 tests of the controller (one of them on the real lead MPC), and `tests/test_planner_integration.py`: 5 tests of it inside the real `LongitudinalPlanner` (described under Testing below).
+- `selfdrive/controls/lib/longitudinal_mpc_lib/long_mpc.py`: `gap_shorten` (0 by default), the queue gap.
 - `sunnypilot/.../longitudinal_planner.py`: holds the controller, adds its candidate, and fills the telemetry.
 - `selfdrive/controls/lib/longitudinal_planner.py`: the host planner. It appends the candidate to the minimum, and applies the easing before the candidates are built.
 - The UI on both devices (`layouts/settings/cruise.py`, `mici/layouts/cruise.py`, and tests for each).
