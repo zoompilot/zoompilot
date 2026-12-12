@@ -142,7 +142,7 @@ class TestControlsdWiring:
     ext = SimpleNamespace(commanded_torque=commanded, steer_rail_schedule=rail, last_error=error, integrator=integrator,
                           rail_scale_at=lambda v: float(np.interp(v, rail[0], rail[1])) if rail else 1.0)
     lac = SimpleNamespace(extension=ext) if with_extension else SimpleNamespace()
-    return SimpleNamespace(LaC=lac, _steer_slew_schedule=slew, _lat_active_last=lat_active,
+    return SimpleNamespace(LaC=lac, _steer_slew_schedule=slew, lat_active=lat_active,
                            _applied_torque_prev=applied_prev, steer_limited_by_safety=flag)
 
   @staticmethod

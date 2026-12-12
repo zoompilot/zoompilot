@@ -28,6 +28,7 @@ class ControlsExt(ModelStateBase, ControlsLateralZP):
     self.params = params
     self._param_update_time: float = 0.0
     self.blinker_pause_lateral = BlinkerPauseLateral()
+    self.lat_active = False
     ControlsLateralZP.__init__(self, CP)
 
     cloudlog.info("controlsd_ext is waiting for CarParamsSP")
@@ -51,6 +52,10 @@ class ControlsExt(ModelStateBase, ControlsLateralZP):
         self.lat_delay = get_lat_delay(self.params, sm["lateralDelay"].lateralDelay)
 
       self._param_update_time = time.monotonic()
+
+  def get_lat_active(self, sm: messaging.SubMaster) -> bool:
+    self.lat_active = self._get_lat_active(sm)
+    return self.lat_active
 
   def _get_lat_active(self, sm: messaging.SubMaster) -> bool:
     if self.blinker_pause_lateral.update(sm['carState']):

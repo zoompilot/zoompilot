@@ -42,8 +42,6 @@ class ControlsLateralZP:
     self._steer_slew_schedule = None
     if CP.steerControlType != structs.CarParams.SteerControlType.angle:
       self._steer_slew_schedule = get_steer_slew_schedule(CP)
-    self._lat_active_last = False
-    self._lat_active_frame: int | None = None
     # frames in a row with CC.latActive false, as state_control decided it (note_lat_active);
     # the torque tune swap waits for TUNE_SWAP_INACTIVE_FRAMES of them
     self._inactive_frames = 0
@@ -99,29 +97,15 @@ class ControlsLateralZP:
     lac.reset()
     cloudlog.warning("controlsd: %s model, swapped to its torque tune", "big" if big else "small")
 
-  @property
-  def lat_active(self) -> bool:
-    """This frame's get_lat_active, which publish() reads without stepping it again."""
-    return self._lat_active_last
-
-  def get_lat_active(self, sm: messaging.SubMaster) -> bool:
-    # controlsd asks twice a frame (state_control and publish), and every call steps the blinker
-    # pause's re-engage timer, which would then run at twice its set speed: decide once per frame
-    frame = getattr(sm, 'frame', None)
-    if frame is None or frame != self._lat_active_frame:
-      self._lat_active_frame = frame
-      self._lat_active_last = self._get_lat_active(sm)
-    return self._lat_active_last
-
   def reclassify_steer_limit(self, sm: messaging.SubMaster) -> None:
     """Runs after publish() has set this frame's steer_limited_by_safety from the raw torque
     mismatch. Replaces it with the classifier's directional, rail-aware flag (lib/steer_limit.py)
     before the next frame's LaC.update reads it. Torque tunes only; while lateral is inactive
-    (get_lat_active's last value, the one publish() gated on) the flag is left as controlsd set it."""
+    (lat_active, the one publish() gated on) the flag is left as controlsd set it."""
     ext = getattr(self.LaC, 'extension', None)
     if ext is None or self._steer_slew_schedule is None:
       return
-    if not self._lat_active_last:
+    if not self.lat_active:
       self._applied_torque_prev = None
       return
     v_ego = sm['carState'].vEgo

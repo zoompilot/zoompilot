@@ -3,21 +3,23 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from openpilot.cereal import messaging
+from openpilot.cereal import log, messaging
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
+from openpilot.sunnypilot.selfdrive.controls.lib.radar_stop import stock_stop_bonus
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_follow import MIN_T_FOLLOW, STOCK_STOP_DISTANCE, stock_t_follow
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_gap import EARN_RATE, HOLD_S, LOSE_RATE, StockGap
 from openpilot.sunnypilot.selfdrive.controls.lib.tests.test_experimental_gate import build_planner, build_sm
 
 NO_BONUS = np.zeros(2)
-ROOM = STOP_DISTANCE - STOCK_STOP_DISTANCE['mazda']
+ROOM = stock_stop_bonus('mazda')
 
 
 def lead(d_rel=30., v_lead=20., radar=True, track=7, camera_shift=0., present=True):
   """A radarState lead and the camera's lead behind it; camera_shift moves the camera's distance."""
-  radar_lead = SimpleNamespace(present=present, radar=radar, radarTrackId=track if radar else -1, dRel=d_rel, vLead=v_lead, modelProb=0.9)
+  radar_lead = log.RadarState.LeadData(present=present, radar=radar, radarTrackId=track if radar else -1, dRel=float(d_rel),
+                                      vLead=float(v_lead), modelProb=0.9)
   return radar_lead, SimpleNamespace(x=[d_rel + RADAR_TO_CAMERA + camera_shift])
 
 
@@ -26,12 +28,17 @@ def step(gap, seconds, v_ego=20., bars=2, bonus=NO_BONUS, lead_two=None, **lead_
   two, model_two = lead_two or lead(present=False)
   t = None
   for _ in range(round(seconds / DT_MDL)):
-    t = gap.update(bars, v_ego, SimpleNamespace(leadOne=one, leadTwo=two), [model_one, model_two], bonus)
+    t = gap.update(bars, v_ego, log.RadarState(leadOne=one, leadTwo=two), [model_one, model_two], bonus)
   return t
 
 
 def steady_gap(t_follow, v_ego, bonus=0.):
   return STOP_DISTANCE - bonus + t_follow * v_ego
+
+
+def stock_gap(bars=2, v_ego=20.):
+  """The stock cruise's steady gap on its own stop distance."""
+  return STOCK_STOP_DISTANCE['mazda'] + stock_t_follow('mazda', bars, v_ego) * v_ego
 
 
 class TestStockGap:
@@ -41,7 +48,7 @@ class TestStockGap:
     assert gap.room == pytest.approx(ROOM / 2, abs=0.05)
     t = step(gap, ROOM / EARN_RATE)
     assert gap.room == pytest.approx(ROOM)
-    assert steady_gap(t, 20.) == pytest.approx(STOCK_STOP_DISTANCE['mazda'] + stock_t_follow('mazda', 2, 20.) * 20.)
+    assert steady_gap(t, 20.) == pytest.approx(stock_gap())
 
   def test_none_without_a_setting_or_a_table(self):
     assert step(StockGap('mazda'), 5., bars=0) is None
@@ -56,9 +63,7 @@ class TestStockGap:
   def test_never_earned_without_agreement(self, kwargs):
     gap = StockGap('mazda')
     t = step(gap, 10., **kwargs)
-    assert gap.room == 0.
-    if kwargs.get('present', True):
-      assert t == pytest.approx(stock_t_follow('mazda', 2, 20.))
+    assert gap.room == 0. and t == pytest.approx(stock_t_follow('mazda', 2, 20.))
 
   def test_tolerance_grows_with_distance(self):
     # the camera reads 3.5 m short at 50 m (within 10%), not at 20 m (past 2 m)
@@ -105,7 +110,7 @@ class TestStockGap:
     step(gap, 10.)
     for bonus in (0., 1., 2.):
       t = step(gap, DT_MDL, bonus=np.array([bonus, 0.]))
-      assert steady_gap(t, 20., bonus) == pytest.approx(STOCK_STOP_DISTANCE['mazda'] + stock_t_follow('mazda', 2, 20.) * 20.)
+      assert steady_gap(t, 20., bonus) == pytest.approx(stock_gap())
 
   @pytest.mark.parametrize('bars', (1, 2, 3, 4))
   def test_never_closer_than_the_stock_cruises_closest_gap(self, bars):
