@@ -193,6 +193,10 @@ class LongitudinalPlannerSP:
                                  model=sm['modelV2'], lead=sm['radarState'].leadOne, a_ego=CS.aEgo,
                                  lead_two=sm['radarState'].leadTwo, force_decel=bool(sm['controlsState'].forceDecel))
 
+  def queue_gap_shorten(self) -> float:
+    """Stop Sign Assist: how much closer the lead planner stops behind a queued car (last frame's; 0 when off)."""
+    return self.stop_sign.gap_shorten if self.CP.openpilotLongitudinalControl else 0.0
+
   def soften_e2e_for_stop(self, a_e2e: float, should_stop_e2e: bool) -> tuple[float, bool]:
     """While Stop Sign Assist brings the car to a stop, the model's own braking may be eased toward its curve."""
     return self.stop_sign.soften_model(a_e2e, should_stop_e2e)

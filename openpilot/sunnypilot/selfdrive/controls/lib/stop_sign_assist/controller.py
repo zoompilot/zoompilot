@@ -78,6 +78,24 @@ LATE_LEAD_D = 12.0         # m: a car first near the stop once it's closer than 
                            # 00000014, 926 s: a crossing car 34 ft ahead, 14 ft from the line, moved the point 36 ft
                            # into the intersection)
 LEAD_AT_LINE_V = 0.5       # m/s: ...and marks the line while this slow (not once it's pulling away: ~2 ft more)
+# --- queues: a closer gap behind a stopped car --------------------------------
+# openpilot's lead planner stops ~4 m (13 ft) behind a stopped car (STOP_DISTANCE in the MPC, measured by radar).
+# In a queue that leaves a gap people find unnaturally large. Under QUEUE_CLOSE_V, behind a car that's stopped or
+# creeping, the lead planner is shown that car QUEUE_GAP_SHORTEN further on, for about 8 ft (2.5 m) to it.
+# It only closes while moving (never creeps forward from a stop to close it) and eases in and out at QUEUE_GAP_RATE.
+# openpilot's forward-collision check keeps the true distance.
+QUEUE_CLOSE_V = 4.0        # m/s (9 mph): the top of a stop-sign queue's stop-and-go (drive 0000001b: 8.3 mph)
+QUEUE_LEAD_V = 2.0         # m/s: the car ahead is stopped or creeping
+QUEUE_LEAD_D = 15.0        # m: ...and this close
+QUEUE_GAP_SHORTEN = 2.0    # m (the MPC settles ~80% of it in: ~4 m becomes ~2.5 m, about 8 ft)
+QUEUE_GAP_RATE = 0.5       # m/s
+
+SIGN_FORWARD = 0.91        # m (3 ft): a sign's stop ends this far past the plan's slowest point, which sits about
+                           # that far before the line (2026-12-11: at -3 ft the car was barely up to the line). Not
+                           # for lights: the model's own stop there is at the line.
+LEAD_LINE_EXTRA = 0.61     # m (2 ft; with SIGN_FORWARD, 5 ft) past a line marked by the car ahead, when the plan
+                           # doesn't show the line itself: cars run longer than LEAD_LENGTH (minivans, SUVs ~5 m) and
+                           # people stop short of the line (drive 0000001b, 1391 s: ~5 ft short at a 0 ft setting)
 LINE_FORWARD_MAX = 12.0    # m: ...and the farthest past the remembered point (two car lengths): a crawl planned for
                            # somewhere further on (a turn across the intersection) mustn't drag the stop into it
 LIGHT_LOST_FRAMES = 6      # 0.3 s without the full stop in the plan: the light changed, let go
@@ -382,6 +400,8 @@ class StopSignAssist:
     self.lead_tainted = False      # a car ahead near the stop point: the remembered point may be its bumper
     self.tainted_s = 0.0           # the remembered point when a lead was first seen near it
     self.lead_line_s = None        # where the line looked to be from a car stopped at it (its front bumper)
+    self.plan_line_seen = False    # once that car left, the plan showed the line itself: that wins over the car's
+    self.gap_shorten = 0.0         # m the lead planner's gap behind a queued car is shortened by (QUEUE_GAP_SHORTEN)
     self.kind = Kind.SIGN
     self.light_lost = 0            # frames a light's full stop has been missing from the plan
     self.proven = False            # seen as a sign's rolling stop or a full stop: only then does it brake
@@ -400,7 +420,8 @@ class StopSignAssist:
 
   @property
   def remaining(self) -> float:
-    return self.target_s - self.odom
+    """m to where this stop ends: the stop point, and for a sign SIGN_FORWARD past it."""
+    return self.target_s - self.odom + (SIGN_FORWARD if self.kind == Kind.SIGN else 0.0)
 
   def _clear(self, cooldown: bool):
     self.state = State.COOLDOWN if cooldown else State.IDLE
@@ -444,9 +465,19 @@ class StopSignAssist:
       self.a_prev = None
       return None
     self.clock += dt
+    self._update_queue_gap(enabled and engaged and long_active, v_ego, lead, dt)
     out = self._update(enabled, long_active, v_ego, standstill, gas_pressed, model, lead, dt, a_ego, engaged)
     self.soften_ok = out is not None and self._may_soften(v_ego, standstill, lead, lead_two, force_decel)
     return out
+
+  def _update_queue_gap(self, active: bool, v_ego: float, lead, dt: float) -> None:
+    """How much shorter the lead planner's gap behind a queued car is (see QUEUE_GAP_SHORTEN)."""
+    queued = (active and v_ego < QUEUE_CLOSE_V and lead_present(lead) and lead.vLead < QUEUE_LEAD_V
+              and lead.dRel < QUEUE_LEAD_D)
+    if not queued:
+      self.gap_shorten = max(self.gap_shorten - QUEUE_GAP_RATE * dt, 0.0)
+    elif v_ego > STOPPED_V:  # closes only while moving: never creeps forward from a stop to close it
+      self.gap_shorten = min(self.gap_shorten + QUEUE_GAP_RATE * dt, QUEUE_GAP_SHORTEN)
 
   def _may_soften(self, v_ego: float, standstill: bool, lead, lead_two, force_decel: bool) -> bool:
     """Whether the model's braking may be eased toward this stop's this frame: only for the stop's ending, while
@@ -493,6 +524,7 @@ class StopSignAssist:
         self.lead_tainted = lead_present(lead) and lead.dRel < dip.x + LEAD_YIELD_D
         self.tainted_s = self.target_s
         self.lead_line_s = None
+        self.plan_line_seen = False
         self.kind = Kind.SIGN if dip.kind == Kind.SIGN else Kind.LIGHT
         self.light_lost = 0
         self.proven = dip.kind is not None  # a sign's rolling stop or a full stop: only then does it brake
@@ -563,7 +595,11 @@ class StopSignAssist:
           found.append(self.lead_line_s - self.stop_margin)
         line_x = find_line_after_lead(model)
         if line_x is not None:
+          self.plan_line_seen = True
           found.append(min(self.odom + line_x - self.stop_margin, self.tainted_s + LINE_FORWARD_MAX))
+        elif self.lead_line_s is not None and not self.plan_line_seen:
+          # only the car's position to go on: the line is a little past its front bumper (LEAD_LINE_EXTRA)
+          found.append(self.lead_line_s + LEAD_LINE_EXTRA - self.stop_margin)
         if found:
           self.target_s = max(self.target_s, *found)
 

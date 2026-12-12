@@ -66,8 +66,9 @@ def test_full_stop_before_line_with_sign_out_of_view():
   stopped = log[log[:, 1] < 0.05]
   assert len(stopped), "never stopped"
   stop_x = stopped[0, 0]
-  # stops at (line - 1 m margin) give or take, never past the line
-  assert line - 3.0 < stop_x <= line, stop_x
+  # the plan's slowest point (`line` here) sits about SIGN_FORWARD before the real line: stops up to it, never past
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import SIGN_FORWARD
+  assert line - 3.0 < stop_x <= line + SIGN_FORWARD, stop_x
   assert State.HOLDING in log[:, 2]
   assert log[:, 3].min() >= -2.5 - 1e-6  # never brakes harder than the limit
 
@@ -136,7 +137,8 @@ def test_catch_up_gas_keeps_the_stop():
   ssa.odom = ssa.target_s - 33.0
   for _ in range(20):  # 1 s on the gas at 7 m/s: openpilot long paused (override), still engaged
     assert ssa.update(True, False, 7.0, False, True, plan(7.0, None), no_lead()) is None
-  assert ssa.state == State.TRACKING and abs(ssa.remaining - 26.0) < 0.1
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import SIGN_FORWARD
+  assert ssa.state == State.TRACKING and abs(ssa.remaining - (26.0 + SIGN_FORWARD)) < 0.1
   # foot off: it carries on and stops at the point
   v = 7.0
   for _ in range(800):
@@ -881,3 +883,102 @@ def test_a_car_driving_on_through_the_intersection_isnt_waited_for():
   ssa = _tracked_sign()
   ssa.odom = ssa.target_s - 30.0
   assert ssa.update(True, True, v, False, False, plan(v, None), NS(present=True, dRel=26.0, vLead=0.5)) is None
+
+
+# --- queues: the line from the car ahead, and a closer gap ----------------------------------------------------------
+
+def test_a_line_marked_by_the_car_ahead_is_a_little_past_its_bumper():
+  # drive 0000001b, 1391 s: a minivan stopped short of the line, and longer than LEAD_LENGTH: ~5 ft short at 0 ft
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import LEAD_LINE_EXTRA
+  ssa = StopSignAssist(DT, params=FakeParams(True), lag=0.35)
+  _queue_stop(ssa, NS(present=True, dRel=9.0, vLead=12.0))
+  ssa.odom = ssa.target_s - 1.0
+  waiting = NS(present=True, dRel=1.5, vLead=0.0)
+  for _ in range(5):
+    ssa.update(True, True, 0.0, True, False, plan(0.0, None), waiting)
+  bumper = ssa.lead_line_s
+  ssa.update(True, True, 1.0, False, False, plan(1.0, None), no_lead())  # it's gone; the plan shows no line
+  assert abs(ssa.target_s - (bumper + LEAD_LINE_EXTRA)) < 1e-6
+  assert abs((ssa.remaining + ssa.odom) - (bumper + 5 * 0.3048)) < 0.01  # 5 ft past its bumper, all told, at 0 ft
+
+
+def test_the_line_the_plan_shows_wins_over_the_car_aheads():
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import LEAD_LINE_EXTRA
+  ssa = StopSignAssist(DT, params=FakeParams(True), lag=0.35)
+  _queue_stop(ssa, NS(present=True, dRel=9.0, vLead=12.0))
+  ssa.odom = ssa.target_s - 1.0
+  for _ in range(5):
+    ssa.update(True, True, 0.0, True, False, plan(0.0, None), NS(present=True, dRel=1.5, vLead=0.0))
+  bumper = ssa.lead_line_s
+  line = bumper - ssa.odom + 0.3  # the plan shows the line 1 ft past its bumper
+  for _ in range(5):
+    ssa.update(True, True, 3.0, False, False, plan(3.0, line), no_lead())
+    line -= 3.0 * DT
+  for _ in range(5):  # (then not: the car's position, plus the allowance, doesn't come back)
+    ssa.update(True, True, 3.0, False, False, plan(3.0, None), no_lead())
+  assert ssa.target_s < bumper + LEAD_LINE_EXTRA - 0.5
+
+
+def test_closes_the_gap_behind_a_queued_car_only_while_moving():
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import QUEUE_GAP_SHORTEN
+  ssa = StopSignAssist(DT, params=FakeParams(True), lag=0.35)
+  queued = NS(present=True, dRel=8.0, vLead=0.0)
+  for _ in range(5):  # stopped behind it: never creeps forward to close the gap
+    ssa.update(True, True, 0.0, True, False, plan(0.0, None), queued)
+  assert ssa.gap_shorten == 0.0
+  for _ in range(200):  # rolling up behind it, under 9 mph: closes, easing in
+    ssa.update(True, True, 2.0, False, False, plan(2.0, None), queued)
+  assert ssa.gap_shorten == QUEUE_GAP_SHORTEN
+  ssa.update(True, True, 0.0, True, False, plan(0.0, None), queued)
+  assert ssa.gap_shorten == QUEUE_GAP_SHORTEN  # held at the stop
+
+
+def test_the_queue_gap_is_only_for_slow_queues():
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import QUEUE_GAP_RATE
+  for v, lead in ((6.0, NS(present=True, dRel=8.0, vLead=0.0)),    # over 9 mph
+                  (2.0, NS(present=True, dRel=8.0, vLead=5.0)),    # the car ahead is driving on
+                  (2.0, NS(present=True, dRel=30.0, vLead=0.0)),   # too far ahead to be queued behind
+                  (2.0, no_lead())):
+    ssa = StopSignAssist(DT, params=FakeParams(True), lag=0.35)
+    ssa.update(True, True, v, False, False, plan(v, None), lead)
+    assert ssa.gap_shorten == 0.0
+  ssa = StopSignAssist(DT, params=FakeParams(True), lag=0.35)
+  ssa.gap_shorten = 2.0
+  ssa.update(True, True, 2.0, False, False, plan(2.0, None), NS(present=True, dRel=8.0, vLead=5.0))
+  assert abs(ssa.gap_shorten - (2.0 - QUEUE_GAP_RATE * DT)) < 1e-9  # eases back out
+  for off in (FakeParams(False), None):  # the feature off, or disengaged: nothing
+    ssa = StopSignAssist(DT, params=off or FakeParams(True), lag=0.35)
+    ssa.update(off is None, True, 2.0, False, False, plan(2.0, None), NS(present=True, dRel=8.0, vLead=0.0),
+               engaged=off is not None)
+    assert ssa.gap_shorten == 0.0
+
+
+def test_the_lead_planner_stops_closer_in_a_queue_and_no_harder():
+  # the real MPC, rolling up to a stopped car: ~2.5 m behind it instead of ~4.5, braking no firmer, no crash warning
+  from openpilot.cereal import messaging
+  from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, T_IDXS
+  from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import QUEUE_GAP_SHORTEN
+
+  def roll_up(shorten, v0, gap0):
+    mpc = LongitudinalMpc(dt=DT)
+    mpc.gap_shorten = shorten
+    msg = messaging.new_message('radarState')
+    x, v, a, a_min = 0.0, v0, 0.0, 0.0
+    for _ in range(400):
+      lead = msg.radarState.leadOne
+      lead.present, lead.dRel, lead.vLead, lead.aLeadTau = True, float(gap0 - x), 0.0, 1.5
+      mpc.set_cur_state(v, a)
+      mpc.update(None, msg.radarState)
+      assert mpc.crash_cnt == 0
+      a = float(np.interp(DT, T_IDXS, mpc.a_solution))
+      v = max(v + a * DT, 0.0)
+      x += v * DT
+      a_min = min(a_min, a)
+    return gap0 - x, a_min
+
+  for v0, gap0 in ((4.0, 20.0), (2.0, 10.0), (4.0, 12.0)):
+    stock, a_stock = roll_up(0.0, v0, gap0)
+    closer, a_closer = roll_up(QUEUE_GAP_SHORTEN, v0, gap0)
+    assert 1.3 < stock - closer < QUEUE_GAP_SHORTEN + 0.01
+    assert closer > 2.0
+    assert a_closer >= a_stock - 0.05
