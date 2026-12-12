@@ -130,13 +130,17 @@ class ControlsLateralZP:
     self._applied_torque_prev = applied
 
   def angle_eps_steer_limit(self, sm: messaging.SubMaster) -> None:
-    """An angle EPS's sender out of DRIVE (CarStateZP.angleEps.cause set while lateral is active) reports the
-    wheel's angle as carOutput's, not a command it limited: controlsd's flag is then the plan's distance from the
-    wheel, and would raise steerSaturated ("Turn Exceeds Steering Limit") while the EPS is simply not steering.
-    Not limited, for the next frame; the angle path's own fault events say why it is not steering."""
+    """The Mazda angle EPS saturates on the measured angle, as VW, Nissan and Toyota do (LatControlAngle: the wheel
+    over 2.5 deg from the plan for steerLimitTimer): its sender passes the plan through, and the EPS's own ceiling (the
+    stock assist limit) is what holds the wheel back, which carOutput never shows. Out of DRIVE (CarStateZP.angleEps.cause
+    set while lateral is active) the wheel is not being steered at all: the timer starts over, so steerSaturated ("Turn
+    Exceeds Steering Limit") is never raised for an EPS that is simply not steering; the angle path's own fault events say
+    why. controlsd's flag is cleared too (carOutput is then the wheel, not a command)."""
     if (self.CP.steerControlType == structs.CarParams.SteerControlType.angle and
         sm['carStateSP'].zoompilot.angleEps.cause.raw != ANGLE_EPS_DRIVING):
       self.steer_limited_by_safety = False
+      if hasattr(self.LaC, "sat_time"):
+        self.LaC.sat_time = 0.
 
   def lane_change_curvature(self, sm: messaging.SubMaster, lat_active: bool, v_ego: float,
                             new_desired_curvature: float, prev_desired_curvature: float) -> float:

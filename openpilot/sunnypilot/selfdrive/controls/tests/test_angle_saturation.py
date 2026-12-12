@@ -5,10 +5,12 @@ This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 
-# LatControlAngle's saturation on the Mazda angle EPS: as on Tesla and Hyundai, its carcontroller
-# applies the angle limits itself (angle.AngleSender, apply_steer_angle_limits_vm), so controlsd's
-# steer_limited_by_safety (CC.actuators against carOutput, 2.5 deg) is what saturates, not the
-# measured angle's distance from the plan.
+# LatControlAngle's saturation on the Mazda angle EPS: the measured angle against the plan, as VW, Nissan and Toyota (over
+# 2.5 deg for steerLimitTimer). Its sender passes the plan through (angle.AngleSender limits it only at the lateral-accel
+# ceiling), and the EPS's stock assist ceiling is what holds the wheel back: carOutput never shows that, so
+# steer_limited_by_safety (the Tesla / Hyundai rule, here 2026-12-06 to 12-11) could never warn before a TRACK_FAULT
+# (v3 testers: route A 5.6 s, the 2021.6-2025 s road curve). Out of DRIVE the timer starts over
+# (test_angle_standby_saturation.py).
 
 import pytest
 
@@ -49,27 +51,27 @@ def run(lac, CP, steer_limited_by_safety, measured_deg, frames=200):
   return lac_log
 
 
-def test_angle_eps_uses_steer_limited_by_safety():
+def test_angle_eps_uses_the_measured_angle():
   CP, lac = controller(ANGLE_FW)
   assert CP.steerControlType == structs.CarParams.SteerControlType.angle
-  assert lac.use_steer_limited_by_safety
+  assert not lac.use_steer_limited_by_safety
 
 
-def test_far_from_the_plan_alone_is_not_saturated():
-  """The EPS running behind the plan (the measured angle 10 deg off) while every command went out as
-  asked: not saturated. Before, this was the whole test."""
+def test_far_from_the_plan_is_saturated():
+  """The wheel held 10 deg off the plan (the EPS at its stock ceiling) while every command went out as asked."""
   CP, lac = controller(ANGLE_FW)
-  assert not run(lac, CP, False, 10.).saturated
+  assert run(lac, CP, False, 10.).saturated
 
 
-def test_command_limited_is_saturated():
+def test_close_to_the_plan_is_not_saturated():
   CP, lac = controller(ANGLE_FW)
-  assert run(lac, CP, True, 0.).saturated
+  assert not run(lac, CP, True, 2.).saturated
 
 
 def test_saturation_waits_for_the_limit_timer():
   CP, lac = controller(ANGLE_FW)
-  assert not run(lac, CP, True, 0., frames=round(CP.steerLimitTimer / DT_CTRL) - 1).saturated
+  assert not run(lac, CP, False, 10., frames=round(CP.steerLimitTimer / DT_CTRL) - 1).saturated
+  assert run(lac, CP, False, 10., frames=2).saturated
 
 
 def test_other_angle_cars_unchanged():
