@@ -363,6 +363,42 @@ collision display (route 0000004d t+213; zero episodes in 50 h of stock cruising
 maps no alert to stockFcw for Mazda. `stockAeb` stays unmapped because no candidate signal has
 ever activated.
 
+### The car's emergency braking under the race
+
+The race leaves the car's own emergency braking in charge. The camera's brake request has its own
+frame (0x25D), which the panda never touches. The radar's rides in CRZ_INFO itself, outside
+ACCEL_CMD: on the Mazda 6 radar (GHP9-67Y10) it is a deceleration level (7|6: -2.5, -3.5, -4.0 or
+-6.5 m/s2), two stage flags (20|3, 46|3) and an active flag (53), and the ADVICS brake ECU
+(GMD7-437AS) reads them directly. That ECU takes the newest CRZ_INFO every 3 ms and drops one whose
+counter repeats the last, so under the race it brakes on the panda's frame, never the radar's.
+
+So a radar frame that is not plain cruise is an emergency to the race (`mazda_radar_frame_acc_only`
+in mazda.h). The race frame then keeps every radar byte except the counter and the accel, and sends
+the harder of openpilot's and the radar's accel. Its checksum is the radar's own, moved by exactly
+the bytes that changed, so bits the checksum function was never verified on keep whatever sum the
+radar gave them. The race keeps running rather than stepping aside, because stepping aside costs the
+radar's first frame (a counter repeat) at the worst moment. The hand-back after openpilot stops
+sending lasts as long as the emergency does.
+
+The harder accel matters because the radar can lag. Route 000001a8 t=416.4 (2026-12-11) is the
+radar's pre-collision warning (CRZ_CTRL 46|4 = 3 and 51|4 = 7, the same values as the Mazda 6
+radar's warning) during a hard stop. Its own cruise command still asked for +0.5 m/s2: it had not
+acquired the stopped car. openpilot braked at -2.4, and the brake request and the brake ECU's reply
+stayed on through both warning windows. CRZ_INFO stayed plain cruise throughout: the warning stage
+alone does not touch it.
+
+A disengage of openpilot's own (a fault, a lockout) no longer cancels cruise while the cruise brake
+is on (`CS.friction_braking`). The radar's command takes the PCM back and the car keeps braking as
+stock MRCC would until the brake is done, then the cancel goes. Under the radar teardown the cancel
+is unchanged, and the teardown disables AEB by design (the radar is in its programming session).
+
+Every ACC-active CRZ_INFO the CX-5's radar (K131) sent in 81 h of stock logs and in drives
+000001a5 to 000001a9 was plain cruise, in three patterns: cruising, holding a stop, and the release
+pulse. The firmware evidence is the Mazda 6's, not the CX-5's: the CX-5's brake ECU answers in
+0x21E with different timing (BRAKE_ACTIVE falls a median 31 ms after the request, not 108 ms), so
+the family is the same and the code may not be. Static analysis notes: mazda_re
+`radar/aeb_under_race_2026-12-11.md`, `dsc_2026-12-11/advics_cruise_brake.md`.
+
 ## CRZ_INFO checksum
 
 CRZ_INFO.CHKSUM is the inverted sum of the first seven bytes, with the two event bits left out of
