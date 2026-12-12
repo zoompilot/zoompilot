@@ -359,9 +359,24 @@ the bits through 9 of 11 decel overrides (`analyze_gas_override.py`, 576 stock s
 
 CAM_EMPTY (0x21d) leaves its idle 0x7f status only while the camera is actively showing the
 collision display (route 0000004d t+213; zero episodes in 50 h of stock cruising), so
-`stockFcw` is derived from it together with the DBC-named CAM_PEDESTRIAN warning bits. Upstream
-maps no alert to stockFcw for Mazda. `stockAeb` stays unmapped because no candidate signal has
-ever activated.
+`stockFcw` is derived from it together with the DBC-named CAM_PEDESTRIAN warning bits.
+
+`stockFcw` also takes the radar's pre-collision warning: CRZ_CTRL FCW_DISPLAY (46|4) = 3 with
+FCW_ALARM (51|4) = 7 or 8, the Mazda 6 radar's warning values. In about 100 h of logs (the 81 h
+stock corpus and drives 000001a5 to 000001a9) it came 5 times, 0.05 to 1 s each, at 9 to 15 m/s,
+with cruise on or off and the driver or ACC braking right after; the two fields never moved
+alone. 46|4 is 7 on every cruise cancel and 51|4 is 1 for the hands-off echo and 6 with the
+disengage alert, so neither alone is the warning.
+
+`stockAeb` is the radar's emergency braking (CRZ_INFO SBS_DECEL_LEVEL 7|6 or SBS_ACTIVE 53, the
+Mazda 6 radar's fields) or the camera's brake request (CAM_PEDESTRIAN BRAKE_REQUEST, byte 0 bit 3,
+which the Mazda 6 brake ECU reads). None of them was ever set in any log, so the mapping rests on
+the firmware. The radar is not read under the teardown, which silences it.
+
+Upstream shows nothing for stockFcw. On a Mazda it raises openpilot's own FCW alert ("BRAKE! Risk
+of Collision", car_specific.py), since the radar's warning comes with no model or planner warning
+beside it (route 000001a8 t=416.4). stockAeb shows upstream's "BRAKE! Stock AEB" alert. Neither
+disengages or changes the braking.
 
 ### The car's emergency braking under the race
 
