@@ -821,6 +821,30 @@ off. Under the race:
 The teardown keeps the original behaviour. On the car
 pending.
 
+### The brake dead zone
+
+The PCM asks the DSC to brake once the cruise request is 0.15 m/s2 under what the car makes
+coasting in its gear on this road (PX2G firmware, `mazda_re/modules/pcm/brake_path_2026-12-11`,
+section 1). Between that coast line and the brake start a request changes nothing: the engine is
+already at its minimum and no brake is asked for. A plan that eases down through the band at
+-0.5 m/s3 spends 0.3 s in it, and the DSC then takes a median 0.58 s (0.34 s at best) to brake.
+
+The coast line is the PCM's vehicle model, not a table: fuel-cut engine drag (fitted at -30 Nm;
+-8 Nm below 1150 rpm, one event) through the gear and final drive, less road load, over the
+effective mass, faded to 0 between 20 and 2 km/h and low-passed 100 ms, less the PCM's disturbance
+term, modelled as the accelerometer (0x78) less the wheel accel, low-passed 0.5 s and held through
+DSC braking and gear shifts and the 2 s after. Replayed against 11 segments it agrees with the
+PCM's brake request on 98.5% of engaged frames, places 15 of 15 brake starts within 1 s, and puts
+the start threshold within 0.04 m/s2 at the median and 0.14 at p90 of the logged one. That fit is
+in-sample: the 12 driving starts it was tuned on are the ones it was checked on.
+
+So under the race opendbc's `coast.py` computes the line every frame and the fork logs it as
+`carStateSP.zoompilot.coastModel` (coast, brakeLine, grade, gear, fuel cut, observer held). The
+controller does not use it. The intended use, once fresh drives confirm the line: when the plan's
+trajectory stays under the brake line for the next ~0.5 s, step the command across the band in one
+or two frames instead of easing through it, then follow the plan. A brief dip must not step: it
+would start a brake episode that needs the release, and re-arm the PCM's 3 s window after one.
+
 ### The resume button
 
 Under openpilot longitudinal the hold is released in-protocol (stop bits drop, RESUME_UNLATCHING

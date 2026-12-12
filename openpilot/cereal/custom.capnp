@@ -715,6 +715,26 @@ struct CarStateZP @0xc879af11c43cb400 {
   # distance buttons itself while openpilot drives (Mazda's live radar under the radar race); 0
   # where it does not, or while it shows none. selfdrived sets the personality from it.
   stockGapBars @6 :UInt8;
+  # The PCM's coast line on a car whose carstate models it (Mazda under the radar race, opendbc
+  # car/mazda/coast.py). Logged only: nothing reads it on the car yet. Default on every other car.
+  coastModel @7 :CoastModel;
+
+  struct CoastModel {
+    # a known gear: the line below means something
+    valid @0 :Bool;
+    # coasting accel in this gear on a level road, before the low-speed fade and the filter, m/s2
+    coastFlat @1 :Float32;
+    # the PCM's disturbance term as modelled: the accelerometer less the wheel accel, low-passed and
+    # held through braking and shifts; subtracted from the coast (positive uphill), m/s2
+    grade @2 :Float32;
+    # the accel the car makes coasting on this road: the line, m/s2
+    coast @3 :Float32;
+    # the cruise request under which the PCM asks the DSC to brake (coast less 0.15), m/s2
+    brakeLine @4 :Float32;
+    gear @5 :UInt8;
+    fuelCut @6 :Bool;
+    observerFrozen @7 :Bool;
+  }
 
   enum IcbmActivation {
     unset @0;

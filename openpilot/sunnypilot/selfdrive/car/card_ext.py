@@ -48,6 +48,22 @@ def fill_angle_eps(angle_eps, car_state, controller) -> None:
   angle_eps.firmwareBuild, angle_eps.firmwareCalId = (int(firmware[0]) & 0xFF, int(firmware[1]) & 0xFFFF) if firmware else (0, 0)
 
 
+def fill_coast_model(coast_model, car_state) -> None:
+  """CarStateZP.coastModel from a carstate that models the PCM's coast line (coast is not None); untouched
+  otherwise. Read by attribute: nothing brand-specific is imported here."""
+  coast = getattr(car_state, "coast", None)
+  if coast is None:
+    return
+  coast_model.valid = bool(coast.valid)
+  coast_model.coastFlat = float(coast.coast_flat)
+  coast_model.grade = float(coast.grade)
+  coast_model.coast = float(coast.coast)
+  coast_model.brakeLine = float(coast.brake_line)
+  coast_model.gear = int(coast.gear) & 0xFF
+  coast_model.fuelCut = bool(coast.fuel_cut)
+  coast_model.observerFrozen = bool(coast.observer_frozen)
+
+
 class CardExt:
   """sunnypilot's per-frame hooks into card, one object so card.py carries one-line call sites.
 
@@ -85,6 +101,8 @@ class CardExt:
     CS_SP.zoompilot.lkasArming = bool(getattr(self.car_state, "lkas_arming", False))
     # an angle EPS's state, on the brands whose carstate has one
     fill_angle_eps(CS_SP.zoompilot.angleEps, self.car_state, self.controller)
+    # the PCM's coast line, on the brands whose carstate models it (logged only)
+    fill_coast_model(CS_SP.zoompilot.coastModel, self.car_state)
 
   @property
   def stock_ecu_state(self) -> StockEcuState:
