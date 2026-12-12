@@ -31,10 +31,12 @@ ACC_NOLONG_DESCRIPTION = tr_noop("This feature can only be used with zoompilot l
 ACC_PCMCRUISE_DISABLED_DESCRIPTION = tr_noop("This feature is not supported on this platform due to vehicle limitations.")
 ONROAD_ONLY_DESCRIPTION = tr_noop("Start the vehicle to check vehicle compatibility.")
 STOP_SIGN_DESCRIPTION = tr_noop("Come to a full stop at stop signs instead of the driving model's rolling stop, this far back " +
-                                "from the line zoompilot sees: 0 stops at the line, 5 ft (1.5 m) stops short of it, -3 ft " +
-                                "(-0.9 m) creeps 3 ft past. The stop is remembered after the sign leaves view. Red lights get the same " +
-                                "stop position and soft finish, and are let go the moment the light changes. Holds for 2 " +
-                                "seconds, then drives on. Below 49 mph (79 km/h). Always be ready to brake.")
+                                "from the line: 0 stops at the line, 5 ft (1.5 m) stops short of it, -3 ft (-0.9 m) creeps 3 ft " +
+                                "past. The stop is remembered after the sign leaves view. Behind a car at a sign, it waits, then " +
+                                "pulls up to the line once that car has gone. In slow queues (under 9 mph) it also stops closer " +
+                                "behind the car ahead, about 8 ft (2.5 m) instead of 13 ft (4 m). Red lights get the same stop " +
+                                "position and soft finish, and are let go the moment the light changes. Holds for 2 seconds, then " +
+                                "drives on. Below 49 mph (79 km/h). Always be ready to brake.")
 
 
 def stop_distance_label(ft: int) -> str:

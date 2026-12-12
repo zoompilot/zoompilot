@@ -775,7 +775,7 @@
               "key": "StopSignAssist",
               "widget": "toggle",
               "title": "Full Stop at Stop Signs",
-              "description": "Come to a full stop at stop signs instead of the driving model's rolling stop. The stop is remembered after the sign leaves view. Red lights get the same stop position and soft finish, and are let go the moment the light changes. Holds for 2 seconds, then drives on. Below 49 mph (79 km/h). Requires zoompilot longitudinal control. Always be ready to brake.",
+              "description": "Come to a full stop at stop signs instead of the driving model's rolling stop. The stop is remembered after the sign leaves view. Behind a car at a sign, it waits, then pulls up to the line once that car has gone. In slow queues (under 9 mph) it also stops closer behind the car ahead, about 8 ft (2.5 m) instead of 13 ft (4 m). Red lights get the same stop position and soft finish, and are let go the moment the light changes. Holds for 2 seconds, then drives on. Below 49 mph (79 km/h). Requires zoompilot longitudinal control. Always be ready to brake.",
               "enablement": [
                 {
                   "type": "capability",
@@ -788,7 +788,7 @@
               "key": "StopSignDistance",
               "widget": "option",
               "title": "Stop Position",
-              "description": "How far back from the line zoompilot sees to stop. 0 stops at the line, 5 stops 5 ft (1.5 m) short of it, -3 creeps 3 ft (0.9 m) past it.",
+              "description": "How far back from the line to stop. 0 stops at the line, 5 stops 5 ft (1.5 m) short of it, -3 creeps 3 ft (0.9 m) past it.",
               "min": -3,
               "max": 5,
               "step": 1,

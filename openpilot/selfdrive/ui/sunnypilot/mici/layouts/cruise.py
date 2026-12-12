@@ -83,7 +83,8 @@ class CruiseLayoutMici(NavScroller):
                                      switch=Switch("StopSignAssist", False, tr("off")),
                                      description=tr("Full stops instead of rolling through, this far back from the line.\n" +
                                                     "0 stops at it, 5 ft stops short, -3 ft creeps 3 ft past.\n" +
-                                                    "Remembers the stop after the sign leaves view."))
+                                                    "Remembers the stop after the sign leaves view.\n" +
+                                                    "In slow queues, stops closer behind the car ahead."))
     self._custom_acc_btn = BigButtonSP(tr("custom increments"))
     self._speed_limit_btn = BigButtonSP(tr("speed limit"))
 
