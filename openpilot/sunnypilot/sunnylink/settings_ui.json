@@ -708,15 +708,15 @@
               "key": "MazdaRadarMode",
               "widget": "multiple_button",
               "title": "Radar Method",
-              "description": "Radar Disable: the default, tested method. Vision only. Radar Beta: keeps the radar on for leads. Less tested. Changes only while the car is off.",
+              "description": "Radar Disabled: the default, tested method. Vision only. Radar Active: keeps the radar on for leads. Beta, less tested. Changes only while the car is off.",
               "options": [
                 {
                   "value": 0,
-                  "label": "Radar Disable"
+                  "label": "Radar Disabled (default)"
                 },
                 {
                   "value": 1,
-                  "label": "Radar Beta"
+                  "label": "Radar Active (BETA)"
                 }
               ],
               "visibility": [

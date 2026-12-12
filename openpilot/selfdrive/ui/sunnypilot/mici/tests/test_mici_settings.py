@@ -1205,7 +1205,7 @@ class TestAlphaLongitudinalPanelMici:
     params.remove("MazdaRadarMode")
     toggles = AlphaLongitudinalTogglesMici()
     toggles.refresh()
-    assert toggles._radar_mode_toggle.value == "radar disable"
+    assert toggles._radar_mode_toggle.value == "disabled (default)"
 
   @pytest.mark.parametrize("engaged", [False, True])
   def test_radar_mode_locks_while_engaged_and_cycles_onroad(self, params, monkeypatch, engaged):
@@ -1221,11 +1221,11 @@ class TestAlphaLongitudinalPanelMici:
       return
     toggle = toggles._radar_mode_toggle
     toggle._handle_mouse_release(None)  # a tap
-    assert toggle.value == "radar beta" and params.get("MazdaRadarMode") == 1
+    assert toggle.value == "active (BETA)" and params.get("MazdaRadarMode") == 1
     # card reads it at the car start: onroad the change cycles onroad
     assert params.get_bool("OnroadCycleRequested")
     toggle._handle_mouse_release(None)
-    assert toggle.value == "radar disable" and params.get("MazdaRadarMode") == 0
+    assert toggle.value == "disabled (default)" and params.get("MazdaRadarMode") == 0
 
 class TestOverriddenToggles:
   """A toggle another setting overrides draws a grey pill; one only locked onroad keeps its green one."""

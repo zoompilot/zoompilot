@@ -40,10 +40,10 @@ class AlphaLongitudinalToggles:
     # start; onroad a change cycles onroad after any radar hand-back. Live only with alpha long on.
     self._radar_mode = multiple_button_item_sp(
       title=lambda: tr("Radar Method"),
-      description=lambda: tr("Radar Disable: the default, tested method. Vision only.<br>" +
-                             "Radar Beta: keeps the radar on for leads. Less tested.<br>" +
+      description=lambda: tr("Radar Disabled: the default, tested method. Vision only.<br>" +
+                             "Radar Active: keeps the radar on for leads. Beta, less tested.<br>" +
                              "Changes only while disengaged."),
-      buttons=[lambda: tr("Radar Disable"), lambda: tr("Radar Beta")], button_width=300,
+      buttons=[lambda: tr("Radar Disabled (default)"), lambda: tr("Radar Active (BETA)")], button_width=500,
       selected_index=RADAR_MODE_TEARDOWN, param=RADAR_MODE_PARAM, inline=False,
       # buttons in RADAR_MODE_* order: the index is the stored value
       callback=lambda i: ui_state.set_car_setup_param(RADAR_MODE_PARAM, i))

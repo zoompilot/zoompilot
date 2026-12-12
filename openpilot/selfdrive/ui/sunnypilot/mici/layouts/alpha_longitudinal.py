@@ -34,10 +34,10 @@ class AlphaLongitudinalTogglesMici:
     # being proven), on the PCM classes the race is offered on. card reads it at the car start, so onroad a change
     # cycles onroad, after any radar hand-back. Live only with alpha long on, as it only applies then.
     # options in RADAR_MODE_* order: the toggle stores the index
-    self._radar_mode_toggle = BigMultiParamToggleSP(tr("method"), RADAR_MODE_PARAM, [tr("radar disable"), tr("radar beta")],
+    self._radar_mode_toggle = BigMultiParamToggleSP(tr("method"), RADAR_MODE_PARAM, [tr("disabled (default)"), tr("active (BETA)")],
                                                     select_callback=lambda _: ui_state.request_car_setup_cycle(),
-                                                    description=tr("radar disable: the default, tested method. Vision only.\n" +
-                                                                   "radar beta: keeps the radar on for leads. Less tested.\n" +
+                                                    description=tr("radar disabled: the default, tested method. Vision only.\n" +
+                                                                   "radar active: keeps the radar on for leads. Beta, less tested.\n" +
                                                                    "Changes only while disengaged."))
 
     self._refresh_toggles = (
