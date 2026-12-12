@@ -30,10 +30,10 @@ against it, so no lead is followed closer than the stock cruise's gap.
 """
 import numpy as np
 
+from opendbc.car import rate_limit
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE
-from openpilot.sunnypilot.selfdrive.controls.lib.radar_stop import AGREE_TOL, sensors_agree
-from openpilot.sunnypilot.selfdrive.controls.lib.stock_follow import STOCK_STOP_DISTANCE, stock_t_follow
+from openpilot.sunnypilot.selfdrive.controls.lib.radar_stop import AGREE_TOL, sensors_agree, stock_stop_bonus
+from openpilot.sunnypilot.selfdrive.controls.lib.stock_follow import stock_t_follow
 
 AGREE_FRAC = 0.1  # of dRel: how much farther the radar may read than the camera, above AGREE_TOL
 HOLD_S = 1.0  # s a dropout or a same-track disagreement keeps the room
@@ -42,30 +42,32 @@ LOSE_RATE = 1.0  # m/s: gone in 2 s
 ROOM_FADE_V = (3., 6.)  # m/s of the slower of the car and its leads: none at the first, all from the second
 
 
+def agreed(leads, model_leads) -> bool:
+  """Every lead radarState reports is radar matched and agrees with its camera lead."""
+  pairs = [(lead, model_leads[i] if len(model_leads) > i else None) for i, lead in enumerate(leads) if lead.present]
+  return bool(pairs) and all(sensors_agree(lead, model_lead, max(AGREE_TOL, AGREE_FRAC * lead.dRel)) for lead, model_lead in pairs)
+
+
 class StockGap:
   def __init__(self, brand: str, dt: float = DT_MDL):
     self.brand = brand
-    self.max_room = max(0.0, STOP_DISTANCE - STOCK_STOP_DISTANCE.get(brand, STOP_DISTANCE))
+    self.max_room = stock_stop_bonus(brand)
     self.dt = dt
     self.room = 0.0
     self.since_agreed = HOLD_S
     self.track = -1  # the radar track leadOne last agreed on
     self.t_follow: float | None = None
 
-  def _agreed(self, radar_state, model_leads) -> bool:
-    leads = [(lead, model_leads[i] if len(model_leads) > i else None)
-             for i, lead in enumerate((radar_state.leadOne, radar_state.leadTwo)) if lead.present]
-    return bool(leads) and all(sensors_agree(lead, model_lead, max(AGREE_TOL, AGREE_FRAC * lead.dRel)) for lead, model_lead in leads)
-
   def update(self, gap_bars: int, v_ego: float, radar_state, model_leads, stop_bonus) -> float | None:
     """The follow time for the solver, or None to keep the personality's."""
     t = stock_t_follow(self.brand, gap_bars, v_ego)
-    lead = radar_state.leadOne
+    leads = (radar_state.leadOne, radar_state.leadTwo)
+    lead = leads[0]
     if t is None or self.max_room == 0.0:
       self.room, self.since_agreed, self.t_follow = 0.0, HOLD_S, t
       return t
 
-    if self._agreed(radar_state, model_leads):
+    if agreed(leads, model_leads):
       self.since_agreed, self.track = 0.0, lead.radarTrackId
     elif lead.present and (not lead.radar or lead.radarTrackId == self.track):
       self.since_agreed += self.dt
@@ -74,9 +76,9 @@ class StockGap:
 
     target = 0.0
     if self.since_agreed < HOLD_S:
-      v_slowest = min([v_ego] + [l.vLead for l in (lead, radar_state.leadTwo) if l.present])
+      v_slowest = min([v_ego] + [l.vLead for l in leads if l.present])
       target = self.max_room * float(np.interp(v_slowest, ROOM_FADE_V, [0.0, 1.0]))
-    self.room = min(max(target, self.room - LOSE_RATE * self.dt), self.room + EARN_RATE * self.dt)
+    self.room = rate_limit(target, self.room, -LOSE_RATE * self.dt, EARN_RATE * self.dt)
 
     room = max(0.0, self.room - float(np.max(stop_bonus)))
     self.t_follow = t - room / max(v_ego, ROOM_FADE_V[0])

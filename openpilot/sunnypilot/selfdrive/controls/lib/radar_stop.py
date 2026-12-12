@@ -34,6 +34,7 @@ on any failed check.
 """
 import numpy as np
 
+from opendbc.car import rate_limit
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
@@ -111,5 +112,5 @@ class RadarStopBonus:
       else:
         continue
       step = rate * self.dt
-      self.bonus[i] = min(max(target, self.bonus[i] - step), self.bonus[i] + step)
+      self.bonus[i] = rate_limit(target, self.bonus[i], -step, step)
     return self.bonus
