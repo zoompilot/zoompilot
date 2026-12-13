@@ -1,3 +1,34 @@
+zoompilot v2026.12.13
+=====================
+* Mazda alpha longitudinal: new Radar Method setting, Radar Active (BETA)
+  * Keeps radar enabled with longitudinal. Radar Disabled stays the default until better tested.
+  * Ready the moment the car starts, no wait to initialize.
+  * Four following distances, set with the dash's distance bars and tuned to match stock MRCC.
+  * 1 bar is the aggressive personality, 2 standard, 3 and 4 relaxed.
+  * Below 7 mph, creeps from openpilot's 6 m stop to MRCC's 4 m behind a stopped car.
+  * The radar's collision warning and emergency braking show on the comma screen.
+  * Emergency braking (AEB) is not validated yet, but I expect it to work.
+  * Syncs dash with openpilot's lead car detection.
+* Mazda alpha longitudinal, either radar method
+  * Smoother gas and braking, from decoding the engine computer and brake controller firmwares.
+  * Smoother into and out of Auto Hold.
+  * The camera's Smart City Brake Support (SCBS) warning shows on the comma screen.
+  * Alerts when the car drops out of cruise on its own.
+* Mazda angle steering EPS firmware (experimental)
+  * Developer settings has an EPS firmware page to back up, flash and restore the EPS.
+  * Flashes angle EPS V4 on supported EPS units; restore puts the stock firmware back.
+* Synced with openpilot and sunnypilot of 2026-12-11.
+* openpilot
+  * Lane change no longer starts on its own when you engage with a hand already pushing the wheel.
+  * comma 4: stays on the home screen after a quick restart of the car; home and camera swipe is back to its old speed.
+  * comma 3X: driving personality descriptions fixed.
+* sunnypilot
+  * Holds a stop steadily instead of letting go on a brief blip in the plan.
+  * Torque steering options only show on cars that steer by torque.
+* jetlink
+  * Faster and more reliable model downloads, with better progress display and a cancel button.
+  * Models keep downloading while you drive, on Wi-Fi or cellular.
+
 zoompilot v2026.12.09-24
 ========================
 * Synced with openpilot of 2026-12-04 and sunnypilot of 2026-12-03; updating installs AGNOS 20.8.
