@@ -13,10 +13,8 @@ name: zoompilot tests
 on:
   push:
     branches:
-      - danger-unstable
       - develop
-      - danger-next
-      - danger-radar-race
+      - unstable-danger
   pull_request:
   workflow_dispatch:
 
