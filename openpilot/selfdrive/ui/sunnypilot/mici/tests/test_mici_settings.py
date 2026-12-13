@@ -1166,14 +1166,13 @@ class TestAlphaLongitudinalPanelMici:
     assert cruise._alpha_long._alpha_long_toggle.is_visible == alpha_visible
     assert cruise._alpha_long._set_speed_toggle.is_visible == assist_visible
 
-  @pytest.mark.parametrize(("brand", "alpha", "race_pcm", "lost", "visible"), [
-    ("mazda", True, True, "", True),
-    ("mazda", True, False, "", True),  # unverified: offered until the race loses on it
-    ("mazda", True, False, "PYFB-188K2-A", False),
-    ("mazda", False, True, "", False),  # no alpha long on this car
-    ("toyota", True, True, "", False),
+  @pytest.mark.parametrize(("brand", "alpha", "race_pcm", "visible"), [
+    ("mazda", True, True, True),
+    ("mazda", True, False, True),  # unverified: offered too
+    ("mazda", False, True, False),  # no alpha long on this car
+    ("toyota", True, True, False),
   ])
-  def test_radar_method_shows_where_the_race_is_offered(self, params, monkeypatch, brand, alpha, race_pcm, lost, visible):
+  def test_radar_method_shows_where_the_race_is_offered(self, params, monkeypatch, brand, alpha, race_pcm, visible):
     from opendbc.car.structs import car
     from openpilot.cereal import custom
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici
@@ -1183,7 +1182,6 @@ class TestAlphaLongitudinalPanelMici:
                                                                   carFw=[{'ecu': 'engine', 'fwVersion': b'PX2G-188K2-H' if race_pcm else b'PYFB-188K2-A'}]))
     monkeypatch.setattr(ui_state, "CP_SP", custom.CarParamsSP.new_message())
     monkeypatch.setattr(ui_state, "is_release", False)
-    params.put("MazdaRaceLostPcm", lost, block=True)
     toggles = AlphaLongitudinalTogglesMici()
     toggles.update_state()
     assert toggles._radar_mode_toggle.is_visible == visible

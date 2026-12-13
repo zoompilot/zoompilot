@@ -38,19 +38,16 @@ def test_moved_switches_appear_once(params):
   assert alpha.items == [alpha._alpha_long_toggle, alpha._radar_mode, alpha._set_speed_toggle]
 
 
-@pytest.mark.parametrize(("brand", "pcm", "lost", "visible"), [
-  ("mazda", b'PX2G-188K2-H', "", True),
-  ("mazda", b'PYFB-188K2-A', "", True),  # unverified: offered until the race loses on it
-  ("mazda", b'PYFB-188K2-A', "PYFB-188K2-A", False),
-  ("mazda", b'PX2G-188K2-H', "PX2G-188K2-H", True),  # a verified part is never turned off
-  ("toyota", b'PX2G-188K2-H', "", False),
+@pytest.mark.parametrize(("brand", "pcm", "visible"), [
+  ("mazda", b'PX2G-188K2-H', True),
+  ("mazda", b'PYFB-188K2-A', True),  # unverified: offered too, with the note
+  ("toyota", b'PX2G-188K2-H', False),
 ])
-def test_radar_method_shows_where_the_race_is_offered(params, monkeypatch, brand, pcm, lost, visible):
+def test_radar_method_shows_where_the_race_is_offered(params, monkeypatch, brand, pcm, visible):
   from opendbc.car.structs import car
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
   from openpilot.selfdrive.ui.ui_state import ui_state
 
-  params.put("MazdaRaceLostPcm", lost, block=True)
   monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand=brand, alphaLongitudinalAvailable=True,
                                                                 carFw=[{'ecu': 'engine', 'fwVersion': pcm}]))
   alpha = AlphaLongitudinalToggles()

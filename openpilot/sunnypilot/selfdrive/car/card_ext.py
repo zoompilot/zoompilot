@@ -103,8 +103,6 @@ class CardExt:
     fill_angle_eps(CS_SP.zoompilot.angleEps, self.car_state, self.controller)
     # the PCM's coast line, on the brands whose carstate models it (logged only)
     fill_coast_model(CS_SP.zoompilot.coastModel, self.car_state)
-    # a lost radar race this drive, on the brands that race the radar
-    CS_SP.zoompilot.radarRaceLost = bool(getattr(self.car_state, "race_lost", False))
 
   @property
   def stock_ecu_state(self) -> StockEcuState:

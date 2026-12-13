@@ -8,7 +8,7 @@ The alpha switch, on a Mazda how alpha long takes the car (radar teardown or rad
 modes that run on openpilot longitudinal control, at the top of the tizi Cruise panel.
 Developer drops its copy of the alpha switch (DeveloperLayoutSP) so it appears once.
 """
-from opendbc.sunnypilot.car.mazda.long_mode import RACE_LOST_PARAM, RADAR_MODE_PARAM, RADAR_MODE_TEARDOWN, race_offered, race_verified
+from opendbc.sunnypilot.car.mazda.long_mode import RADAR_MODE_PARAM, RADAR_MODE_TEARDOWN, race_offered, race_verified
 from openpilot.selfdrive.ui.sunnypilot.longitudinal_mode import longitudinal_reachable
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
@@ -38,7 +38,6 @@ class AlphaLongitudinalToggles:
 
     # Mazda, wherever the race is offered (long_mode.race_offered): radar teardown (the default) or the race, read at
     # the car start; onroad a change cycles onroad after any radar hand-back. Live only with alpha long on.
-    self._race_lost_pcm = ui_state.params.get(RACE_LOST_PARAM)
     self._radar_mode = multiple_button_item_sp(
       title=lambda: tr("Radar Method"),
       description=lambda: tr("Radar Disabled: the default, tested method. Vision only.<br>" +
@@ -70,7 +69,7 @@ class AlphaLongitudinalToggles:
     CP = ui_state.CP
     has_long = CP is not None and ui_state.has_longitudinal_control
     self._alpha_long_toggle.set_visible(CP is not None and CP.alphaLongitudinalAvailable)
-    self._radar_mode.set_visible(CP is not None and race_offered(CP, self._race_lost_pcm))
+    self._radar_mode.set_visible(CP is not None and race_offered(CP))
     self._set_speed_toggle.set_visible(longitudinal_reachable(ui_state))
     # alpha off: locked, keeping its value
     self._set_speed_toggle.action_item.set_enabled(has_long)
@@ -78,14 +77,13 @@ class AlphaLongitudinalToggles:
   def refresh(self):
     for key, item in self._refresh_toggles:
       item.action_item.set_state(ui_state.params.get_bool(key))
-    self._race_lost_pcm = ui_state.params.get(RACE_LOST_PARAM)
 
   @staticmethod
   def _unverified_note() -> str:
     CP = ui_state.CP
     if CP is None or race_verified(CP):
       return ""
-    return "<br>" + tr("Radar Active is untested on this engine computer and turns itself off if the car does not take it.")
+    return "<br>" + tr("Radar Active is untested on this engine computer.")
 
   @staticmethod
   def _confirm(item, callback) -> None:
