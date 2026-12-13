@@ -90,12 +90,14 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     v_cruise, self.output_a_target = LongitudinalPlannerSP.update_targets(self, sm, self.v_desired_filter.x, self.output_a_target, v_cruise)
 
     self.mpc.set_weights(prev_accel_constraint, personality=personality)
+    stop_bonus = LongitudinalPlannerSP.radar_stop_bonus(self, sm, v_ego)
+    t_follow = LongitudinalPlannerSP.stock_t_follow(self, sm, v_ego, stop_bonus)
     if self.CP.openpilotLongitudinalControl:
       self.mpc.set_cur_state(self.v_desired_filter.x, self.output_a_target)
-      self.mpc.update(sm['modelV2'], sm['radarState'], personality=personality)
+      self.mpc.update(sm['modelV2'], sm['radarState'], personality=personality, t_follow=t_follow, stop_bonus=stop_bonus)
     else:
       self.mpc.set_cur_state(v_ego, sm['carState'].aEgo)
-      self.mpc.update(None, sm['radarState'], personality=personality)
+      self.mpc.update(None, sm['radarState'], personality=personality, t_follow=t_follow, stop_bonus=stop_bonus)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)

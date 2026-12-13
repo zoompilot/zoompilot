@@ -12,6 +12,7 @@ from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR, UNSUPPORTED_LONGITUDI
 from opendbc.car.subaru.values import CAR as SUBARU_CAR, SubaruFlags
 from opendbc.car.toyota.values import CAR as TOYOTA_CAR, ToyotaFlags
 from opendbc.sunnypilot.car.interfaces import has_bsm, has_speed_limit
+from opendbc.sunnypilot.car.mazda.long_mode import race_offered
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
@@ -47,6 +48,7 @@ CAPABILITY_FIELDS = (
   "subaru_has_sng",
   "hyundai_alpha_long_available",
   "toyota_tss2",
+  "mazda_race_offered",
   "custom_model_active",
 )
 
@@ -72,6 +74,7 @@ CAPABILITY_LABELS: dict[str, str] = {
   "subaru_has_sng": "Subaru Stop-and-Go available",
   "hyundai_alpha_long_available": "Hyundai Alpha Longitudinal available",
   "toyota_tss2": "Toyota TSS2 platform",
+  "mazda_race_offered": "Mazda radar method choice (PW8G or PX2 PCM)",
   "custom_model_active": "Non-Default model selected",
 }
 
@@ -93,6 +96,7 @@ CAR_CAPABILITY_FIELDS = (
   "subaru_has_sng",
   "hyundai_alpha_long_available",
   "toyota_tss2",
+  "mazda_race_offered",
 )
 
 # Explicit defaults for non-boolean capability fields
@@ -188,6 +192,7 @@ def generate_capabilities(params: Params | None = None) -> dict:
     try:
       CP = messaging.log_from_bytes(CP_bytes, car.CarParams)
       caps["alpha_long_available"] = bool(CP.alphaLongitudinalAvailable)
+      caps["mazda_race_offered"] = race_offered(CP)
       if CP.alphaLongitudinalAvailable:
         caps["has_longitudinal_control"] = params.get_bool("AlphaLongitudinalEnabled")
       else:

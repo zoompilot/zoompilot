@@ -23,9 +23,10 @@ AudibleAlert = structs.CarControl.HUDControl.AudibleAlert
 AlertSize = log.SelfdriveState.AlertSize
 
 
-def cs_sp(farther: bool = False, stock_ecu: str = "notNeeded"):
+def cs_sp(farther: bool = False, stock_ecu: str = "notNeeded", gap_bars: int = 0):
   msg = messaging.new_message('carStateSP').carStateSP
   msg.zoompilot.distanceFarther = farther
+  msg.zoompilot.stockGapBars = gap_bars
   msg.zoompilot.stockEcu = stock_ecu
   return msg
 
@@ -57,11 +58,12 @@ class Selfdrived:
     self.icbm = FakeICBM()
     self.events, self.events_sp = Events(), EventsSP()
 
-  def step(self, CS=None, farther: bool = False) -> None:
+  def step(self, CS=None, farther: bool = False, gap_bars: int = 0) -> None:
     CS = CS or car_state()
     self.events.clear()
     self.events_sp.clear()
-    self.personality = self.zp.update(CS, cs_sp(farther, self.stock_ecu), self.events, self.events_sp, self.icbm, self.personality)
+    self.personality = self.zp.update(CS, cs_sp(farther, self.stock_ecu, gap_bars), self.events, self.events_sp, self.icbm,
+                                      self.personality)
     if self.zp.CP.openpilotLongitudinalControl:
       if any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents) and self.zp.gap_release_steps:
         self.personality = (self.personality - 1) % 3
@@ -182,6 +184,83 @@ class TestSpeedAssistSwitch:
     for text in ("Speed Assist Off", "Speed Assist On"):
       sd.hold_gap(DISTANCE_LONG_PRESS + 5)
       assert alert(None, None, None, False, 0, None).alert_text_1 == text
+
+
+class TestStockGapBars:
+  """Where the stock cruise keeps hearing the wheel's distance buttons (Mazda's live radar under
+  the radar race), its bars on the dash are the one setting: the personality follows them and the
+  buttons step nothing here."""
+
+  @pytest.mark.parametrize("bars, personality", [(1, 0), (2, 1), (3, 2), (4, 2)])
+  def test_the_personality_follows_the_bars(self, bars, personality):
+    sd = Selfdrived()
+    sd.personality = (personality + 1) % 3
+    sd.step(gap_bars=bars)
+    assert sd.personality == personality
+    assert sd.params.values['LongitudinalPersonality'] == personality
+
+  def test_the_first_bars_are_not_announced(self):
+    sd = Selfdrived()
+    sd.step(gap_bars=1)
+    assert sd.personality == 0
+    assert not sd.events.has(EventName.personalityChanged)
+
+  def test_a_press_is_announced_once(self):
+    sd = Selfdrived()
+    sd.step(gap_bars=2)
+    sd.step(gap_bars=1)
+    assert sd.personality == 0
+    assert sd.events.has(EventName.personalityChanged)
+    sd.step(gap_bars=1)
+    assert not sd.events.has(EventName.personalityChanged)
+
+  def test_the_two_longest_share_a_personality_quietly(self):
+    sd = Selfdrived()
+    sd.step(gap_bars=4)
+    sd.step(gap_bars=3)
+    assert sd.personality == 2
+    assert not sd.events.has(EventName.personalityChanged)
+
+  def test_the_buttons_step_nothing(self):
+    sd = Selfdrived()
+    sd.step(gap_bars=2)
+    sd.step(car_state(True), gap_bars=2)
+    sd.step(car_state(False), gap_bars=2)
+    assert sd.personality == 1
+    sd.step(farther=True, gap_bars=2)
+    sd.step(farther=False, gap_bars=2)
+    assert sd.personality == 1
+    assert not sd.events.has(EventName.personalityChanged)
+
+  def test_the_buttons_stay_the_dashs_while_its_bars_are_hidden(self):
+    sd = Selfdrived()
+    sd.step(gap_bars=2)
+    sd.step(car_state(True))
+    sd.step(car_state(False))
+    assert sd.personality == 1
+
+  def test_a_setting_made_elsewhere_goes_back_to_the_bars_quietly(self):
+    sd = Selfdrived()
+    sd.step(gap_bars=2)
+    sd.personality = 2
+    sd.step(gap_bars=2)
+    assert sd.personality == 1
+    assert not sd.events.has(EventName.personalityChanged)
+
+  def test_a_long_press_still_switches_speed_assist(self):
+    sd = Selfdrived()
+    sd.step(gap_bars=2)
+    sd.step(car_state(True), gap_bars=2)
+    for _ in range(DISTANCE_LONG_PRESS):
+      sd.step(gap_bars=2)
+    assert sd.params.values['ExperimentalModeSetSpeed'] is False
+    sd.step(car_state(False), gap_bars=2)
+    assert sd.personality == 1
+
+  def test_not_without_openpilot_longitudinal(self):
+    sd = Selfdrived(op_long=False)
+    sd.step(gap_bars=1)
+    assert sd.personality == 1
 
 
 class TestDistanceFarther:
