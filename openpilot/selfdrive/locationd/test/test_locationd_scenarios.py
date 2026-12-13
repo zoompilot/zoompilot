@@ -227,8 +227,9 @@ class TestLocationdScenarios(OpenpilotTestCase):
     """
     Test: consistent invalid cameraOdometry messages in the middle of the segment
     Expected Result:
-      - inputsOK: False from the second drop, True again ~10 secs after the last one
+      - inputsOK: False from the tenth drop, True again ~10 secs after the last one
     """
     _, replayed_data = run_scenarios(Scenario.CAMODO_CONSISTENT_DROPS)
-    assert np.diff(replayed_data['inputs_flag'])[500] == -1.0
-    assert np.diff(replayed_data['inputs_flag'])[709] == 1.0
+    # the 0.5 s invalid input limit (openpilot #39601): ten dropped frames to trip, not two
+    assert np.diff(replayed_data['inputs_flag'])[508] == -1.0
+    assert np.diff(replayed_data['inputs_flag'])[750] == 1.0

@@ -50,12 +50,12 @@ PORT_MODES = ('usb', 'ios')
 # (models.helpers.ACTIVE_BUNDLE_KEYS['chestnut'] and ModelFetcher's cache), and
 # select is where a pick is asked for by its ref, which jetlink writes for a
 # newer pick made on the server: the owner cannot import the model manager, so
-# they are written out here
-_Keys = namedtuple('_Keys', 'link offroad progress spec big_model catalog charge_phone select')
+# they are written out here. fetch is the comma's own download of the pick
+_Keys = namedtuple('_Keys', 'link offroad progress spec big_model catalog charge_phone select fetch')
 KEYS = _Keys(link='JetlinkLink', offroad='IsOffroad', progress='AcceleratorProgress', spec='JetlinkSpec',
              big_model='ModelManager_ActiveBundleChestnut',
              catalog='ModelManager_ModelsCache_Chestnut', charge_phone='JetlinkChargePhone',
-             select='ModelManager_DownloadRef')
+             select='ModelManager_DownloadRef', fetch='JetlinkFetch')
 
 _AGNOS = os.path.isfile('/AGNOS')
 
@@ -123,6 +123,18 @@ def _adapter_class():
       # running or in its ROM), so it never holds a chestnut as a host
       from openpilot.selfdrive.modeld.helpers import chestnut_present
       return chestnut_present()
+
+    def small_reset(self, small):
+      # stock modeld swaps each recurrent state with its next_ output every frame (openpilot
+      # #39534), so the state the next frame reads is either buffer of the pair: zero both.
+      # Stock's reset holds only the input_queues entries it saw before the first frame
+      names = ('input_queues', 'state_pairs', 'packed_input', 'outputs')
+      if not all(hasattr(small, name) for name in names):
+        return super().small_reset(small)
+      from jetlink.openpilot.warp import reset_queues
+      queues = [q for name, next_name in small.state_pairs.items()
+                for q in (small.input_queues[name], small.outputs[next_name])]
+      return reset_queues(queues, (small.packed_input,), getattr(small, 'prev_desire', None))
 
     def model_constants(self):
       # modeld_tinygrad reads modeld_v2's off the model

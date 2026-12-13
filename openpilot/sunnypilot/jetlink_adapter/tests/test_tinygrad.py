@@ -79,6 +79,26 @@ class TestSmallReset(OpenpilotTestCase):
       np.testing.assert_array_equal(packed, 0)
       np.testing.assert_array_equal(model.prev_desire, 0)
 
+  def test_stock_modelds_swapped_state_clears_whichever_buffer_is_read(self):
+    # modeld swaps each state with its next_ output after every frame (openpilot #39534): a
+    # reset captured before the first frame must clear the pair, at either parity
+    queues = {'state_img_q': state(5, 6, 2, 4, dtype=np.uint8), 'state_feat_q': state(8, 1, 16)}
+    pairs = {name: f'next_{name}' for name in queues}
+    outputs = {pairs[name]: state(*q.shape, dtype=q.numpy().dtype) for name, q in queues.items()}
+    packed = np.ones(64, np.uint8)
+    model = SimpleNamespace(input_queues={**queues, 'desire': state(8)}, state_pairs=pairs, packed_input=packed,
+                            outputs=outputs, prev_desire=np.ones(8))
+    reset = small_reset(model)
+    for frames in range(3):
+      for name, next_name in pairs.items():
+        model.input_queues[name], model.outputs[next_name] = model.outputs[next_name], model.input_queues[name]
+        model.input_queues[name].assign(7).realize()
+        model.outputs[next_name].assign(7).realize()
+      reset()
+      for name, next_name in pairs.items():
+        np.testing.assert_array_equal(model.input_queues[name].numpy(), 0, err_msg=f'{name} after {frames + 1} swaps')
+        np.testing.assert_array_equal(model.outputs[next_name].numpy(), 0)
+
   def test_a_modeld_v2_native_bundle(self):
     packed = np.ones(64, np.uint8)
     adapter = SimpleNamespace(is_native=True, input_queues={'state_img_q': state(5, 6, 2, 4, dtype=np.uint8)},
