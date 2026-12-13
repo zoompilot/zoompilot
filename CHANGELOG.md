@@ -2,6 +2,7 @@ zoompilot v2026.12.13
 =====================
 * Mazda alpha longitudinal: new Radar Method setting, Radar Active (BETA)
   * Keeps radar enabled with longitudinal. Radar Disabled stays the default until better tested.
+  * Also offered on CX-5s with PXFG and PW67 engine computers.
   * Ready the moment the car starts, no wait to initialize.
   * Four following distances, set with the dash's distance bars and tuned to match stock MRCC.
   * 1 bar is the aggressive personality, 2 standard, 3 and 4 relaxed.
