@@ -25,7 +25,7 @@ def _items(node):
 
 
 class TestRadarMethodRow(OpenpilotTestCase):
-  """sunnylink shows the radar method only where the device does: a Mazda on a PCM the race is offered on."""
+  """sunnylink shows the radar method only where the device does: a Mazda whose engine part the race is offered on."""
 
   @staticmethod
   def _caps(**cp):
@@ -40,12 +40,19 @@ class TestRadarMethodRow(OpenpilotTestCase):
   def test_follows_the_car(self):
     for brand, alpha, pcm, offered in [
       ("mazda", True, b'PX2G-188K2-H', True),
-      ("mazda", True, b'PYFB-188K2-A', False),
+      ("mazda", True, b'PYFB-188K2-A', True),  # unverified: offered until the race loses on it
       ("mazda", False, b'PX2G-188K2-H', False),
       ("toyota", True, b'PX2G-188K2-H', False),
     ]:
       caps = self._caps(brand=brand, alphaLongitudinalAvailable=alpha, carFw=[{'ecu': 'engine', 'fwVersion': pcm}])
       assert caps["mazda_race_offered"] is offered, (brand, alpha, pcm)
+
+  def test_hidden_once_the_race_lost_on_the_part(self):
+    Params().put("MazdaRaceLostPcm", "PYFB-188K2-A", block=True)
+    caps = self._caps(brand="mazda", alphaLongitudinalAvailable=True, carFw=[{'ecu': 'engine', 'fwVersion': b'PYFB-188K2-A'}])
+    assert caps["mazda_race_offered"] is False
+    caps = self._caps(brand="mazda", alphaLongitudinalAvailable=True, carFw=[{'ecu': 'engine', 'fwVersion': b'PYFB-188K2-B'}])
+    assert caps["mazda_race_offered"] is True
 
   def test_row_matches_the_device(self):
     with open(DEFINITION_PATH) as f:

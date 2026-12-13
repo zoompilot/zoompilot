@@ -718,6 +718,10 @@ struct CarStateZP @0xc879af11c43cb400 {
   # The PCM's coast line on a car whose carstate models it (Mazda under the radar race, opendbc
   # car/mazda/coast.py). Logged only: nothing reads it on the car yet. Default on every other car.
   coastModel @7 :CoastModel;
+  # The PCM took the radar's command over openpilot's, or froze, under the radar race at least once this
+  # drive (Mazda, opendbc carstate.race_lost); the cruise fault comes from it as accFaulted. On an engine
+  # part the race is not verified on, selfdrived stores the part and the race is not offered for it again.
+  radarRaceLost @8 :Bool;
 
   struct CoastModel {
     # a known gear: the line below means something

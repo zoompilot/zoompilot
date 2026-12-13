@@ -9,7 +9,7 @@ Set Speed Assist, at the top of the mici Cruise panel. Developer drops its
 copy of the alpha switch (DeveloperLayoutMiciSP) so it appears once.
 """
 from openpilot.selfdrive.ui.mici.layouts.settings.developer import AlphaLongConfirmPage
-from opendbc.sunnypilot.car.mazda.long_mode import RADAR_MODE_PARAM, race_offered
+from opendbc.sunnypilot.car.mazda.long_mode import RACE_LOST_PARAM, RADAR_MODE_PARAM, race_offered
 from openpilot.selfdrive.ui.mici.widgets.button import BigToggle
 from openpilot.selfdrive.ui.sunnypilot.longitudinal_mode import longitudinal_reachable
 from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import BigMultiParamToggleSP, BigParamControlSP
@@ -31,7 +31,7 @@ class AlphaLongitudinalTogglesMici:
                                                               "Long press home or hold the distance button to switch it."))
 
     # Mazda: silence the radar over UDS and stand in for it (teardown, the default) or race its frames (race, still
-    # being proven), on the PCM classes the race is offered on. card reads it at the car start, so onroad a change
+    # being proven), wherever the race is offered (long_mode.race_offered). card reads it at the car start, so onroad a change
     # cycles onroad, after any radar hand-back. Live only with alpha long on, as it only applies then.
     # options in RADAR_MODE_* order: the toggle stores the index
     self._radar_mode_toggle = BigMultiParamToggleSP(tr("radar"), RADAR_MODE_PARAM, [tr("disabled (default)"), tr("active (BETA)")],
@@ -45,6 +45,7 @@ class AlphaLongitudinalTogglesMici:
       ("ExperimentalModeSetSpeed", self._set_speed_toggle),
     )
     self.items = [self._alpha_long_toggle, self._radar_mode_toggle, self._set_speed_toggle]
+    self._race_lost_pcm = ui_state.params.get(RACE_LOST_PARAM)
 
     # onroad too, for devices powered only with the car on; never mid-engagement
     self._alpha_long_toggle.set_enabled(lambda: not ui_state.engaged)
@@ -61,12 +62,13 @@ class AlphaLongitudinalTogglesMici:
     self._set_speed_toggle.set_visible(longitudinal_reachable(ui_state))
     # alpha off: locked, keeping its value
     self._set_speed_toggle.set_superseded(not has_long)
-    self._radar_mode_toggle.set_visible(CP is not None and race_offered(CP) and not ui_state.is_release)
+    self._radar_mode_toggle.set_visible(CP is not None and race_offered(CP, self._race_lost_pcm) and not ui_state.is_release)
 
   def refresh(self):
     for key, item in self._refresh_toggles:
       item.set_checked(ui_state.params.get_bool(key))
     self._radar_mode_toggle.refresh()
+    self._race_lost_pcm = ui_state.params.get(RACE_LOST_PARAM)
 
   def _on_alpha_long(self, state: bool):
     if state:

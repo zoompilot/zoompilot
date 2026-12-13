@@ -10,6 +10,7 @@ from opendbc.car import structs
 
 from opendbc.car.chrysler.values import RAM_DT
 from opendbc.car.mazda.values import MazdaFlags, radar_teardown
+from opendbc.sunnypilot.car.mazda.long_mode import RACE_LOST_PARAM, RADAR_MODE_PARAM, RADAR_MODE_TEARDOWN, race_unverified_pcm
 from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.sunnypilot.mads.mads import SET_SPEED_BUTTONS
 from opendbc.sunnypilot.car.stock_ecu import ENGAGES_NORMALLY
@@ -68,6 +69,10 @@ class CarSpecificEventsSP:
     self.angle_drop_frames: list[int] = []         # the sender's drops within the window
     self.angle_drop_alert = False
     params = params or Params()
+    self.params = params
+    # Mazda radar race on an engine part it is not verified on: the part, stored at the first loss so the race is
+    # not offered for it again (long_mode.RACE_LOST_PARAM); "" anywhere else, or once stored
+    self.race_unverified_pcm = race_unverified_pcm(CP) if CP.brand == 'mazda' else ""
     # set by the stop that ended the last session; selfdrived starts fresh every session
     self.stock_cruise_failed = params.get_bool(FAILED_KEY)
     # an EPS flash or restore from the developer page that has not ended with the expected image
@@ -122,6 +127,12 @@ class CarSpecificEventsSP:
         events.add(EventName.steerTempUnavailable)
       if self.CP.steerControlType == structs.CarParams.SteerControlType.angle:
         self.update_angle_eps(CS_SP, events_sp)
+      if self.race_unverified_pcm and CS_SP.zoompilot.radarRaceLost:
+        # The PCM did not take the race (carstate.race_lost; the cruise fault says so now): from the next car start
+        # this part runs the teardown, and the settings no longer offer the race for it.
+        self.params.put_nonblocking(RACE_LOST_PARAM, self.race_unverified_pcm)
+        self.params.put_nonblocking(RADAR_MODE_PARAM, RADAR_MODE_TEARDOWN)
+        self.race_unverified_pcm = ""
       if self.CP.openpilotLongitudinalControl and not radar_teardown(self.CP):
         # The car dropping out of cruise on its own is silent otherwise: pcmDisable only chimes. At
         # a stop that means the brakes let go with nobody told (route 98673c0899e64dff/00000189
