@@ -81,6 +81,25 @@ class TestLagd(OpenpilotTestCase):
         params.put("CarParamsPrevRoute", CP.as_builder().to_bytes(), block=True)
         assert retrieve_initial_lag(params, CP) is None
 
+  def test_read_saved_params_other_steer_control_type(self):
+    # the same car steered another way (an angle EPS image switched to torque mode) is another plant
+    params = Params()
+
+    CP = get_test_car_params()
+    last_CP = CP.as_builder()
+    assert CP.steerControlType == car.CarParams.SteerControlType.torque
+    last_CP.steerControlType = car.CarParams.SteerControlType.angle
+
+    msg = messaging.new_message('lateralDelay')
+    msg.lateralDelay.lateralDelayEstimate = 0.2278
+    msg.lateralDelay.validBlocks = 28
+    msg.lateralDelay.status = log.LateralDelay.Status.estimated
+    msg.lateralDelay.version = VERSION
+    params.put("LiveDelay", msg.to_bytes(), block=True)
+    params.put("CarParamsPrevRoute", last_CP.to_bytes(), block=True)
+    assert retrieve_initial_lag(params, CP) is None
+    assert params.get("LiveDelay") is None
+
   def test_ncc(self):
     rng = np.random.default_rng()
     lag_frames = random.randint(1, 19)

@@ -1,0 +1,139 @@
+"""
+Copyright (c) 2026-, Zeph Leggett.
+
+This file is part of zoompilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+
+Read-only, keyless CCP backup of the KSD5 EPS through its running application (CRO 0x6B0, DTO 0x6B1),
+after sh2a-eps-emu mazda/flash/tools/ccp_eps_backup.py and the restart rule of ccp/eps_ccp_flash.py
+(ea4a458). Commands sent: CONNECT, GET_VERSION, EXCHANGE_ID, SET_MTA, UPLOAD, SHORT_UP. Every frame
+goes through CcpReader.send, which refuses any other command code (READ_ONLY).
+
+Reads are sequential UPLOADs of 5 bytes. UPLOAD advances MTA0 itself, so a lost reply is never resent
+in place: the read restarts with a SET_MTA, and SET_MTA is only sent where the application does not
+translate it (emulator, integration/ccp/RESULTS.md step 1):
+- 0x10000-0x3FFFF: with CAL locked the app turns SET_MTA there into 0x5xxxx; restart at 0xFF00 and read
+  through (sequential UPLOAD does not translate);
+- 0x5FC00-0x5FDFF: SET_MTA there yields a RAM pointer; restart at 0x5FB00 and read through.
+Every SET_MTA is followed by a SHORT_UP of the app's MTA0 word (0xFFF80014), which must read back the
+address that was set.
+"""
+CRO_ID, DTO_ID = 0x6B0, 0x6B1
+STATION = 0x1711
+CONNECT, SET_MTA, UPLOAD, SHORT_UP, EXCHANGE_ID, GET_VERSION = 0x01, 0x02, 0x04, 0x0F, 0x17, 0x1B
+READ_ONLY = frozenset({CONNECT, SET_MTA, UPLOAD, SHORT_UP, EXCHANGE_ID, GET_VERSION})
+RAM_MTA0 = 0xFFF80014
+ALIAS_LO, ALIAS_HI, ALIAS_RESTART = 0x10000, 0x40000, 0xFF00
+INDIRECT_LO, INDIRECT_HI, INDIRECT_RESTART = 0x5FC00, 0x5FE00, 0x5FB00
+CODE = (0x0, 0x60000)
+DATA = (0x80100000, 0x8000)
+DF_BLOCK = 0x800
+
+
+class CcpError(Exception):
+  pass
+
+
+class NoResponse(CcpError):
+  pass
+
+
+class Cancelled(CcpError):
+  pass
+
+
+def restart_address(want: int) -> int:
+  """Where a read that must continue at `want` may SET_MTA."""
+  if ALIAS_LO <= want < ALIAS_HI:
+    return ALIAS_RESTART
+  if INDIRECT_LO <= want < INDIRECT_HI:
+    return INDIRECT_RESTART
+  return want
+
+
+class CcpReader:
+  def __init__(self, transport, timeout_s: float = 0.1, retries: int = 3, log=None, cancelled=None):
+    self.t = transport
+    self.timeout_s, self.retries = timeout_s, retries
+    self.ctr = 0
+    self.log = log or (lambda msg: None)
+    self.cancelled = cancelled or (lambda: False)
+    self.restarts = 0
+
+  def send(self, body: bytes) -> int:
+    frame = bytearray((bytes(body) + bytes(8))[:8])
+    if frame[0] not in READ_ONLY:
+      raise CcpError(f"refusing CCP command {frame[0]:#04x}: this client is read-only")
+    if frame[0] in (UPLOAD, SHORT_UP) and frame[2] > 5:
+      raise CcpError("UPLOAD size > 5")
+    self.ctr = (self.ctr + 1) & 0xFF
+    frame[1] = self.ctr
+    while self.t.recv(0) is not None:   # drain stale replies
+      pass
+    self.t.send(CRO_ID, bytes(frame))
+    return self.ctr
+
+  def xfer(self, body, retries=None) -> bytes:
+    """One CRO, its CRM. retries: resend with a new counter after a timeout (idempotent commands only)."""
+    for _ in range(self.retries if retries is None else retries):
+      if self.cancelled():
+        raise Cancelled("cancelled")
+      c = self.send(body)
+      deadline = self.t.now() + self.timeout_s
+      while True:
+        left = deadline - self.t.now()
+        if left <= 0:
+          break
+        r = self.t.recv(left)
+        if r is None:
+          break
+        arb, d = r
+        if arb != DTO_ID or len(d) < 3 or d[0] != 0xFF or d[2] != c:
+          continue
+        if d[1] != 0:
+          raise CcpError(f"CCP command {body[0]:#04x} error {d[1]:#04x}")
+        return bytes(d)
+    raise NoResponse(f"no reply to CCP command {body[0]:#04x}")
+
+  def connect(self) -> None:
+    self.xfer([CONNECT, 0, STATION & 0xFF, STATION >> 8], retries=4)
+
+  def version(self):
+    d = self.xfer([GET_VERSION, 0, 2, 1])
+    return d[3], d[4]
+
+  def set_mta(self, addr: int) -> None:
+    self.xfer([SET_MTA, 0, 0, 0, *addr.to_bytes(4, "big")])
+    got = int.from_bytes(self.xfer([SHORT_UP, 0, 4, 0, *RAM_MTA0.to_bytes(4, "big")])[3:7], "big")
+    if got != addr:
+      raise CcpError(f"MTA0 reads back {got:#x} after SET_MTA {addr:#x}: address translation active")
+
+  def read(self, start: int, length: int, progress=None, max_restarts: int = 50) -> bytes:
+    """Sequential read of [start, start + length). progress(done, total) after every 4 KB."""
+    out = bytearray()
+    while len(out) < length:
+      want = start + len(out)
+      a = restart_address(want)
+      self.set_mta(a)
+      skip = want - a
+      try:
+        while len(out) < length:
+          if self.cancelled():
+            raise Cancelled("cancelled")
+          k = min(5, skip) if skip else min(5, length - len(out))
+          d = self.xfer([UPLOAD, 0, k], retries=1)
+          if skip:
+            skip -= k
+          else:
+            out += d[3:3 + k]
+            if progress and len(out) % 4096 < k:
+              progress(len(out), length)
+      except NoResponse:
+        self.restarts += 1
+        self.log(f"CCP: lost UPLOAD reply at {start + len(out):#x}, restart {self.restarts} from {restart_address(start + len(out)):#x}")
+        if self.restarts > max_restarts:
+          raise
+        continue
+    if progress:
+      progress(len(out), length)
+    return bytes(out)

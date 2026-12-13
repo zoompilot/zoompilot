@@ -28,6 +28,7 @@ class ControlsExt(ModelStateBase, ControlsLateralZP):
     self.params = params
     self._param_update_time: float = 0.0
     self.blinker_pause_lateral = BlinkerPauseLateral()
+    self.lat_active = False
     ControlsLateralZP.__init__(self, CP)
 
     cloudlog.info("controlsd_ext is waiting for CarParamsSP")
@@ -51,6 +52,10 @@ class ControlsExt(ModelStateBase, ControlsLateralZP):
         self.lat_delay = get_lat_delay(self.params, sm["lateralDelay"].lateralDelay)
 
       self._param_update_time = time.monotonic()
+
+  def get_lat_active(self, sm: messaging.SubMaster) -> bool:
+    self.lat_active = self._get_lat_active(sm)
+    return self.lat_active
 
   def _get_lat_active(self, sm: messaging.SubMaster) -> bool:
     if self.blinker_pause_lateral.update(sm['carState']):
@@ -100,6 +105,9 @@ class ControlsExt(ModelStateBase, ControlsLateralZP):
     CC_SP.intelligentCruiseButtonManagement.sendButton = icbm_src.sendButton
     CC_SP.intelligentCruiseButtonManagement.vTarget = icbm_src.vTarget
     CC_SP.zoompilot.icbmHold = sm['selfdriveStateSP'].zoompilot.icbmHold
+    # the plan's accel also while the driver's gas overrides, when controlsd's own output is zero: the
+    # Mazda radar race keeps the PCM on openpilot's command through a press, as stock MRCC does
+    CC_SP.zoompilot.planAccel = float(sm['longitudinalPlan'].aTarget)
 
     # lane-change pace clamp telemetry, for offline validation
     CC_SP.zoompilot.laneChangeSmoothing.jerkFactor = float(self.lane_change_smoothing.jerk_factor)
