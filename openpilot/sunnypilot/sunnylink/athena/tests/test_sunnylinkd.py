@@ -173,3 +173,10 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
            mock.patch.object(jetlink_adapter, 'status', return_value=jetlink):
         schema = json.loads(gzip.decompress(base64.b64decode(sunnylinkd.getParamsMetadata())))
       assert schema["default_big_model"] == expected
+
+  def test_toggleLogUpload_survives_session_process(self):
+    sunnylinkd.DISALLOW_LOG_UPLOAD.clear()
+    session = sunnylinkd.fork(sunnylinkd.toggleLogUpload, False)
+    session.join()
+    assert sunnylinkd.DISALLOW_LOG_UPLOAD.is_set()
+    sunnylinkd.DISALLOW_LOG_UPLOAD.clear()
