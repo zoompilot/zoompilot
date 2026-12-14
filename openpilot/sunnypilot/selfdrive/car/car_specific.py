@@ -192,6 +192,10 @@ class CarSpecificEventsSP:
     if feedback_cause == AngleEpsCause.stateFault and self.angle_feedback_cause_prev != AngleEpsCause.stateFault:
       events_sp.zp.add(EventNameZP.angleEpsStateFault)
 
+    # the soft cue while the EPS steers at its torque limit (AT_LIMIT only ever sets in DRIVE)
+    if angle_eps.atLimit and cause == AngleEpsCause.none:
+      events_sp.zp.add(EventNameZP.angleEpsAtLimit)
+
     self.angle_cause_prev = cause
     self.angle_feedback_cause_prev = feedback_cause
 

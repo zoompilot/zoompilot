@@ -626,6 +626,7 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     angleEpsCalInvalid @20;
     angleEpsProtocol @21;
     angleEpsFlashLocked @22;
+    angleEpsAtLimit @23;
   }
 }
 
@@ -657,8 +658,8 @@ struct CarStateZP @0xc879af11c43cb400 {
     # the EPS's own reason code from its latest feedback frame (the EPS protocol's REASON),
     # raw, so codes added by a later EPS revision are logged before this side names them
     epsReason @1 :UInt8;
-    # the EPS's authority table has limited its output for about 0.5 s (AUTH_CLIP)
-    authorityLimited @2 :Bool;
+    # the EPS has been at its torque limit for about 0.3 s (0x6B3 AT_LIMIT, layout 5; was the always-0 AUTH_CLIP)
+    atLimit @2 :Bool;
     # why DRIVE would not be available on the feedback's side alone (AngleFeedback.cause),
     # whether lateral is active or not: cause goes to none as soon as a steer fault drops
     # latActive, this one stays (noTelemetry while the EPS is in its stock mode)

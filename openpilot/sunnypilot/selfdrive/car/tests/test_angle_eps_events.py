@@ -20,6 +20,7 @@ from opendbc.car import structs
 from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.sunnypilot.selfdrive.car.car_specific import ANGLE_EPS_DROP_WINDOW_FRAMES, CarSpecificEventsSP
 from openpilot.sunnypilot.selfdrive.car.card_ext import angle_eps_cause_name, fill_angle_eps
+from openpilot.sunnypilot.selfdrive.selfdrived.events_base import ET, AudibleAlert, VisualAlert
 from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import EVENTS_ZP
 
 EventName = log.OnroadEvent.EventName
@@ -77,18 +78,18 @@ class TestFill:
     cs_sp = car_state_sp()
     fill_angle_eps(cs_sp.zoompilot.angleEps, SimpleNamespace(lkas_arming=True), SimpleNamespace())
     a = cs_sp.zoompilot.angleEps
-    assert (a.cause, a.feedbackCause, a.epsReason, a.authorityLimited, a.faultSelfClearing, a.seeds) == ("none", "none", 0, False, False, 0)
+    assert (a.cause, a.feedbackCause, a.epsReason, a.atLimit, a.faultSelfClearing, a.seeds) == ("none", "none", 0, False, False, 0)
 
   def test_from_the_mazda_carstate(self):
     angle = angle_module()
     fb = SimpleNamespace(cause=angle.Cause.SPEED_UNKNOWN, reason=int(angle.Reason.NO_REQUEST))
-    car_state = SimpleNamespace(angle_eps=True, angle_fb=fb, angle_auth_clipped=True)
+    car_state = SimpleNamespace(angle_eps=True, angle_fb=fb, angle_at_limit=True)
     controller = SimpleNamespace(angle_sender=SimpleNamespace(cause=angle.Cause.SPEED_MISMATCH))
     cs_sp = car_state_sp()
     fill_angle_eps(cs_sp.zoompilot.angleEps, car_state, controller)
     a = cs_sp.zoompilot.angleEps
     assert a.cause == "speedMismatch" and a.feedbackCause == "speedUnknown"
-    assert a.epsReason == angle.Reason.NO_REQUEST and a.authorityLimited
+    assert a.epsReason == angle.Reason.NO_REQUEST and a.atLimit
     assert not a.faultSelfClearing and a.seeds == 0
 
   def test_self_clearing_and_seeds(self):
@@ -195,6 +196,20 @@ class TestStateFaultAndCallGap:
     assert not any(drive(mazda_events(), car_state_sp(), steps))
 
 
+class TestAtLimitCue:
+  def test_raised_only_while_steering_at_the_limit(self):
+    car_events, cs_sp = mazda_events(), car_state_sp()
+    cs_sp.zoompilot.angleEps.atLimit = True
+    on = [EventNameZP.angleEpsAtLimit in f for f in drive(car_events, cs_sp, [("none", "none", 5), ("notRunning", "none", 5)])]
+    assert all(on[:5]) and not any(on[5:])
+    cs_sp.zoompilot.angleEps.atLimit = False
+    assert not any(EventNameZP.angleEpsAtLimit in f for f in drive(car_events, cs_sp, [("none", "none", 5)]))
+
+  def test_soft_cue_is_silent(self):
+    alert = EVENTS_ZP[EventNameZP.angleEpsAtLimit][ET.WARNING]
+    assert alert.audible_alert == AudibleAlert.none and alert.visual_alert == VisualAlert.none
+
+
 class TestPermanentCauses:
   @pytest.mark.parametrize("cause,event", [("buildOld", EventNameZP.angleEpsBuildOld), ("buildNew", EventNameZP.angleEpsBuildNew),
                                            ("calUnknown", EventNameZP.angleEpsCalUnknown), ("calInvalid", EventNameZP.angleEpsCalInvalid),
@@ -239,7 +254,7 @@ class TestPermanentCauses:
 
 @pytest.mark.parametrize("event", [EventNameZP.angleEpsNotSteering, EventNameZP.angleEpsStateFault,
                                    EventNameZP.angleEpsBuildOld, EventNameZP.angleEpsBuildNew, EventNameZP.angleEpsCalUnknown,
-                                   EventNameZP.angleEpsCalInvalid, EventNameZP.angleEpsProtocol])
+                                   EventNameZP.angleEpsCalInvalid, EventNameZP.angleEpsProtocol, EventNameZP.angleEpsAtLimit])
 def test_every_angle_event_has_an_alert(event):
   assert EVENTS_ZP[event]
 
