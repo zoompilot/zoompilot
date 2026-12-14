@@ -9,7 +9,7 @@ Set Speed Assist, at the top of the mici Cruise panel. Developer drops its
 copy of the alpha switch (DeveloperLayoutMiciSP) so it appears once.
 """
 from openpilot.selfdrive.ui.mici.layouts.settings.developer import AlphaLongConfirmPage
-from opendbc.sunnypilot.car.mazda.long_mode import RADAR_MODE_PARAM, race_offered
+from opendbc.sunnypilot.car.mazda.long_mode import RADAR_MODE_PARAM, race_offered, race_verified
 from openpilot.selfdrive.ui.mici.widgets.button import BigToggle
 from openpilot.selfdrive.ui.sunnypilot.longitudinal_mode import longitudinal_reachable
 from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import BigMultiParamToggleSP, BigParamControlSP
@@ -34,10 +34,10 @@ class AlphaLongitudinalTogglesMici:
     # being proven), wherever the race is offered (long_mode.race_offered). card reads it at the car start, so onroad a change
     # cycles onroad, after any radar hand-back. Live only with alpha long on, as it only applies then.
     # options in RADAR_MODE_* order: the toggle stores the index
-    self._radar_mode_toggle = BigMultiParamToggleSP(tr("radar"), RADAR_MODE_PARAM, [tr("disabled (default)"), tr("active (BETA)")],
+    self._radar_mode_toggle = BigMultiParamToggleSP(tr("radar"), RADAR_MODE_PARAM, [tr("disabled (default)"), tr("active")],
                                                     select_callback=lambda _: ui_state.request_car_setup_cycle(),
                                                     description=tr("radar disabled: the default, tested method. Vision only.\n" +
-                                                                   "radar active: keeps the radar on for leads. Beta, less tested.\n" +
+                                                                   "radar active: keeps the radar on for leads. Not validated on some PCMs.\n" +
                                                                    "Changes only while disengaged."))
 
     self._refresh_toggles = (
@@ -62,6 +62,8 @@ class AlphaLongitudinalTogglesMici:
     # alpha off: locked, keeping its value
     self._set_speed_toggle.set_superseded(not has_long)
     self._radar_mode_toggle.set_visible(CP is not None and race_offered(CP) and not ui_state.is_release)
+    if CP is not None:
+      self._radar_mode_toggle.set_options([tr("disabled (default)"), tr("active") if race_verified(CP) else tr("active\n(pcm not validated)")])
 
   def refresh(self):
     for key, item in self._refresh_toggles:

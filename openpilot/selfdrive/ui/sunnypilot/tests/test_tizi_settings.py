@@ -53,7 +53,7 @@ def test_radar_method_shows_where_the_race_is_offered(params, monkeypatch, brand
   alpha = AlphaLongitudinalToggles()
   alpha.update_state()
   assert alpha._radar_mode.is_visible == visible
-  assert ("untested" in alpha._radar_mode.description) == (pcm == b'PYFB-188K2-A')
+  assert ("not validated" in alpha._radar_mode.description) == (pcm == b'PYFB-188K2-A')
 
 
 def test_radar_method_follows_the_alpha_switch_and_cycles_onroad(params, monkeypatch):

@@ -1185,6 +1185,21 @@ class TestAlphaLongitudinalPanelMici:
     toggles = AlphaLongitudinalTogglesMici()
     toggles.update_state()
     assert toggles._radar_mode_toggle.is_visible == visible
+    # not validated on an engine part outside the verified classes, kept on the active choice's label
+    assert toggles._radar_mode_toggle._options[1] == ("active" if race_pcm else "active\n(pcm not validated)")
+
+  def test_not_validated_label_keeps_the_choice(self, params, monkeypatch):
+    from opendbc.car.structs import car
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici
+    from openpilot.selfdrive.ui.ui_state import ui_state
+
+    params.put("MazdaRadarMode", 1, block=True)
+    monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand="mazda", alphaLongitudinalAvailable=True,
+                                                                  carFw=[{'ecu': 'engine', 'fwVersion': b'PYFB-188K2-A'}]))
+    toggles = AlphaLongitudinalTogglesMici()
+    toggles.update_state()
+    assert toggles._radar_mode_toggle.value == "active\n(pcm not validated)" and params.get("MazdaRadarMode") == 1
+    params.remove("MazdaRadarMode")
 
   def test_radar_method_follows_the_alpha_switch(self, params, monkeypatch):
     from opendbc.car.structs import car
@@ -1215,13 +1230,14 @@ class TestAlphaLongitudinalPanelMici:
     monkeypatch.setattr(type(ui_state), "engaged", property(lambda self: engaged))
     monkeypatch.setattr(ui_state, "started", True)
     monkeypatch.setattr(ui_state, "has_longitudinal_control", True)
+    params.remove("MazdaRadarMode")  # the module shares one params dir
     toggles = AlphaLongitudinalTogglesMici()
     assert toggles._radar_mode_toggle.enabled == (not engaged)
     if engaged:
       return
     toggle = toggles._radar_mode_toggle
     toggle._handle_mouse_release(None)  # a tap
-    assert toggle.value == "active (BETA)" and params.get("MazdaRadarMode") == 1
+    assert toggle.value == "active" and params.get("MazdaRadarMode") == 1
     # card reads it at the car start: onroad the change cycles onroad
     assert params.get_bool("OnroadCycleRequested")
     toggle._handle_mouse_release(None)

@@ -274,6 +274,13 @@ class BigMultiParamToggleSP(SupersededPill, BigMultiParamToggle):
     super().__init__(text, param, options, **kwargs)
     self._blocked_options: Callable[[], set[int]] | None = None
 
+  def set_options(self, options: list[str]):
+    """Relabel the options, keeping the stored choice."""
+    assert len(options) == len(self._options)
+    if options != self._options:
+      self._options = list(options)
+      self._load_value()
+
   def set_blocked_options(self, blocked: Callable[[], set[int]] | None):
     """Option indices a tap skips over; the stored value is left alone if it is one of them."""
     self._blocked_options = blocked

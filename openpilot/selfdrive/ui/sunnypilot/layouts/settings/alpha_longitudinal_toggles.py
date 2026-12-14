@@ -41,9 +41,9 @@ class AlphaLongitudinalToggles:
     self._radar_mode = multiple_button_item_sp(
       title=lambda: tr("Radar Method"),
       description=lambda: tr("Radar Disabled: the default, tested method. Vision only.<br>" +
-                             "Radar Active: keeps the radar on for leads. Beta, less tested.<br>" +
+                             "Radar Active: keeps the radar on for leads.<br>" +
                              "Changes only while disengaged.") + self._unverified_note(),
-      buttons=[lambda: tr("Radar Disabled (default)"), lambda: tr("Radar Active (BETA)")], button_width=500,
+      buttons=[lambda: tr("Radar Disabled"), lambda: tr("Radar Active")], button_width=500,
       selected_index=RADAR_MODE_TEARDOWN, param=RADAR_MODE_PARAM, inline=False,
       # buttons in RADAR_MODE_* order: the index is the stored value
       callback=lambda i: ui_state.set_car_setup_param(RADAR_MODE_PARAM, i))
@@ -83,7 +83,7 @@ class AlphaLongitudinalToggles:
     CP = ui_state.CP
     if CP is None or race_verified(CP):
       return ""
-    return "<br>" + tr("Radar Active is untested on this engine computer.")
+    return "<br>" + tr("Radar Active is not validated on this car's PCM.")
 
   @staticmethod
   def _confirm(item, callback) -> None:
