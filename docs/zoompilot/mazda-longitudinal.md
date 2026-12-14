@@ -357,9 +357,13 @@ the bits through 9 of 11 decel overrides (`analyze_gas_override.py`, 576 stock s
 
 ### Stock forward collision display
 
-CAM_EMPTY (0x21d) leaves its idle 0x7f status only while the camera is actively showing the
-collision display (route 0000004d t+213; zero episodes in 50 h of stock cruising), so
-`stockFcw` is derived from it together with the DBC-named CAM_PEDESTRIAN warning bits.
+`stockFcw` takes the DBC-named CAM_PEDESTRIAN warning bits (PED_WARNING, BRAKE_WARNING).
+
+CAM_EMPTY (0x21d) is not a warning, though it was read as one until 12-14. It leaves its idle 0x7f
+for any close object ahead in drive, byte 0 counting down with the range (0x51 to 0x47 creeping
+up to a garage wall), and is back to 0x7f on the shift to reverse. Stock cruising never sets it,
+which is why 50 h of it showed nothing; parking does, and every garage "BRAKE!" in
+a96a55132ec522c9/00000115 and 00000117 was 0x21d alone, at 1.1 to 1.5 m/s.
 
 `stockFcw` also takes the radar's pre-collision warning: CRZ_CTRL FCW_DISPLAY (46|4) = 3 with
 FCW_ALARM (51|4) = 7 or 8, the Mazda 6 radar's warning values. In about 100 h of logs (the 81 h
