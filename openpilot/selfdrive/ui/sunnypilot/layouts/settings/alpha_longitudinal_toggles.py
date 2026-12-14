@@ -41,8 +41,8 @@ class AlphaLongitudinalToggles:
     self._radar_mode = multiple_button_item_sp(
       title=lambda: tr("Radar Method"),
       description=lambda: tr("Radar Disabled: the default, tested method. Vision only.<br>" +
-                             "Radar Active: keeps the radar on for leads.<br>" +
-                             "Changes only while disengaged.") + self._unverified_note(),
+                             "Radar Active: keeps the radar on for leads.") + self._unverified_note() +
+                          "<br>" + tr("Changes only while disengaged."),
       buttons=[lambda: tr("Radar Disabled"), lambda: tr("Radar Active")], button_width=500,
       selected_index=RADAR_MODE_TEARDOWN, param=RADAR_MODE_PARAM, inline=False,
       # buttons in RADAR_MODE_* order: the index is the stored value
