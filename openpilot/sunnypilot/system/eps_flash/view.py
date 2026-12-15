@@ -17,6 +17,7 @@ one with its percent, the next. One primary action per state, a secondary only f
 reads the EPS by itself when it opens and the daemon reads it again after every operation, so there is no read
 button. Detail (blocks, CRCs, erase counts, paths) is in the log.
 """
+import re
 from typing import NamedTuple
 
 from openpilot.sunnypilot.system.eps_flash.session import STOCK_F188
@@ -49,6 +50,26 @@ GATE_WORDS = (("key refused", "car off 10 min"), ("car not read", "start car onc
               ("not a Mazda", "not a Mazda"), ("no panda", "wait"), ("no deviceState", "wait"),
               ("flash safety mode", "wait"))
 VOLT_WORDS = ("charger on", "start engine")      # shown with the voltage the gate saw
+
+# an unmet gate as a sentence for the card's detail, which wraps (3 lines on a status card, 2 under a step line);
+# first match wins. The battery leads: a charger fixes it at once, and keeps the comma up through a rest.
+REST_TEXT = "Car off 2 min, then START twice, no brake."
+TEXT_BUDGET = 66        # characters a 3-line detail holds at the mici's 32 pt, with room for word wrap
+LOW_BATTERY_V = 12.0    # under this, the comma may shut down while the car rests (power_monitoring: 11.8 V)
+GATE_TEXT = (("key refused", "The EPS refused the key. Car off 10 min, then try again."),
+             ("car not read", "Start the car once with the comma on."),
+             ("onroad", "Going offroad."), ("controls running", "Going offroad."),
+             ("engine running: switch", "Engine off, and put a charger on."),
+             ("engine running", "Engine is running. " + REST_TEXT),
+             ("engine ran", "The engine ran. " + REST_TEXT),
+             ("car not rested", REST_TEXT),
+             ("ignition off", "Ignition on: press START twice, no brake."),
+             ("no engine signal", "Waiting for the engine signal."),
+             ("engine off: start", "Start the engine, or put a charger on."),
+             ("no battery voltage", "Reading the battery."),
+             ("not a Mazda", "Not a Mazda."), ("no panda", "Waiting for the panda."),
+             ("no deviceState", "Waiting for the comma."), ("flash safety mode", "Waiting for the panda."))
+BATTERY_RE = re.compile(r"battery ([\d.]+) V, need ([\d.]+) V \((.*)\)")
 BACKUP_TIME = "takes about 17 min"       # one code read (923 s) and one data read (79 s), the 2026-12-14 backup
 
 RUNNING = {"identify": "Reading EPS", "backup": "Backing up", "install": "Installing", "update": "Updating",
@@ -102,6 +123,35 @@ def gate_phrase(gates: list[str] | None, volts: float | None = None, parts: int 
       break
     line = f"{line}, {w}"
   return line
+
+
+def _battery_text(gate: str) -> str | None:
+  m = BATTERY_RE.match(gate)
+  if not m:
+    return None
+  have, need, how = float(m[1]), m[2], m[3]
+  fix = "Put a charger on." if how == "charger on" else "Start the engine, or put a charger on."
+  return f"Battery {have:.1f} V, needs {need} V. {fix}"
+
+
+def gate_text(gates: list[str] | None, parts: int = 2, budget: int = TEXT_BUDGET) -> str:
+  """What to do: the first sentence (the battery first, then the gates in order), and up to `parts` in all while
+  they fit `budget` characters."""
+  out: list[str] = []
+  for g in gates or []:
+    t = _battery_text(g)
+    if t is not None and t not in out:
+      out.insert(0, t)
+  for g in gates or []:
+    t = next((t for k, t in GATE_TEXT if k in g), None)
+    if t is not None and t not in out:
+      out.append(t)
+  text = out[0] if out else ""
+  for t in out[1:parts]:
+    if len(f"{text} {t}") > budget:
+      break
+    text = f"{text} {t}"
+  return text
 
 
 def _ident(st: dict) -> dict:
@@ -183,10 +233,10 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
   if action != "identify" and state == "done" and action in DONE:
     if action == "backup":
       # the next step is the install: say what it needs (engine off, a charger) before the reminder
-      return DONE["backup"][0], gate_phrase(st.get("gates_erase"), st.get("battery_v")) or DONE["backup"][1]
+      return DONE["backup"][0], gate_text(st.get("gates_erase")) or DONE["backup"][1]
     return DONE[action]
   fw = firmware(st)
-  gate = gate_phrase(_primary_gates(st), st.get("battery_v"))
+  gate = gate_text(_primary_gates(st))
   if fw == "unfinished":
     return "Flash unfinished", gate or "no steering assist"
   if fw == "angle":
@@ -327,6 +377,8 @@ def guide(st: dict | None) -> Card | None:
     return None
   if action == "install" and state == "done":
     return Card("installed", _step(5), None, "restart the car")
+  if firmware(st) == "angle":
+    return _angle_update(st)
   if firmware(st) != "stock" or st.get("key_refused"):
     return None
   o = st.get("offers") or {}
@@ -340,24 +392,51 @@ def guide(st: dict | None) -> Card | None:
     phrase = gate_phrase(gates, st.get("battery_v"), parts=1)
     if any(w in phrase for w in VOLT_WORDS) or "ignition on" in phrase:
       return Card("start engine", _step(1), None, "stay parked", "warn" if "V," in phrase else None)
-    return Card("back up", _step(1), None, phrase, "warn")
+    return Card("back up", _step(1), None, gate_text(gates, parts=1), "warn")
   if not car:
     return None             # a flasher without the car watch: the plain card
+  rest = rest_card(st, car, steps=True)
+  if rest is not None:
+    return rest
+  gates = st.get("gates_erase") or []
+  if gates:
+    return Card("install", _step(4), None, gate_text(gates, parts=1), "warn")
+  return Card("install", _step(4), None, "takes about 1 min")
+
+
+def rest_card(st: dict, car: dict, steps: bool) -> Card | None:
+  """The rest before an erase from the application: car off 2 min, then the ignition on with no engine.
+  None once it is done. steps: the stock install's step line."""
+  sub = (lambda n: _step(n)) if steps else (lambda n: "")
   if car.get("ignition") is False:
     off, rest = float(car.get("off_s") or 0.0), float(car.get("rest_s") or 120.0)
     if off >= rest or car.get("bus") == "asleep":
-      return Card("ignition on", _step(3), None, "START twice, no brake")
-    bus = " | bus awake" if car.get("bus") == "awake" else ""
-    return Card("car off", _step(2), off / rest, f"{_clock(rest - off)} left{bus}", "busy")
+      return Card("ignition on", sub(3), None, "Press START twice, no brake.")
+    bus = "bus still awake" if car.get("bus") == "awake" else "keep it off"
+    return Card("car off", sub(2), off / rest, f"{_clock(rest - off)} left, {bus}", "busy")
   if car.get("ignition") and (car.get("engine_ran") or st.get("engine") or not car.get("rested")):
     if car.get("engine_ran") and (car.get("rest") or {}).get("ok"):
       # rested, then the engine started (a foot on the brake): the rest is spent
-      return Card("turn car off", _step(2), None, "engine ran, 2 min again", "warn")
-    return Card("turn car off", _step(2), None, "fully off for 2 min")
+      return Card("turn car off", sub(2), None, "The engine ran. Off 2 min again.", "warn")
+    v = st.get("battery_v")
+    if isinstance(v, (int, float)) and v < LOW_BATTERY_V:
+      return Card("turn car off", sub(2), None, f"Battery {v:.1f} V: charger on, then off 2 min.")
+    return Card("turn car off", sub(2), None, "Fully off for 2 min, comma on.")
+  return None
+
+
+def _angle_update(st: dict) -> Card | None:
+  """An angle unit with a newer release: the same rest as the install, without its step line. The battery
+  comes first, as a charger also keeps the comma up through the rest."""
+  car = st.get("car")
+  if not car or firmware(st) != "angle" or not (st.get("offers") or {}).get("update") or st.get("key_refused"):
+    return None
   gates = st.get("gates_erase") or []
-  if gates:
-    return Card("install", _step(4), None, gate_phrase(gates, st.get("battery_v"), parts=1), "warn")
-  return Card("install", _step(4), None, "takes about 1 min")
+  battery = next((t for g in gates if (t := _battery_text(g)) is not None), None)
+  rest = rest_card(st, car, steps=False)
+  if battery is not None:
+    return Card("charger on", "", None, battery, "warn")
+  return rest
 
 
 def card(st: dict | None, is_stale: bool = False) -> Card:

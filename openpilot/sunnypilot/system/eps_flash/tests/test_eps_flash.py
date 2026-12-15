@@ -493,23 +493,22 @@ class TestView:
   def test_an_unmet_gate_is_the_subtitle_and_greys_without_a_hint(self):
     st = {"identity": APP_STOCK, "gates_erase": ENGINE_OFF, "gates_backup": [], "backup": {"ts": "t"},
           "offers": {"backup": True, "flash": True}}
-    assert view.status(st) == ("Stock firmware", "charger on")
+    assert view.status(st) == ("Stock firmware", "Battery 11.4 V, needs 11.5 V. Put a charger on.")
     assert view.buttons(st) == [("install", False)]
-    st["battery_v"] = 12.12
-    assert view.status(st) == ("Stock firmware", "12.1 V, charger on")
-    st["gates_erase"] = ["onroad: going offroad", "ignition off", ENGINE_OFF[0]]
-    assert view.status(st) == ("Stock firmware", "going offroad, ignition on")
+    st["gates_erase"] = ["onroad: going offroad", "ignition off"]
+    assert view.status(st) == ("Stock firmware", "Going offroad. Ignition on: press START twice, no brake.")
 
   def test_engine_wording(self):
     base = {"identity": APP_STOCK, "gates_backup": [], "backup": {"ts": "t"}, "offers": {"backup": True, "flash": True}}
     running = ["engine running: switch the engine off"]
-    assert view.status({**base, "gates_erase": running, "battery_v": 13.6}) == ("Stock firmware", "engine off, charger on")
-    assert view.status({**base, "gates_erase": ["no engine signal yet"]}) == ("Stock firmware", "wait")
+    assert view.status({**base, "gates_erase": running, "battery_v": 13.6}) == \
+      ("Stock firmware", "Engine off, and put a charger on.")
+    assert view.status({**base, "gates_erase": ["no engine signal yet"]}) == ("Stock firmware", "Waiting for the engine signal.")
     nob = {**base, "backup": None, "offers": {"backup": True, "flash": False}, "gates_erase": running, "battery_v": 11.8}
     assert view.status({**nob, "gates_backup": ["engine off: start the engine (or a charger)"]}) == \
-      ("Stock firmware", "11.8 V, start engine")
+      ("Stock firmware", "Start the engine, or put a charger on.")
     assert view.status({**nob, "gates_backup": ["battery 11.80 V, need 12.0 V (engine running or a charger)"]}) == \
-      ("Stock firmware", "11.8 V, start engine")
+      ("Stock firmware", "Battery 11.8 V, needs 12.0 V. Start the engine, or put a charger on.")
     assert view.buttons({**nob, "gates_backup": ["engine off: start the engine (or a charger)"]}) == [("backup", False)]
 
   def test_backup_shows_minutes_left_then_the_install_needs(self):
@@ -519,8 +518,8 @@ class TestView:
     done = {"identity": APP_STOCK, "state": "done", "action": "backup", "gates_backup": [], "backup": {"ts": "t"},
             "offers": {"backup": True, "flash": True}, "battery_v": 13.7,
             "gates_erase": ["engine running: switch the engine off"]}
-    assert view.status(done) == ("Backed up", "engine off, charger on")
-    assert view.status({**done, "battery_v": 12.1, "gates_erase": ENGINE_OFF}) == ("Backed up", "12.1 V, charger on")
+    assert view.status(done) == ("Backed up", "Engine off, and put a charger on.")
+    assert view.status({**done, "gates_erase": ENGINE_OFF}) == ("Backed up", "Battery 11.4 V, needs 11.5 V. Put a charger on.")
     assert view.status({**done, "gates_erase": []}) == ("Backed up", "copy backup off device")
 
   def test_angle_firmware_offers_restore(self):
@@ -599,9 +598,8 @@ class TestView:
               {"identity": APP_STOCK, "gates_backup": ["no panda", "ignition off", "onroad: x", "controls running: y"]}]
     for st in states:
       title, line = view.status(st)
-      # the owner's "power-cycle, then finish install" is the one subtitle allowed to wrap to a second line
-      n = 2 * view.LINE_MAX if line.startswith("power-cycle") else view.LINE_MAX
-      assert len(title) <= view.LINE_MAX and len(line) <= n and "\n" not in line
+      # a gate is a sentence that wraps (the mici test measures it); a title is one line
+      assert len(title) <= view.LINE_MAX and len(line) <= view.TEXT_BUDGET and "\n" not in line
     for a, t in view.TITLES.items():
       assert len(t) <= view.LINE_MAX, a
     for t in view.SLIDER.values():
@@ -1118,7 +1116,7 @@ def test_no_backup_or_erase_before_the_car_was_read(tmp_path):
   wait(d)
   assert sent == [] and d.result["reason"] == "vin"
   assert any("car not read" in g for g in d.gates(S.VOLTAGE_BACKUP_MV))
-  assert view.gate_phrase(d.gates(S.VOLTAGE_BACKUP_MV)).startswith("start car once")
+  assert view.gate_text(d.gates(S.VOLTAGE_BACKUP_MV)).startswith("Start the car once")
 
 
 class TestLoop:
@@ -1487,12 +1485,16 @@ class TestRestGates:
     assert d.snapshot()["car"]["ignition"] is True
 
 
-class TestGatePhrase:
-  def test_the_voltage_goes_first_and_whole_parts_only(self):
+class TestGateText:
+  def test_the_battery_goes_first_and_whole_sentences_only(self):
     gates = ["car not rested: car off 2 min, then START twice, no brake", "battery 11.40 V, need 11.5 V (charger on)"]
-    assert view.gate_phrase(gates, 11.4) == "11.4 V, charger on"
-    assert view.gate_phrase(gates[:1], 11.4) == "car off 2 min"
-    assert view.gate_phrase(["ignition off", "no engine signal yet"]) == "ignition on, wait"
+    assert view.gate_text(gates) == "Battery 11.4 V, needs 11.5 V. Put a charger on."
+    assert view.gate_text(gates[:1]) == "Car off 2 min, then START twice, no brake."
+    assert view.gate_text(["onroad: going offroad", "ignition off"]) == \
+      "Going offroad. Ignition on: press START twice, no brake."
+    # a second sentence only where it fits the three lines
+    assert view.gate_text(["ignition off", "no engine signal yet"]) == "Ignition on: press START twice, no brake."
+    assert view.gate_text(["ignition off", "no engine signal yet"], parts=1) == "Ignition on: press START twice, no brake."
 
 
 def stock_ready(**kw):
@@ -1522,21 +1524,22 @@ class TestGuide:
     assert view.card(stock_ready(car={"rested": False, "rest": None})).title == "turn car off"
     assert view.card(stock_ready(engine=True, car={"rested": False})).title == "turn car off"
     off = stock_ready(car={"ignition": False, "off_s": 37.0, "bus": "awake"})
-    assert view.card(off) == view.Card("car off", "step 2 of 5", 37 / 120, "1:23 left | bus awake", "busy")
+    assert view.card(off) == view.Card("car off", "step 2 of 5", 37 / 120, "1:23 left, bus still awake", "busy")
     assert view.card(stock_ready(car={"ignition": False, "off_s": 37.0, "bus": "asleep"})).title == "ignition on"
 
   def test_step_3_ignition_on_without_the_engine(self):
     st = stock_ready(car={"ignition": False, "off_s": 121.0})
-    assert view.card(st) == view.Card("ignition on", "step 3 of 5", None, "START twice, no brake")
+    assert view.card(st) == view.Card("ignition on", "step 3 of 5", None, "Press START twice, no brake.")
 
   def test_a_foot_on_the_brake_spends_the_rest(self):
     st = stock_ready(car={"engine_ran": True})
-    assert view.card(st) == view.Card("turn car off", "step 2 of 5", None, "engine ran, 2 min again", "warn")
+    assert view.card(st) == view.Card("turn car off", "step 2 of 5", None, "The engine ran. Off 2 min again.", "warn")
 
   def test_step_4_install_then_step_5(self):
     assert view.card(stock_ready()) == view.Card("install", "step 4 of 5", None, "takes about 1 min")
     low = stock_ready(gates_erase=["battery 11.42 V, need 11.5 V (charger on)"], battery_v=11.42)
-    assert view.card(low) == view.Card("install", "step 4 of 5", None, "11.4 V, charger on", "warn")
+    assert view.card(low) == view.Card("install", "step 4 of 5", None, "Battery 11.4 V, needs 11.5 V. Put a charger on.",
+                                       "warn")
     run = {"busy": True, "state": "running", "action": "install", "pct": 40}
     assert view.card(run) == view.Card("installing", "step 4 of 5", 0.4, "40% | keep car on", "busy")
     assert view.card({"state": "done", "action": "install"}) == view.Card("installed", "step 5 of 5", None, "restart the car")
@@ -1558,7 +1561,8 @@ class TestGuide:
     cards += [view.card({"busy": True, "state": "running", "action": a, "pct": 99, "eta_s": 3000})
               for a in ("backup", "install")]
     for c in cards:
-      assert len(c.title) <= view.CARD_HEADER_MAX and len(c.detail) <= view.CARD_DETAIL_MAX, c
+      # the detail wraps under the step line (the mici test measures it)
+      assert len(c.title) <= view.CARD_HEADER_MAX and len(c.detail) <= 2 * view.CARD_DETAIL_MAX, c
 
 
 def test_bus_frames_come_from_the_panda_count_not_the_can_batch(tmp_path, monkeypatch):

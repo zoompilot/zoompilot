@@ -120,6 +120,21 @@ STATES = {
   "angle_update_available": {"identity": APP_0A, **GATES_OK, **BACKUP, "offers": UPDATE_OFFERS},
   "angle_update_engine_off": {"identity": APP_0A, "gates_erase": ENGINE_OFF, "gates_backup": [], **BACKUP,
                               "offers": UPDATE_OFFERS},
+  # the owner's screen, 2026-12-15: angle unit, an update offered, the battery low and the rest not seen
+  "angle_update_low_unrested": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
+                                "gates_erase": ["car not rested: car off 2 min, then START twice, no brake",
+                                                "battery 11.40 V, need 11.5 V (charger on)"],
+                                **car(rested=False, rest=None)},
+  "angle_update_unrested": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
+                            "gates_erase": ["car not rested: car off 2 min, then START twice, no brake"],
+                            **car(rested=False, rest=None)},
+  "angle_update_car_off": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
+                           "gates_erase": ["ignition off"], **car(ignition=False, off_s=37.0, rested=False, rest=None)},
+  "angle_update_key_refused": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
+                               "key_refused": True,
+                               "gates_erase": ["key refused: car off 10 min first",
+                                               "battery 11.40 V, need 11.5 V (charger on)",
+                                               "car not rested: car off 2 min, then START twice, no brake"]},
   "updating_read": {"busy": True, "state": "running", "action": "update", "pct": 0, "log": LOG,
                     "steps": steps(UPDATE, "held")},
   "updating_erase": {"busy": True, "state": "running", "action": "update", "pct": 0, "erasing_started": True,
@@ -308,18 +323,30 @@ def test_a_running_job_restarts_the_screen_timeout(gui, params):
 
 
 def test_every_card_text_fits_the_card(gui, params):
-  # the owner's rule: every text fits on the mici, nothing scrolls or is cut
+  # the owner's rule: every text fits on the mici, nothing scrolls or is cut. The header and the step line are one
+  # line each; the detail is a sentence that wraps into what is left of the card (detail_lines)
   from openpilot.selfdrive.ui.sunnypilot.mici.layouts import eps_flash
   from openpilot.sunnypilot.system.eps_flash import view
   from openpilot.system.ui.lib.application import FontWeight, gui_app
   from openpilot.system.ui.lib.text_measure import measure_text_cached
+  from openpilot.system.ui.lib.wrap_text import wrap_text
   room = eps_flash.CARD_W - 2 * eps_flash.GuideCard.PAD_X
   head, body = gui_app.font(FontWeight.DISPLAY), gui_app.font(FontWeight.ROMAN)
   for name, st in STATES.items():
     c = view.card(st)
     assert measure_text_cached(head, c.title, eps_flash.HEADER_FONT).x <= room, (name, c.title)
-    for t in (c.sub, c.detail):
-      assert measure_text_cached(body, t, eps_flash.TEXT_FONT).x <= room, (name, t)
+    assert measure_text_cached(body, c.sub, eps_flash.TEXT_FONT).x <= room, (name, c.sub)
+    lines = wrap_text(body, c.detail, eps_flash.TEXT_FONT, room) if c.detail else []
+    assert len(lines) <= eps_flash.detail_lines(c), (name, lines)
+
+
+def test_the_owners_screen_reads_as_sentences(gui, params):
+  from openpilot.sunnypilot.system.eps_flash import view
+  assert view.card(STATES["angle_update_low_unrested"]) == \
+    view.Card("charger on", "", None, "Battery 11.4 V, needs 11.5 V. Put a charger on.", "warn")
+  assert view.card(STATES["angle_update_unrested"]) == \
+    view.Card("turn car off", "", None, "Fully off for 2 min, comma on.")
+  assert view.card(STATES["angle_update_car_off"]).title == "car off"
 
 
 def test_the_card_labels_get_room_to_draw(gui, params):

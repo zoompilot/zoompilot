@@ -46,6 +46,14 @@ CARD_W, CARD_H = 476, 180
 HEADER_FONT, TEXT_FONT = 48, 32
 
 
+DETAIL_LINES = 3        # a status card (no step line, no bar): the detail starts right under the header
+
+
+def detail_lines(c: "view.Card") -> int:
+  """Lines the detail may wrap to: 3 under the header alone, one fewer for a step line and one for a bar."""
+  return DETAIL_LINES - bool(c.sub) - (c.bar is not None)
+
+
 def _warning_icon():
   return gui_app.texture("icons_mici/setup/warning.png", 64, 64)
 
@@ -72,10 +80,10 @@ class GuideCard(Widget):
     self.sub.set_text(c.sub)
     self.detail.set_text(c.detail)
 
-  def _draw(self, label: UnifiedLabel, x: float, y: float, size: int):
+  def _draw(self, label: UnifiedLabel, x: float, y: float, size: int, lines: int = 1):
     # an explicit rect: a label sizes itself from its text at construction (UnifiedLabel.set_text does not
     # re-measure, system/ui/widgets/label.py), and these start empty: 0 px tall, nothing drawn
-    label.render(rl.Rectangle(x, y, CARD_W - 2 * self.PAD_X, size * 1.25))
+    label.render(rl.Rectangle(x, y, CARD_W - 2 * self.PAD_X, size * 1.25 * lines))
 
   def _render(self, _):
     x = self._rect.x + self.PAD_X
@@ -89,7 +97,8 @@ class GuideCard(Widget):
       color = TONE_COLORS.get(self.card.tone or "", BAR_FILL)
       draw_bar(x, y, self._rect.width - 2 * self.PAD_X, max(self.card.bar, 0.0), color)
       y += 18
-    self._draw(self.detail, x, y, TEXT_FONT)
+    # the detail is a sentence: it wraps into what is left of the card
+    self._draw(self.detail, x, y, TEXT_FONT, detail_lines(self.card))
 
 
 class StepsCard(Widget):
