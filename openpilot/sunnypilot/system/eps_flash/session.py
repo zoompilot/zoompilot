@@ -444,10 +444,16 @@ def identify_known(ctx: Ctx, listen_s: float = 1.0) -> dict:
         ident.update(recognized=True, recognized_by="ident", image=r.get("name"), result_sha256=r.get("result_sha256"))
         break
     else:
+      # what the last operation left: the target it finished, or, stopped before any erase, the source it had
+      # checked (all nine entries) and left untouched
       j = ctx.store.journal() or {}
-      r = next((r for r in releases if r.get("result_sha256") == j.get("target_sha256")), None)
-      if (r is not None and j.get("phase") == "done" and j.get("direction") in ("flash", "update")
-          and j.get("target_f188") == ident.get("f188") == r.get("result_f188")):
+      held = None
+      if j.get("phase") == "done" and j.get("direction") in ("flash", "update"):
+        held = j.get("target_sha256") if j.get("target_f188") == ident.get("f188") else None
+      elif j.get("phase") == "aborted before erase" and not j.get("erased_blocks"):
+        held = j.get("source_sha256")
+      r = next((r for r in releases if held is not None and r.get("result_sha256") == held), None)
+      if r is not None and r.get("result_f188") == ident.get("f188"):
         ident.update(recognized=True, recognized_by="journal", image=r.get("name"), result_sha256=r.get("result_sha256"),
                      build=r.get("build"), cal_id=r.get("cal_id"))
   return ident

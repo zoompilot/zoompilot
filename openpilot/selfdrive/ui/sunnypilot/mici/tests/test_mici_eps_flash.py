@@ -32,7 +32,7 @@ BACKUP = {"backup": {"ts": "20261206-120000", "code_is": "stock", "code_ok": Tru
 def car(**kw):
   """epsflashd's car watch: ignition on after a rest, engine never ran."""
   return {"car": {"ignition": True, "off_s": None, "bus": "unknown", "rested": True, "engine_off_s": 300.0,
-                  "engine_ran": False, "rest_s": 120.0, **kw}}
+                  "engine_ran": False, "rest_s": 240.0, **kw}}
 LOG = "/data/eps_flash/JM3TEST/logs/20261207-101500_install.log"
 
 
@@ -73,14 +73,14 @@ STATES = {
                           "Backup saved.", "Copy /data/eps_flash off the device."]},
   "stock_backed_up": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "offers": {"backup": True, "flash": True}},
   "guide_engine_running": {"identity": APP_STOCK, **BACKUP, "gates_backup": [], "engine": True,
-                           "gates_erase": ["engine running: switch it off, then 2 min"],
+                           "gates_erase": ["engine running: switch it off, then 4 min"],
                            "offers": {"backup": True, "flash": True},
                            **car(rested=False, engine_off_s=None, engine_ran=True)},
   "guide_car_off_countdown": {"identity": APP_STOCK, **BACKUP, "gates_backup": ["ignition off"],
                               "gates_erase": ["ignition off"], "offers": {"backup": True, "flash": True},
                               **car(ignition=False, off_s=37.0, bus="awake", rested=False, engine_off_s=37.0)},
   "guide_ignition_on_countdown": {"identity": APP_STOCK, **BACKUP, "gates_backup": [],
-                                  "gates_erase": ["engine off under 2 min: wait"], "battery_v": 11.6,
+                                  "gates_erase": [], "battery_v": 11.6,
                                   "offers": {"backup": True, "flash": True}, **car(rested=False, engine_off_s=50.0)},
   "guide_ignition_on": {"identity": APP_STOCK, **BACKUP, "gates_backup": ["ignition off"], "gates_erase": ["ignition off"],
                         "offers": {"backup": True, "flash": True},
@@ -123,11 +123,10 @@ STATES = {
                               "offers": UPDATE_OFFERS},
   # the owner's screen, 2026-12-15: angle unit, an update offered, the battery low and the rest not seen
   "angle_update_low_unrested": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
-                                "gates_erase": ["engine off under 2 min: wait",
-                                                "battery 11.40 V, need 11.5 V (charger on)"],
+                                "gates_erase": ["battery 11.40 V, need 11.5 V (charger on)"],
                                 **car(rested=False, engine_off_s=20.0)},
   "angle_update_unrested": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
-                            "gates_erase": ["engine off under 2 min: wait"], "battery_v": 12.4,
+                            "gates_erase": [], "battery_v": 12.4,
                             **car(rested=False, engine_off_s=20.0)},
   "angle_update_car_off": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
                            "gates_erase": ["ignition off"], **car(ignition=False, off_s=37.0, rested=False, engine_off_s=37.0)},
@@ -135,7 +134,7 @@ STATES = {
                                "key_refused": True,
                                "gates_erase": ["key refused: car off 10 min first",
                                                "battery 11.40 V, need 11.5 V (charger on)",
-                                               "engine off under 2 min: wait"]},
+                                               ]},
   "updating_read": {"busy": True, "state": "running", "action": "update", "pct": 0, "log": LOG,
                     "steps": steps(UPDATE, "held")},
   "updating_erase": {"busy": True, "state": "running", "action": "update", "pct": 0, "erasing_started": True,
@@ -344,10 +343,15 @@ def test_every_card_text_fits_the_card(gui, params):
 def test_the_owners_screen_reads_as_sentences(gui, params):
   from openpilot.sunnypilot.system.eps_flash import view
   assert view.card(STATES["angle_update_low_unrested"]) == \
-    view.Card("charger on", "", None, "Battery 11.4 V, needs 11.5 V. Put a charger on.", "warn")
-  assert view.card(STATES["angle_update_unrested"]) == \
-    view.Card("engine off", "", 20 / 120, "1:40 left. Keep the engine off.", "busy")
-  assert view.card(STATES["angle_update_car_off"]).title == "engine off"
+    view.Card("low battery", "", None, "Battery 11.4 V, needs 11.5 V. 12 V charger recommended.", "warn")
+  # no forced wait: the update is offered, the EPS says whether it is ready
+  assert view.card(STATES["angle_update_unrested"]).title == "angle firmware"
+  assert ("update", True) in view.buttons(STATES["angle_update_unrested"])
+  refused = {**STATES["angle_update_unrested"], "state": "failed", "action": "update",
+             "result": {"reason": "programming", "hint": "cycle"}}
+  assert view.card(refused).title == "eps not ready"
+  off = {**refused, "car": {**refused["car"], "ignition": False, "engine_off_s": 60.0, "rest_s": 240.0}}
+  assert view.card(off) == view.Card("eps not ready", "", 0.25, "3:00 left, then START twice.", "busy")
 
 
 def test_the_card_labels_get_room_to_draw(gui, params):

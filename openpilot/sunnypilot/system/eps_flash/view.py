@@ -59,12 +59,11 @@ LOW_BATTERY_V = 12.0    # under this, the comma may shut down while the car rest
 GATE_TEXT = (("key refused", "The EPS refused the key. Car off 10 min, then try again."),
              ("car not read", "Start the car once with the comma on."),
              ("onroad", "Going offroad."), ("controls running", "Going offroad."),
-             ("engine running: switch", "Engine off, and put a charger on."),
-             ("engine running", "Switch the engine off, then wait 2 min."),
-             ("engine off under", "Keep the engine off for 2 min."),
+             ("engine running: switch the engine", "Switch the engine off. 12 V charger recommended."),
+             ("engine running", "Switch the engine off, then wait 4 min."),
              ("ignition off", "Ignition on: press START twice, no brake."),
              ("no engine signal", "Waiting for the engine signal."),
-             ("engine off: start", "Start the engine, or put a charger on."),
+             ("engine off: start", "Start the engine, or use a 12 V charger."),
              ("no battery voltage", "Reading the battery."),
              ("not a Mazda", "Not a Mazda."), ("no panda", "Waiting for the panda."),
              ("no deviceState", "Waiting for the comma."), ("flash safety mode", "Waiting for the panda."))
@@ -85,7 +84,7 @@ START_GRACE_S = 6.0  # no status at all this long after the page opened: the fla
 
 # why an operation (or a read) stopped, as (title, line)
 REASONS = {"key": ("Key refused", "car off 10 min, then retry"),
-           "programming": ("EPS said not now", "engine off, charger on"),
+           "programming": ("EPS said not now", "engine off, 12 V charger"),
            "panda": ("Panda not ready", "restart the comma"),
            "vin": ("Car not read yet", "start car once")}
 MARK = {"done": "ok", "fail": "failed", "todo": ""}
@@ -129,7 +128,7 @@ def _battery_text(gate: str) -> str | None:
   if not m:
     return None
   have, need, how = float(m[1]), m[2], m[3]
-  fix = "Put a charger on." if how == "charger on" else "Start the engine, or put a charger on."
+  fix = "12 V charger recommended." if how == "charger on" else "Start the engine, or use a 12 V charger."
   return f"Battery {have:.1f} V, needs {need} V. {fix}"
 
 
@@ -407,22 +406,28 @@ def guide(st: dict | None) -> Card | None:
 
 
 def rest_card(st: dict, car: dict, steps: bool) -> Card | None:
-  """The rest before an erase from the application: the engine off REST_S, the ignition on or off, then the
-  ignition on. None once both hold. steps: the stock install's step line."""
+  """The rest before an erase from the application: the engine off REST_S, then the ignition on (a fresh cycle).
+  None once that holds. steps: the stock install's step line."""
   sub = (lambda n: _step(n)) if steps else (lambda n: "")
+  rest = float(car.get("rest_s") or 240.0)
+  mins = f"{rest / 60:.0f} min"
   if car.get("ignition") and st.get("engine"):
-    return Card("engine off", sub(2), None, "Switch the engine off, then wait 2 min.", "warn")
-  if not car.get("rested"):
-    off, rest = car.get("engine_off_s"), float(car.get("rest_s") or 120.0)
-    if off is None:
-      return Card("engine off", sub(2), None, "Waiting for the engine signal.")
+    return Card("engine off", sub(2), None, f"Switch the engine off, then wait {mins}.", "warn")
+  if car.get("rested"):
+    return None
+  off = car.get("engine_off_s")
+  if off is None:
+    return Card("engine off", sub(2), None, "Waiting for the engine signal.")
+  if off < rest:
     v = st.get("battery_v")
     low = isinstance(v, (int, float)) and v < LOW_BATTERY_V
-    detail = f"{_clock(rest - off)} left. " + ("Charger on." if low else "Keep the engine off.")
-    return Card("engine off", sub(2), min(off / rest, 1.0), detail, "busy")
-  if car.get("ignition") is False:
-    return Card("ignition on", sub(3), None, "Press START twice, no brake.")
-  return None
+    then = "12 V charger." if low else "then ignition off/on." if car.get("ignition") else "Keep the engine off."
+    return Card("engine off", sub(2), min(off / rest, 1.0), f"{_clock(rest - off)} left, {then}" if
+                then.startswith("then") else f"{_clock(rest - off)} left. {then}", "busy")
+  if car.get("ignition"):
+    # rested, but this ignition cycle began before the rest: the EPS judges the cycle
+    return Card("turn off/on", sub(3), None, "START once (off), then twice (on), no brake.")
+  return Card("ignition on", sub(3), None, "Press START twice, no brake.")
 
 
 def _angle_update(st: dict) -> Card | None:
@@ -433,15 +438,34 @@ def _angle_update(st: dict) -> Card | None:
     return None
   gates = st.get("gates_erase") or []
   battery = next((t for g in gates if (t := _battery_text(g)) is not None), None)
-  rest = rest_card(st, car, steps=False)
   if battery is not None:
-    return Card("charger on", "", None, battery, "warn")
-  return rest
+    return Card("low battery", "", None, battery, "warn")
+  return None
+
+
+def not_ready_card(st: dict) -> Card | None:
+  """After the EPS refused the programming session (nothing changed): how to get it ready, as it goes."""
+  res = st.get("result") or {}
+  if st.get("state") != "failed" or res.get("reason") != "programming":
+    return None
+  car = st.get("car") or {}
+  if res.get("hint") == "charger" or not car:
+    return Card("eps not ready", "", None, "Engine off and a 12 V charger on, then try again.", "warn")
+  rest = float(car.get("rest_s") or 240.0)
+  off = car.get("engine_off_s")
+  if car.get("ignition") is not False:
+    if car.get("rested") and not st.get("engine"):
+      return Card("eps not ready", "", None, "Ready to try again.")
+    how = f"Ignition off (START once), wait {rest / 60:.0f} min, then START twice, no brake."
+    return Card("eps not ready", "", None, how, "warn")
+  if off is not None and off < rest:
+    return Card("eps not ready", "", min(off / rest, 1.0), f"{_clock(rest - off)} left, then START twice.", "busy")
+  return Card("eps not ready", "", None, "Press START twice, no brake.")
 
 
 def card(st: dict | None, is_stale: bool = False) -> Card:
   """The page's card: the guided step, or the status as a title and one line."""
-  g = None if is_stale else guide(st)
+  g = None if is_stale else (not_ready_card(st or {}) or guide(st))
   if g is not None:
     return g
   title, line = status(st, is_stale)

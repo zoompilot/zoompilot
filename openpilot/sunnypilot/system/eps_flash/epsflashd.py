@@ -23,9 +23,9 @@ Gates, checked before every action and again before the erase is confirmed:
 - once the session is set: the panda in ELM327 safety, so that pandad passes our sendcan;
 - for a backup or an erase: the car's VIN known (CarParamsPersistent), so the backup is filed under this car;
 - for anything that sends a security key: no key refused since the car was last off for KEY_REST_S;
-- for an erase from the running application (install, update, restore): the engine off for REST_S, the ignition on
-  or off (or its bus gone quiet sooner; CarWatch). A recovery from the boot is exempt: it is already past the
-  programming session.
+- for an erase from the running application (install, update, restore): the ignition came on with the engine off
+  REST_S before it (or its bus gone quiet; CarWatch), and the engine has not run since. A recovery from the boot is
+  exempt: it is already past the programming session.
 
 While the page is open (EpsFlashPage fresh) epsflashd sets EpsFlashListen: pandad then keeps the CAN transceivers on
 with the ignition off (safety unchanged, nothing is sent), so the bus going quiet is seen. Ignition, engine and bus
@@ -61,10 +61,13 @@ ENGINE_ID, ENGINE_BUS = 0x202, 0
 ENGINE_RUNNING_RPM = 300.0
 ENGINE_FRESH_S = 1.0
 LISTEN = "EpsFlashListen"
-# The rest before an erase from the application (owner's rule, 2026-12-15): the engine off REST_S, the ignition on
-# or off. The bus quiet for BUS_QUIET_S (the modules asleep) ends the wait early when QUIET_ENDS_REST; not yet proven
-# on a car: car.log records both, so the first installs tell.
-REST_S = 120.0
+# The rest before an erase from the application: the ignition comes on with the engine off REST_S before it. The
+# EPS judges each ignition cycle. The owner's car, 2026-12-15: the ignition on 14 s after the engine stopped and the
+# programming session asked 159 s after the stop was refused (NRC 0x22); off 3 s and on again 211 s after the stop,
+# asked at 237 s, accepted. Either the ignition-on or a time between 160 and 237 s decides: REST_S covers both.
+# The bus quiet for BUS_QUIET_S (the modules asleep) before the ignition-on also counts when QUIET_ENDS_REST; not yet
+# proven on a car: car.log records both, so the next installs tell.
+REST_S = 240.0
 BUS_QUIET_S = 5.0
 QUIET_ENDS_REST = True
 # The EPS answers only with the ignition on, so the read the page asks for when it opens fails with the car off. While
@@ -85,10 +88,12 @@ BOOT_RESUME_S = 300.0           # later than this after the boot, the car may ha
 def gate_problems(device_started: bool | None, panda: dict | None, running: set[str], volts: list[float], min_mv: int,
                   brand: str | None, need_elm327: bool, voltage_only: bool = False, vin_known: bool = True,
                   key_refused: bool = False, engine: bool | None = None, engine_need: str | None = None,
-                  rested: bool | None = None) -> list[str]:
+                  rest: str | None = "") -> list[str]:
   """Pure: unmet conditions, in the words the page shows. engine: True running, False off, None not seen.
   engine_need: "off" (an erase), "on_or_charger" (a backup) or None (no engine condition).
-  rested (an erase from the application; None: not checked): the engine has been off REST_S (CarWatch)."""
+  rest (an erase from the application; "" not checked): CarWatch.rest_problem, None when rested. Only advice: the
+  EPS itself says whether it is ready (it accepts or refuses 10 02, and a refusal changes nothing), so a rest not
+  seen does not block; the page shows how to get it ready after a refusal."""
   bad = []
   if not voltage_only:
     if device_started is None:
@@ -115,10 +120,8 @@ def gate_problems(device_started: bool | None, panda: dict | None, running: set[
       if engine is None:
         bad.append("no engine signal yet")
       elif engine:
-        bad.append("engine running: switch the engine off" if rested is None else
-                   "engine running: switch it off, then 2 min")
-      elif rested is False:
-        bad.append("engine off under 2 min: wait")
+        bad.append("engine running: switch the engine off" if rest == "" else
+                   f"engine running: switch it off, then {REST_S / 60:.0f} min")
     if engine_need == "on_or_charger" and ign and not engine and (not volts or min(volts) < S.CHARGER_MV):
       bad.append("engine off: start the engine (or a charger)")
   if not volts:
@@ -173,17 +176,18 @@ def resolve(action: str, journal: dict | None, identity: dict | None) -> str | N
 
 class CarWatch:
   """Ignition, engine and bus 0, fed once a loop: the one record of them (the rest gate, the key rest, the refusal
-  hint). The rest is the owner's rule (2026-12-15): the engine off for REST_S, the ignition on or off; or, sooner,
-  the bus seen quiet (the modules asleep) since the engine stopped. With the ignition off the engine is off (a push
-  button start: the engine stops only with the ignition, or in i-stop while driving). Bus silence only counts while
-  the panda listens (power save off): with the transceivers off nothing is heard.
+  hint). The rest: the ignition comes on with the engine off REST_S before it (or the bus seen quiet, the modules
+  asleep, since the engine stopped), and the engine does not run in that ignition cycle. Waiting with the ignition on
+  counts toward REST_S, but an ignition that came on early needs switching off and on again (rest_problem "cycle").
+  With the ignition off the engine is off (a push button start: the engine stops only with the ignition, or in i-stop
+  while driving). Bus silence only counts while the panda listens (power save off): with the transceivers off nothing
+  is heard.
 
   The watch is kept in a file (path) so a restart of this process, or of the comma, does not lose the time: the comma
   shuts itself down with the car off and its battery under 11.8 V, and the ignition then boots it; leaving the page
   goes onroad, where this process does not run. A record is taken up again only when it can be trusted: this process
   back within WATCH_GAP_S of its last write, or the comma booted after it (it was off, so the car was) and this
-  process started within BOOT_RESUME_S of the boot. Otherwise the engine counts as off from now: the wait is REST_S
-  with the page open, and no ignition cycle is needed."""
+  process started within BOOT_RESUME_S of the boot. Otherwise the engine counts as off from now."""
 
   def __init__(self, log=None, path: str | None = None, wall_offset: float | None = None):
     """path: the record kept across restarts (None: memory only). wall_offset: the wall clock minus the monotonic
@@ -199,6 +203,8 @@ class CarWatch:
     self.engine_off_since: float | None = None   # None while the engine runs
     self.quiet = False                      # the bus seen quiet since the engine stopped
     self.engine_ran = False                 # the engine ran since the ignition came on (the refusal hint)
+    self.on_engine_off_s: float = 0.0       # the engine off this long when the ignition came on (0: not seen)
+    self.on_quiet = False                   # the bus seen quiet before the ignition came on
     self.listen_since: float | None = None
     self.last_frame: float | None = None    # the last bus 0 frame heard while listening in this off period
     self.quiet_after_s: float | None = None
@@ -221,9 +227,26 @@ class CarWatch:
   def engine_off_s(self, now: float) -> float | None:
     return now - self.engine_off_since if self.engine_off_since is not None else None
 
-  def rested(self, now: float) -> bool:
+  def rest_due(self, now: float) -> bool:
+    """The engine has rested: the ignition may come on."""
     off = self.engine_off_s(now)
     return off is not None and (off >= REST_S or (QUIET_ENDS_REST and self.quiet))
+
+  def rested(self, now: float) -> bool:
+    """This ignition cycle began after the rest, and the engine has not run in it."""
+    return bool(self.ign) and not self.engine_ran and not self.engine_on and \
+      (self.on_engine_off_s >= REST_S or (QUIET_ENDS_REST and self.on_quiet))
+
+  def rest_problem(self, now: float) -> str | None:
+    """None, "running", "wait" (the engine off under REST_S) or "cycle" (rested, but the ignition came on early)."""
+    if self.rested(now):
+      return None
+    if self.engine_on or self.engine_off_since is None:
+      return "running"
+    return "cycle" if self.rest_due(now) else "wait"
+
+  def _ignition_on(self, now: float, engine_off_s: float, quiet: bool) -> None:
+    self.on_engine_off_s, self.on_quiet = engine_off_s, quiet
 
   def _engine(self, now: float, on: bool) -> None:
     if on == self.engine_on and (on or self.engine_off_since is not None):
@@ -247,6 +270,7 @@ class CarWatch:
       if not self._resume(now, ign):
         self.engine_off_since = None if ign and engine else now
         self.engine_on = self.engine_ran = bool(ign and engine)
+        self._ignition_on(now, 0.0, False)      # on at start: its ignition-on not seen
         self.log("watching: ignition " + ("on" if ign else "off") + (", engine running" if self.engine_on else
                                                                     ", engine off from now"))
       self._save(now)
@@ -254,8 +278,9 @@ class CarWatch:
       self.ign = ign
       if ign:
         self.on_since, self.engine_ran = now, False
-        self.log(f"ignition on, engine off {self.engine_off_s(now) or 0:.0f} s: " +
-                 ("rested" if self.rested(now) else "NOT rested"))
+        self._ignition_on(now, self.engine_off_s(now) or 0.0, self.quiet)
+        self.log(f"ignition on, engine off {self.on_engine_off_s:.0f} s" + (", bus was quiet" if self.on_quiet else "") +
+                 ": " + ("rested" if self.rested(now) else "NOT rested"))
       else:
         self.log("ignition off" + (", engine ran this cycle" if self.engine_ran else ""))
         self.off_since, self.on_since = now, None
@@ -299,7 +324,7 @@ class CarWatch:
     eoff = self.engine_off_since
     rec = {"ign": self.ign, "since": self._wall(since if since is not None else now), "seen": self._wall(now),
            "engine_off_since": self._wall(eoff) if eoff is not None else None, "quiet": self.quiet,
-           "engine_ran": self.engine_ran}
+           "engine_ran": self.engine_ran, "on_engine_off_s": self.on_engine_off_s, "on_quiet": self.on_quiet}
     self.saved_at = now
     try:
       os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
@@ -349,15 +374,23 @@ class CarWatch:
       how, eoff = f"comma booted {wall - boot:.0f} s ago", boot if eoff is None else eoff
     else:
       return False            # the engine may have run while nobody watched
-    if rec["ign"] == ign:
-      if ign:
-        self.on_since, self.engine_ran = now - (wall - since), bool(rec.get("engine_ran"))
-      else:
-        self.off_since = now - (wall - since)
     self.engine_off_since = now - (wall - eoff) if eoff is not None else None
     self.engine_on = eoff is None
     self.quiet = bool(rec.get("quiet")) and eoff is not None
+    if rec["ign"] == ign:
+      if ign:
+        self.on_since, self.engine_ran = now - (wall - since), bool(rec.get("engine_ran"))
+        self._ignition_on(now, float(rec.get("on_engine_off_s") or 0.0), bool(rec.get("on_quiet")))
+      else:
+        self.off_since = now - (wall - since)
+    elif ign:
+      # the ignition came on unseen: by the boot (the panda powers the comma up on it), or after the last record
+      edge = boot if boot > seen else seen
+      self._ignition_on(now, max(edge - eoff, 0.0) if eoff is not None else 0.0, self.quiet)
+      self.engine_ran = False
     state = "running" if eoff is None else f"off {wall - eoff:.0f} s" + (", bus was quiet" if self.quiet else "")
+    if ign:
+      state += f", {self.on_engine_off_s:.0f} s when the ignition came on"
     self.log(f"watching: ignition {'on' if ign else 'off'}, engine {state} ({how}): " +
              ("rested" if self.rested(now) else "NOT rested"))
     return True
@@ -448,7 +481,7 @@ class Daemon:
                          need_elm327=self.params.get_bool(SESSION), voltage_only=voltage_only,
                          vin_known=self.vin_known(), key_refused=keyed and self.key_refused() is not None,
                          engine=self.engine(), engine_need=need,
-                         rested=self.watch.rested(time.monotonic()) if rest else None)
+                         rest=self.watch.rest_problem(time.monotonic()) if rest else "")
 
   def _car_log(self, msg: str) -> None:
     cloudlog.info("epsflashd car: " + msg)
@@ -597,10 +630,10 @@ class Daemon:
       elif S.programming_refused(out["msg"]):
         out["context"] = self._refusal_context(ctx)
         self.status.line("refusal context: " + json.dumps(out["context"], default=str))
-        if self.watch.engine_ran:
+        if self.watch.rest_problem(time.monotonic()) is not None:
           out["hint"] = "cycle"
-          self.status.plain("The EPS refused to start programming. The engine ran since the ignition came on: " +
-                            "ignition off, then on without starting the engine, and try again.")
+          self.status.plain(f"The EPS is not ready. Ignition off, wait {REST_S / 60:.0f} min, then on without " +
+                            "starting the engine, and try again.")
         else:
           out["hint"] = "charger"
           self.status.plain("The EPS refused to start programming. Engine off, battery charger on, then try again.")
@@ -669,7 +702,8 @@ class Daemon:
     now = time.monotonic()
     w = self.watch
     d["car"] = {"ignition": w.ign, "off_s": w.off_s(now), "bus": w.bus(), "rested": w.rested(now),
-                "engine_off_s": w.engine_off_s(now), "engine_ran": w.engine_ran, "rest_s": REST_S}
+                "rest": w.rest_problem(now), "engine_off_s": w.engine_off_s(now), "engine_ran": w.engine_ran,
+                "rest_s": REST_S}
     d["identity"] = self.identity
     j = store.journal()
     # a flash or restore that never reached "done" (cut, power loss, reboot): until the EPS is read, the page
