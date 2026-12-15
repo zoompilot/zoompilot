@@ -8,10 +8,11 @@ What the developer page shows for an EpsFlashStatus snapshot (epsflashd.Daemon.s
 it is tested without a window.
 
 One card, laid out as the models page's download card: a header (what to do, or what is running), a small line, a
-bar when there is something to wait for, and one detail line. On the stock install path the card walks the owner's
-procedure as five steps (card()): back up with the engine running, car fully off (a countdown to REST_S, cut short
-when the bus goes quiet), ignition on without the engine (START twice, no brake), install, restart. Every other
-state (angle firmware, an unfinished flash, a stop, a refusal) is status(): a title and one line.
+bar when there is something to wait for, and a detail sentence that wraps into the rest of the card. On the stock
+install path the card walks the owner's procedure as five steps (card()): back up with the engine running, the
+engine off 2 min (a countdown to REST_S, ignition on or off, cut short when the bus goes quiet), ignition on without
+the engine (START twice, no brake), install, restart. An angle unit with an update offered gets the same rest cards
+without the steps. Every other state (an unfinished flash, a stop, a refusal) is status(): a title and a sentence.
 While an operation runs, or after one stopped, a steps card shows where it is: the last finished step, the current
 one with its percent, the next. One primary action per state, a secondary only for an unfinished flash. The page
 reads the EPS by itself when it opens and the daemon reads it again after every operation, so there is no read
@@ -53,16 +54,14 @@ VOLT_WORDS = ("charger on", "start engine")      # shown with the voltage the ga
 
 # an unmet gate as a sentence for the card's detail, which wraps (3 lines on a status card, 2 under a step line);
 # first match wins. The battery leads: a charger fixes it at once, and keeps the comma up through a rest.
-REST_TEXT = "Car off 2 min, then START twice, no brake."
 TEXT_BUDGET = 66        # characters a 3-line detail holds at the mici's 32 pt, with room for word wrap
 LOW_BATTERY_V = 12.0    # under this, the comma may shut down while the car rests (power_monitoring: 11.8 V)
 GATE_TEXT = (("key refused", "The EPS refused the key. Car off 10 min, then try again."),
              ("car not read", "Start the car once with the comma on."),
              ("onroad", "Going offroad."), ("controls running", "Going offroad."),
              ("engine running: switch", "Engine off, and put a charger on."),
-             ("engine running", "Engine is running. " + REST_TEXT),
-             ("engine ran", "The engine ran. " + REST_TEXT),
-             ("car not rested", REST_TEXT),
+             ("engine running", "Switch the engine off, then wait 2 min."),
+             ("engine off under", "Keep the engine off for 2 min."),
              ("ignition off", "Ignition on: press START twice, no brake."),
              ("no engine signal", "Waiting for the engine signal."),
              ("engine off: start", "Start the engine, or put a charger on."),
@@ -405,23 +404,21 @@ def guide(st: dict | None) -> Card | None:
 
 
 def rest_card(st: dict, car: dict, steps: bool) -> Card | None:
-  """The rest before an erase from the application: car off 2 min, then the ignition on with no engine.
-  None once it is done. steps: the stock install's step line."""
+  """The rest before an erase from the application: the engine off REST_S, the ignition on or off, then the
+  ignition on. None once both hold. steps: the stock install's step line."""
   sub = (lambda n: _step(n)) if steps else (lambda n: "")
-  if car.get("ignition") is False:
-    off, rest = float(car.get("off_s") or 0.0), float(car.get("rest_s") or 120.0)
-    if off >= rest or car.get("bus") == "asleep":
-      return Card("ignition on", sub(3), None, "Press START twice, no brake.")
-    bus = "bus still awake" if car.get("bus") == "awake" else "keep it off"
-    return Card("car off", sub(2), off / rest, f"{_clock(rest - off)} left, {bus}", "busy")
-  if car.get("ignition") and (car.get("engine_ran") or st.get("engine") or not car.get("rested")):
-    if car.get("engine_ran") and (car.get("rest") or {}).get("ok"):
-      # rested, then the engine started (a foot on the brake): the rest is spent
-      return Card("turn car off", sub(2), None, "The engine ran. Off 2 min again.", "warn")
+  if car.get("ignition") and st.get("engine"):
+    return Card("engine off", sub(2), None, "Switch the engine off, then wait 2 min.", "warn")
+  if not car.get("rested"):
+    off, rest = car.get("engine_off_s"), float(car.get("rest_s") or 120.0)
+    if off is None:
+      return Card("engine off", sub(2), None, "Waiting for the engine signal.")
     v = st.get("battery_v")
-    if isinstance(v, (int, float)) and v < LOW_BATTERY_V:
-      return Card("turn car off", sub(2), None, f"Battery {v:.1f} V: charger on, then off 2 min.")
-    return Card("turn car off", sub(2), None, "Fully off for 2 min, comma on.")
+    low = isinstance(v, (int, float)) and v < LOW_BATTERY_V
+    detail = f"{_clock(rest - off)} left. " + ("Charger on." if low else "Keep the engine off.")
+    return Card("engine off", sub(2), min(off / rest, 1.0), detail, "busy")
+  if car.get("ignition") is False:
+    return Card("ignition on", sub(3), None, "Press START twice, no brake.")
   return None
 
 

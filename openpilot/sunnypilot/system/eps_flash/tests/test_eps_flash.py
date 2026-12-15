@@ -1191,12 +1191,12 @@ def test_backup_reminder_until_install():
 
 
 def rest(d):
-  """The car watch as after a rest and a clean ignition-on (the rest gates are TestRestGates')."""
-  d.watch.rest = {"off_s": 200, "quiet_after_s": None, "awake_at_end": False, "ok": True}
+  """The car watch as after the engine off 2 min (the rest gates are TestRestGates')."""
+  d.watch.engine_off_since = time.monotonic() - 200
   d.watch.engine_ran = False
 
 
-RUNNING_FROM_APP = "engine running: car off 2 min, then START twice, no brake"
+RUNNING_FROM_APP = "engine running: switch it off, then 2 min"
 
 
 class TestEngine:
@@ -1306,61 +1306,62 @@ class TestRefusalContext:
 # ------------------------------------------------------------------ the car watch, the rest gates and the guided card
 
 class TestCarWatch:
+  """The owner's rule: the engine off REST_S, the ignition on or off."""
   def feed(self, w, t, ign, engine=False, frames=0, power_save=False):
     w.feed(t, ign, engine, frames, power_save)
 
-  def test_rest_by_time_without_listening(self):
+  def test_off_then_on_after_the_rest_is_ready_at_once(self):
     log = []
     w = epsflashd.CarWatch(log.append)
     self.feed(w, 0, True, engine=True)
-    assert w.engine_ran and not w.rested()            # on at start: no rest seen
-    self.feed(w, 1, False, power_save=True)           # page closed: the panda sleeps, nothing heard
-    assert w.bus() == "unknown"
-    self.feed(w, 60, False, power_save=True)
-    self.feed(w, 61, True)
-    assert not w.rested() and w.rest["off_s"] == 60
-    self.feed(w, 62, False, power_save=True)
-    self.feed(w, 62 + epsflashd.REST_S, True)
-    assert w.rested() and not w.engine_ran
-    assert log[0] == "watching: ignition on (rest not seen)" and "engine started" in log
-    assert log[-1] == f"ignition on after {epsflashd.REST_S:.0f} s off, bus not watched: rested"
+    assert w.engine_ran and not w.rested(0)
+    self.feed(w, 1, False, power_save=True)           # car off: the engine stops with it
+    self.feed(w, 1 + epsflashd.REST_S, True)
+    assert w.rested(1 + epsflashd.REST_S) and not w.engine_ran
+    assert log[-1] == f"ignition on, engine off {epsflashd.REST_S:.0f} s: rested"
+
+  def test_the_wait_continues_with_the_ignition_on(self):
+    w = epsflashd.CarWatch()
+    self.feed(w, 0, True, engine=True)
+    self.feed(w, 1, False, power_save=True)
+    self.feed(w, 31, True)                            # START twice after 30 s: 90 s still to go, no cycle needed
+    assert not w.rested(31) and w.engine_off_s(31) == 30
+    self.feed(w, 1 + epsflashd.REST_S, True)
+    assert w.rested(1 + epsflashd.REST_S)
+
+  def test_no_history_counts_from_now(self):
+    w = epsflashd.CarWatch()
+    self.feed(w, 0, True)                             # ignition on, engine off, nothing known before
+    assert not w.rested(0) and w.engine_off_s(0) == 0
+    self.feed(w, epsflashd.REST_S, True)
+    assert w.rested(epsflashd.REST_S)
+
+  def test_the_engine_starting_spends_the_rest(self):
+    w = epsflashd.CarWatch()
+    self.feed(w, 0, True)
+    self.feed(w, epsflashd.REST_S, True)
+    assert w.rested(epsflashd.REST_S)
+    self.feed(w, epsflashd.REST_S + 1, True, engine=True)
+    assert not w.rested(epsflashd.REST_S + 1) and w.engine_ran
+    self.feed(w, epsflashd.REST_S + 2, True, engine=None)     # a stale engine signal is not a stop
+    assert w.engine_on
 
   def test_the_bus_going_quiet_ends_the_wait_early(self):
     log = []
     w = epsflashd.CarWatch(log.append)
-    self.feed(w, 0, True)
+    self.feed(w, 0, True, engine=True)
     self.feed(w, 1, False, frames=40)
     for t in range(2, 30):
       self.feed(w, t, False, frames=40 if t < 20 else 0)
-    assert w.bus() == "asleep" and w.quiet_after_s == 18
-    assert "bus quiet 18 s after off" in log
+    assert w.bus() == "asleep" and w.quiet_after_s == 18 and "bus quiet 18 s after off" in log
     self.feed(w, 41, True)
-    assert w.rested() and w.rest == {"off_s": 40, "quiet_after_s": 18, "awake_at_end": False, "ok": True}
+    assert w.rested(41)
 
   def test_the_bus_reads_awake_while_frames_come(self):
     w = epsflashd.CarWatch()
     self.feed(w, 0, False, frames=10)
     self.feed(w, 1, False, frames=10)
     assert w.bus() == "awake"
-
-  def test_a_bus_still_awake_does_not_hold_the_timed_rest(self):
-    # START once (ACC) wakes the bus before the ignition reads on
-    w = epsflashd.CarWatch()
-    self.feed(w, 0, False, frames=10)
-    for t in range(1, int(epsflashd.REST_S) + 2):
-      self.feed(w, t, False, frames=10)
-    self.feed(w, epsflashd.REST_S + 2, True)
-    assert w.rested() and w.rest["awake_at_end"]
-
-  def test_the_engine_starting_spends_the_rest(self):
-    w = epsflashd.CarWatch()
-    self.feed(w, 0, False)
-    self.feed(w, epsflashd.REST_S, True)
-    assert w.rested() and not w.engine_ran
-    self.feed(w, epsflashd.REST_S + 1, True, engine=True)
-    assert w.engine_ran
-    self.feed(w, epsflashd.REST_S + 2, True, engine=None)     # a stale engine signal is not a stop
-    assert w.engine_on
 
   def test_an_unwatched_bus_is_never_called_quiet(self):
     w = epsflashd.CarWatch()
@@ -1371,7 +1372,7 @@ class TestCarWatch:
 
 
 class TestCarWatchRecord:
-  """The car watch across a restart of epsflashd or of the comma (car_watch.json)."""
+  """The car watch across a restart of epsflashd (leaving the page goes onroad) or of the comma (car_watch.json)."""
   W0 = 1_800_000_000.0     # wall clock at the first comma's boot
 
   def watch(self, tmp_path, boot_wall, log=None):
@@ -1380,95 +1381,86 @@ class TestCarWatchRecord:
 
   def test_a_comma_shut_down_during_the_rest_keeps_it(self, tmp_path):
     w = self.watch(tmp_path, self.W0)
+    w.feed(90, True, True, 0, True)
     w.feed(100, False, False, 0, True)        # car off at boot + 100 s
     w.feed(130, False, False, 0, True)        # then the comma shuts down (battery under 11.8 V)
     # START twice 200 s after the car went off: the panda boots the comma, the flasher starts 40 s later
     log = []
     w2 = self.watch(tmp_path, self.W0 + 300, log)
     w2.feed(40, True, False, 0, True)
-    assert w2.rested() and w2.rest["resumed"] == "comma booted" and w2.rest["off_s"] == 300 - 100 - epsflashd.BOOT_MARGIN_S
-    assert "comma booted" in log[0] and log[0].endswith("rested")
+    assert w2.rested(40) and w2.engine_off_s(40) == 240
+    assert "comma booted" in log[0] and log[0].endswith(": rested")
 
-  def test_a_short_rest_before_the_boot_is_not_enough(self, tmp_path):
+  def test_leaving_the_page_keeps_the_engine_time(self, tmp_path):
+    # the page left with the ignition on: onroad, the flasher killed; back on the page 20 s later
     w = self.watch(tmp_path, self.W0)
-    w.feed(100, False, False, 0, True)
-    w2 = self.watch(tmp_path, self.W0 + 160)    # comma back 60 s after the car went off
-    w2.feed(40, True, False, 0, True)
-    assert not w2.rested()
+    w.feed(0, True, True, 0, True)
+    w.feed(10, True, False, 0, True)          # engine off at 10
+    w.feed(60, True, False, 0, True)
+    w2 = self.watch(tmp_path, self.W0)
+    w2.feed(80, True, False, 0, True)
+    assert w2.engine_off_s(80) == 70 and w2.engine_ran
+    assert w2.rested(10 + epsflashd.REST_S)
 
-  def test_a_late_start_after_the_boot_is_not_trusted(self, tmp_path):
-    # the comma booted on the ignition but the flasher only came up later (onroad until Force Offroad): driven
+  def test_a_long_gap_counts_from_now(self, tmp_path):
+    w = self.watch(tmp_path, self.W0)
+    w.feed(0, True, False, 0, True)
+    gap = epsflashd.WATCH_GAP_S + 5
+    w2 = self.watch(tmp_path, self.W0)
+    w2.feed(gap, True, False, 0, True)
+    assert w2.engine_off_s(gap) == 0 and not w2.rested(gap)
+
+  def test_a_late_start_after_the_boot_counts_from_now(self, tmp_path):
+    # the comma booted on the ignition but the flasher came up later (onroad until the page): maybe driven
     w = self.watch(tmp_path, self.W0)
     w.feed(100, False, False, 0, True)
     w2 = self.watch(tmp_path, self.W0 + 1000)
-    w2.feed(epsflashd.BOOT_RESUME_S + 1, True, False, 0, True)
-    assert not w2.rested()
+    t = epsflashd.BOOT_RESUME_S + 1
+    w2.feed(t, True, False, 0, True)
+    assert w2.engine_off_s(t) == 0
 
-  def test_a_flasher_restart_keeps_the_rest_and_the_engine(self, tmp_path):
+  def test_a_running_engine_in_the_record_counts_from_the_boot(self, tmp_path):
     w = self.watch(tmp_path, self.W0)
-    w.feed(0, False, False, 0, True)
-    w.feed(epsflashd.REST_S + 1, True, False, 0, True)
-    assert w.rested()
-    w.feed(epsflashd.REST_S + 2, True, True, 0, True)
-    w2 = self.watch(tmp_path, self.W0)                     # same boot, back 10 s later
-    w2.feed(epsflashd.REST_S + 12, True, False, 0, True)
-    assert w2.rested() and w2.engine_ran
-
-  def test_a_long_gap_with_the_ignition_on_forgets(self, tmp_path):
-    w = self.watch(tmp_path, self.W0)
-    w.feed(0, False, False, 0, True)
-    w.feed(epsflashd.REST_S + 1, True, False, 0, True)
-    w2 = self.watch(tmp_path, self.W0)
-    w2.feed(epsflashd.REST_S + 1 + epsflashd.WATCH_GAP_S + 5, True, False, 0, True)
-    assert not w2.rested()
-
-  def test_a_restart_while_off_keeps_the_off_time(self, tmp_path):
-    w = self.watch(tmp_path, self.W0)
-    w.feed(0, True, False, 0, True)
-    w.feed(10, False, False, 0, True)
-    w.feed(60, False, False, 0, True)
-    w2 = self.watch(tmp_path, self.W0)
-    w2.feed(70, False, False, 0, True)
-    assert w2.off_s(70) == 60
-    w2.feed(10 + epsflashd.REST_S, True, False, 0, True)
-    assert w2.rested()
+    w.feed(100, True, True, 0, True)
+    w2 = self.watch(tmp_path, self.W0 + 200)
+    w2.feed(30, True, False, 0, True)
+    assert w2.engine_off_s(30) == 30
 
   def test_a_moved_clock_trusts_nothing(self, tmp_path):
     w = self.watch(tmp_path, self.W0)
     w.feed(100, False, False, 0, True)
     w2 = self.watch(tmp_path, self.W0 - 10_000)            # wall clock went backwards
     w2.feed(40, True, False, 0, True)
-    assert not w2.rested()
+    assert w2.engine_off_s(40) == 0
 
   def test_no_record_and_a_bad_record(self, tmp_path):
     (tmp_path / epsflashd.WATCH_FILE).write_text("not json")
     w = self.watch(tmp_path, self.W0)
     w.feed(0, True, False, 0, True)
-    assert not w.rested() and w.rest is None
+    assert w.engine_off_s(0) == 0
 
 
 class TestRestGates:
-  def test_an_erase_from_the_application_needs_a_rest_and_no_engine(self):
+  def test_an_erase_from_the_application_needs_the_engine_off_2_min(self):
     assert gates(engine=False, engine_need="off", rested=True) == []
-    assert gates(engine=False, engine_need="off", rested=False) == \
-      ["car not rested: car off 2 min, then START twice, no brake"]
-    assert gates(engine=False, engine_need="off", rested=True, engine_ran=True) == \
-      ["engine ran: car off 2 min, then START twice, no brake"]
-    assert gates(engine=True, engine_need="off", rested=True, engine_ran=True) == \
-      ["engine running: car off 2 min, then START twice, no brake"]
+    assert gates(engine=False, engine_need="off", rested=False) == ["engine off under 2 min: wait"]
+    assert gates(engine=True, engine_need="off", rested=False) == ["engine running: switch it off, then 2 min"]
 
   def test_a_recovery_from_the_boot_skips_them(self):
-    assert gates(engine=False, engine_need="off", rested=None, engine_ran=True) == []
+    assert gates(engine=False, engine_need="off", rested=None) == []
     assert gates(engine=True, engine_need="off", rested=None) == ["engine running: switch the engine off"]
 
   def test_the_daemon_asks_them_only_outside_the_boot(self, tmp_path, monkeypatch):
     d, _ = daemon(tmp_path, monkeypatch)
     d.update()
     d.identity = dict(APP_STOCK)
-    assert any("car not rested" in g for g in d.gates(S.VOLTAGE_ERASE_MV))      # on since start: no rest seen
-    assert not any("rested" in g for g in d.gates(S.VOLTAGE_BACKUP_MV))
+    assert "engine off under 2 min: wait" in d.gates(S.VOLTAGE_ERASE_MV)      # nothing known: from now
+    assert not any("2 min" in g for g in d.gates(S.VOLTAGE_BACKUP_MV))
+    d.watch.engine_off_since -= epsflashd.REST_S
+    assert not any("2 min" in g for g in d.gates(S.VOLTAGE_ERASE_MV))
     d.identity = dict(BOOT)
-    assert not any("rested" in g for g in d.gates(S.VOLTAGE_ERASE_MV))
+    d.watch.engine_off_since = time.monotonic()
+    assert not any("2 min" in g for g in d.gates(S.VOLTAGE_ERASE_MV))
 
   def test_listen_follows_the_page_and_events_reach_car_log(self, tmp_path, monkeypatch):
     d, params = daemon(tmp_path, monkeypatch)
@@ -1481,15 +1473,15 @@ class TestRestGates:
     d.update()
     assert not params.get_bool(epsflashd.LISTEN)
     with open(os.path.join(d.store().logs, "car.log")) as f:
-      assert "watching: ignition on (rest not seen)" in f.read()
+      assert "watching: ignition on, engine off from now" in f.read()
     assert d.snapshot()["car"]["ignition"] is True
 
 
 class TestGateText:
   def test_the_battery_goes_first_and_whole_sentences_only(self):
-    gates = ["car not rested: car off 2 min, then START twice, no brake", "battery 11.40 V, need 11.5 V (charger on)"]
+    gates = ["engine off under 2 min: wait", "battery 11.40 V, need 11.5 V (charger on)"]
     assert view.gate_text(gates) == "Battery 11.4 V, needs 11.5 V. Put a charger on."
-    assert view.gate_text(gates[:1]) == "Car off 2 min, then START twice, no brake."
+    assert view.gate_text(gates[:1]) == "Keep the engine off for 2 min."
     assert view.gate_text(["onroad: going offroad", "ignition off"]) == \
       "Going offroad. Ignition on: press START twice, no brake."
     # a second sentence only where it fits the three lines
@@ -1499,7 +1491,7 @@ class TestGateText:
 
 def stock_ready(**kw):
   st = {"identity": APP_STOCK, **GATES_OK, "backup": {"ts": "t"}, "offers": {"backup": True, "flash": True},
-        "car": {"ignition": True, "rested": True, "engine_ran": False, "rest": {"ok": True}, "rest_s": 120.0,
+        "car": {"ignition": True, "rested": True, "engine_ran": False, "engine_off_s": 300.0, "rest_s": 120.0,
                 "bus": "unknown", "off_s": None}, "engine": False}
   for k, v in kw.items():
     if k == "car":
@@ -1520,20 +1512,21 @@ class TestGuide:
     run = {"identity": APP_STOCK, "busy": True, "state": "running", "action": "backup", "pct": 62, "eta_s": 780}
     assert view.card(run) == view.Card("backing up", "step 1 of 5", 0.62, "62% | 13 min left", "busy")
 
-  def test_step_2_car_off_counts_down_and_the_bus_can_cut_it_short(self):
-    assert view.card(stock_ready(car={"rested": False, "rest": None})).title == "turn car off"
-    assert view.card(stock_ready(engine=True, car={"rested": False})).title == "turn car off"
-    off = stock_ready(car={"ignition": False, "off_s": 37.0, "bus": "awake"})
-    assert view.card(off) == view.Card("car off", "step 2 of 5", 37 / 120, "1:23 left, bus still awake", "busy")
-    assert view.card(stock_ready(car={"ignition": False, "off_s": 37.0, "bus": "asleep"})).title == "ignition on"
+  def test_step_2_engine_off_counts_down_ignition_on_or_off(self):
+    wait = {"rested": False, "engine_off_s": 37.0}
+    for ign in (False, True):
+      assert view.card(stock_ready(car={**wait, "ignition": ign})) == \
+        view.Card("engine off", "step 2 of 5", 37 / 120, "1:23 left. Keep the engine off.", "busy")
+    low = stock_ready(car={**wait, "ignition": False}, battery_v=11.6)
+    assert view.card(low).detail == "1:23 left. Charger on."
+    assert view.card(stock_ready(engine=True, car={"rested": False, "engine_off_s": None})) == \
+      view.Card("engine off", "step 2 of 5", None, "Switch the engine off, then wait 2 min.", "warn")
 
   def test_step_3_ignition_on_without_the_engine(self):
-    st = stock_ready(car={"ignition": False, "off_s": 121.0})
+    st = stock_ready(car={"ignition": False, "engine_off_s": 121.0})
     assert view.card(st) == view.Card("ignition on", "step 3 of 5", None, "Press START twice, no brake.")
-
-  def test_a_foot_on_the_brake_spends_the_rest(self):
-    st = stock_ready(car={"engine_ran": True})
-    assert view.card(st) == view.Card("turn car off", "step 2 of 5", None, "The engine ran. Off 2 min again.", "warn")
+    # the rest done with the ignition already on: straight to the install
+    assert view.card(stock_ready()).title == "install"
 
   def test_step_4_install_then_step_5(self):
     assert view.card(stock_ready()) == view.Card("install", "step 4 of 5", None, "takes about 1 min")

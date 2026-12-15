@@ -31,7 +31,7 @@ BACKUP = {"backup": {"ts": "20261206-120000", "code_is": "stock", "code_ok": Tru
 
 def car(**kw):
   """epsflashd's car watch: ignition on after a rest, engine never ran."""
-  return {"car": {"ignition": True, "off_s": None, "bus": "unknown", "rest": {"ok": True}, "rested": True,
+  return {"car": {"ignition": True, "off_s": None, "bus": "unknown", "rested": True, "engine_off_s": 300.0,
                   "engine_ran": False, "rest_s": 120.0, **kw}}
 LOG = "/data/eps_flash/JM3TEST/logs/20261207-101500_install.log"
 
@@ -72,18 +72,19 @@ STATES = {
                 "plain": ["Read firmware 1 of 2.", "Read firmware 2 of 2.", "Read settings 1 of 2.", "Read settings 2 of 2.",
                           "Backup saved.", "Copy /data/eps_flash off the device."]},
   "stock_backed_up": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "offers": {"backup": True, "flash": True}},
-  "guide_turn_car_off": {"identity": APP_STOCK, **BACKUP, "gates_backup": [], "engine": True,
-                         "gates_erase": ["engine running: car off 2 min, then START twice, no brake"],
-                         "offers": {"backup": True, "flash": True}, **car(rested=False, rest=None, engine_ran=True)},
+  "guide_engine_running": {"identity": APP_STOCK, **BACKUP, "gates_backup": [], "engine": True,
+                           "gates_erase": ["engine running: switch it off, then 2 min"],
+                           "offers": {"backup": True, "flash": True},
+                           **car(rested=False, engine_off_s=None, engine_ran=True)},
   "guide_car_off_countdown": {"identity": APP_STOCK, **BACKUP, "gates_backup": ["ignition off"],
                               "gates_erase": ["ignition off"], "offers": {"backup": True, "flash": True},
-                              **car(ignition=False, off_s=37.0, bus="awake", rested=False, rest=None)},
+                              **car(ignition=False, off_s=37.0, bus="awake", rested=False, engine_off_s=37.0)},
+  "guide_ignition_on_countdown": {"identity": APP_STOCK, **BACKUP, "gates_backup": [],
+                                  "gates_erase": ["engine off under 2 min: wait"], "battery_v": 11.6,
+                                  "offers": {"backup": True, "flash": True}, **car(rested=False, engine_off_s=50.0)},
   "guide_ignition_on": {"identity": APP_STOCK, **BACKUP, "gates_backup": ["ignition off"], "gates_erase": ["ignition off"],
                         "offers": {"backup": True, "flash": True},
-                        **car(ignition=False, off_s=18.0, bus="asleep", rested=False, rest=None)},
-  "guide_engine_ran": {"identity": APP_STOCK, **BACKUP, "gates_backup": [],
-                       "gates_erase": ["engine ran: car off 2 min, then START twice, no brake"],
-                       "offers": {"backup": True, "flash": True}, **car(engine_ran=True)},
+                        **car(ignition=False, off_s=130.0, engine_off_s=130.0)},
   "guide_install": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "offers": {"backup": True, "flash": True}, **car()},
   "stock_engine_off": {"identity": APP_STOCK, "gates_erase": ENGINE_OFF, "gates_backup": [], **BACKUP,
                        "offers": {"backup": True, "flash": True}},
@@ -122,19 +123,19 @@ STATES = {
                               "offers": UPDATE_OFFERS},
   # the owner's screen, 2026-12-15: angle unit, an update offered, the battery low and the rest not seen
   "angle_update_low_unrested": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
-                                "gates_erase": ["car not rested: car off 2 min, then START twice, no brake",
+                                "gates_erase": ["engine off under 2 min: wait",
                                                 "battery 11.40 V, need 11.5 V (charger on)"],
-                                **car(rested=False, rest=None)},
+                                **car(rested=False, engine_off_s=20.0)},
   "angle_update_unrested": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
-                            "gates_erase": ["car not rested: car off 2 min, then START twice, no brake"],
-                            **car(rested=False, rest=None)},
+                            "gates_erase": ["engine off under 2 min: wait"], "battery_v": 12.4,
+                            **car(rested=False, engine_off_s=20.0)},
   "angle_update_car_off": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
-                           "gates_erase": ["ignition off"], **car(ignition=False, off_s=37.0, rested=False, rest=None)},
+                           "gates_erase": ["ignition off"], **car(ignition=False, off_s=37.0, rested=False, engine_off_s=37.0)},
   "angle_update_key_refused": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
                                "key_refused": True,
                                "gates_erase": ["key refused: car off 10 min first",
                                                "battery 11.40 V, need 11.5 V (charger on)",
-                                               "car not rested: car off 2 min, then START twice, no brake"]},
+                                               "engine off under 2 min: wait"]},
   "updating_read": {"busy": True, "state": "running", "action": "update", "pct": 0, "log": LOG,
                     "steps": steps(UPDATE, "held")},
   "updating_erase": {"busy": True, "state": "running", "action": "update", "pct": 0, "erasing_started": True,
@@ -345,8 +346,8 @@ def test_the_owners_screen_reads_as_sentences(gui, params):
   assert view.card(STATES["angle_update_low_unrested"]) == \
     view.Card("charger on", "", None, "Battery 11.4 V, needs 11.5 V. Put a charger on.", "warn")
   assert view.card(STATES["angle_update_unrested"]) == \
-    view.Card("turn car off", "", None, "Fully off for 2 min, comma on.")
-  assert view.card(STATES["angle_update_car_off"]).title == "car off"
+    view.Card("engine off", "", 20 / 120, "1:40 left. Keep the engine off.", "busy")
+  assert view.card(STATES["angle_update_car_off"]).title == "engine off"
 
 
 def test_the_card_labels_get_room_to_draw(gui, params):
