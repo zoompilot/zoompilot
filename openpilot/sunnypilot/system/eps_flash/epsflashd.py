@@ -82,6 +82,11 @@ WATCH_BEAT_S = 10.0
 WATCH_GAP_S = 30.0
 WATCH_MAX_AGE_S = 7 * 24 * 3600.0
 WATCH_BEAT_OFF_MAX_S = 3600.0   # no heartbeat once the engine has been off this long: the rest is long done
+# With the ignition off and no rest known (a fresh start of this process, a comma update), the panda listens to the
+# bus PROBE_LISTEN_S out of every PROBE_EVERY_S without the page, until the bus is seen asleep: a car parked a while
+# needs no wait, and nobody has to open the page with the car off first.
+PROBE_LISTEN_S = 15.0
+PROBE_EVERY_S = 60.0
 BOOT_RESUME_S = 300.0           # later than this after the boot, the car may have been driven unwatched (onroad)
 
 
@@ -103,7 +108,7 @@ def gate_problems(device_started: bool | None, panda: dict | None, running: set[
     if not vin_known:
       bad.append("car not read yet: start the car once with the comma")
     if key_refused:
-      bad.append("key refused: car off 10 min first")
+      bad.append("key refused: ignition off 10 min first")
     ctl = sorted(running & set(CONTROL_PROCS))
     if ctl:
       bad.append("controls running: " + ", ".join(ctl))
@@ -203,7 +208,7 @@ class CarWatch:
     self.engine_off_since: float | None = None   # None while the engine runs
     self.quiet = False                      # the bus seen quiet since the engine stopped
     self.engine_ran = False                 # the engine ran since the ignition came on (the refusal hint)
-    self.on_engine_off_s: float = 0.0       # the engine off this long when the ignition came on (0: not seen)
+    self.on_engine_off_s: float | None = None   # the engine off this long when the ignition came on (None: not seen)
     self.on_quiet = False                   # the bus seen quiet before the ignition came on
     self.listen_since: float | None = None
     self.last_frame: float | None = None    # the last bus 0 frame heard while listening in this off period
@@ -234,19 +239,28 @@ class CarWatch:
 
   def rested(self, now: float) -> bool:
     """This ignition cycle began after the rest, and the engine has not run in it."""
-    return bool(self.ign) and not self.engine_ran and not self.engine_on and \
+    return bool(self.ign) and not self.engine_ran and not self.engine_on and self.on_engine_off_s is not None and \
       (self.on_engine_off_s >= REST_S or (QUIET_ENDS_REST and self.on_quiet))
 
   def rest_problem(self, now: float) -> str | None:
-    """None, "running", "wait" (the engine off under REST_S) or "cycle" (rested, but the ignition came on early)."""
+    """None, "running", "wait" (the engine off under REST_S), "cycle" (rested, but the ignition came on early) or
+    "unknown" (on, the engine off, but the ignition came on before the watch: a comma restart with the car parked)."""
     if self.rested(now):
       return None
     if self.engine_on or self.engine_off_since is None:
       return "running"
+    if self.ign and self.on_engine_off_s is None and not self.engine_ran:
+      return "unknown"
     return "cycle" if self.rest_due(now) else "wait"
 
-  def _ignition_on(self, now: float, engine_off_s: float, quiet: bool) -> None:
+  def _ignition_on(self, now: float, engine_off_s: float | None, quiet: bool) -> None:
     self.on_engine_off_s, self.on_quiet = engine_off_s, quiet
+
+  def wants_listen(self, now: float) -> bool:
+    """The bus check without the page: the ignition off, no rest known yet, a PROBE_LISTEN_S slice of the minute."""
+    if self.ign is not False or self.off_since is None or self.quiet or self.rest_due(now):
+      return False
+    return (now - self.off_since) % PROBE_EVERY_S < PROBE_LISTEN_S
 
   def _engine(self, now: float, on: bool) -> None:
     if on == self.engine_on and (on or self.engine_off_since is not None):
@@ -270,7 +284,7 @@ class CarWatch:
       if not self._resume(now, ign):
         self.engine_off_since = None if ign and engine else now
         self.engine_on = self.engine_ran = bool(ign and engine)
-        self._ignition_on(now, 0.0, False)      # on at start: its ignition-on not seen
+        self._ignition_on(now, None, False)      # on at start: its ignition-on not seen
         self.log("watching: ignition " + ("on" if ign else "off") + (", engine running" if self.engine_on else
                                                                     ", engine off from now"))
       self._save(now)
@@ -370,7 +384,8 @@ class CarWatch:
     if gap <= WATCH_GAP_S:
       how = f"record {gap:.0f} s old"
     elif boot > seen and wall - boot <= BOOT_RESUME_S:
-      # the comma was off, so the car was: the engine stopped by the boot at the latest
+      # the comma was off, so the car was: the engine stopped by the boot at the latest. Later than that the car may
+      # have been driven (the comma boots on the ignition, this process waits for offroad): the bus check finds out
       how, eoff = f"comma booted {wall - boot:.0f} s ago", boot if eoff is None else eoff
     else:
       return False            # the engine may have run while nobody watched
@@ -380,7 +395,8 @@ class CarWatch:
     if rec["ign"] == ign:
       if ign:
         self.on_since, self.engine_ran = now - (wall - since), bool(rec.get("engine_ran"))
-        self._ignition_on(now, float(rec.get("on_engine_off_s") or 0.0), bool(rec.get("on_quiet")))
+        on_off = rec.get("on_engine_off_s")
+        self._ignition_on(now, float(on_off) if on_off is not None else None, bool(rec.get("on_quiet")))
       else:
         self.off_since = now - (wall - since)
     elif ign:
@@ -390,7 +406,8 @@ class CarWatch:
       self.engine_ran = False
     state = "running" if eoff is None else f"off {wall - eoff:.0f} s" + (", bus was quiet" if self.quiet else "")
     if ign:
-      state += f", {self.on_engine_off_s:.0f} s when the ignition came on"
+      state += f", {self.on_engine_off_s:.0f} s when the ignition came on" if self.on_engine_off_s is not None else \
+        ", the ignition on before the watch"
     self.log(f"watching: ignition {'on' if ign else 'off'}, engine {state} ({how}): " +
              ("rested" if self.rested(now) else "NOT rested"))
     return True
@@ -496,8 +513,9 @@ class Daemon:
       cloudlog.exception("epsflashd car.log")
 
   def _listen(self, now: float) -> None:
-    # pandad keeps the transceivers on with the ignition off while this is set: only with the page open
-    want = eps_page_holds(self.params.get(PAGE), now)
+    # pandad keeps the transceivers on with the ignition off while this is set: with the page open, or for the car
+    # watch's short bus check
+    want = eps_page_holds(self.params.get(PAGE), now) or self.watch.wants_listen(now)
     if want != self.listening:
       self.params.put_bool(LISTEN, want)
       self.listening = want
@@ -535,6 +553,7 @@ class Daemon:
   def _auto_read(self, now: float) -> None:
     """Read the EPS by itself while the page is open, the ignition on and the EPS not answering yet."""
     on = self.watch.on_s(now)
+    # the probe listens only with the ignition off, so with it on, listening is the page
     if not self.listening or on is None or on < AUTO_READ_AFTER_S:
       return
     if (self.identity or {}).get("where") in ("app", "boot"):
@@ -576,11 +595,12 @@ class Daemon:
       rotate(read_log)
       self.status = S.Status(read_log)
       self.status.set(state="running", action=action, log=prev.get("log"), plain=prev.get("plain") or [],
-                      steps=prev.get("steps") or [])
+                      steps=prev.get("steps") or [], op=prev.get("op"), op_started=prev.get("op_started"))
     else:
       log_path = f"{store.logs}/{time.strftime('%Y%m%d-%H%M%S')}_{action}.log"
       self.status = S.Status(log_path)
-      self.status.set(state="running", action=action, log=log_path)
+      self.status.set(state="running", action=action, log=log_path, op=action,
+                      op_started=time.time())  # noqa: TID251  (wall time, for the log page's date)
     ident = self.identity or {}
     self.status.set(from_boot=ident.get("where") == "boot" or (not ident and interrupted(store.journal())))
     self.result = None
@@ -588,7 +608,7 @@ class Daemon:
     ctx = None
     try:
       if action != "identify" and self.key_refused() is not None:
-        raise S.Abort("the EPS refused a key: switch the car off for 10 minutes, then try again")
+        raise S.Abort("the EPS refused a key: ignition off for 10 minutes, then try again")
       if action in ("backup", "install", "update", "restore_stock", "finish") and not self.vin_known():
         raise S.Abort("the car's VIN is not known yet: start the car once with the comma, then try again")
       if not self._wait_elm327():
@@ -626,14 +646,14 @@ class Daemon:
       nrc = S.key_refused(out["msg"])
       if nrc is not None:
         store.set_key_refusal({"nrc": nrc, "wall": time.time(), "action": action, "msg": out["msg"]})  # noqa: TID251
-        self.status.plain("The EPS refused the key. Switch the car off for 10 min, then try again.")
+        self.status.plain("The EPS refused the key. Ignition off for 10 min, then try again.")
       elif S.programming_refused(out["msg"]):
         out["context"] = self._refusal_context(ctx)
         self.status.line("refusal context: " + json.dumps(out["context"], default=str))
         if self.watch.rest_problem(time.monotonic()) is not None:
           out["hint"] = "cycle"
-          self.status.plain(f"The EPS is not ready. Switch the car off for {REST_S / 60:.0f} min, then press START " +
-                            "twice (no brake) and try again.")
+          self.status.plain(f"The EPS is not ready. Engine off {REST_S / 60:.0f} min, then ignition off and on " +
+                            "(START twice, no brake) and try again.")
         else:
           out["hint"] = "charger"
           self.status.plain("The EPS is not ready. Switch the engine off and charge the battery, then try again.")

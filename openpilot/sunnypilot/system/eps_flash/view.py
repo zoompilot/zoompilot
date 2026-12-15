@@ -20,6 +20,7 @@ button. Detail (blocks, CRCs, erase counts, paths) is in the log.
 """
 import functools
 import re
+import time
 from typing import NamedTuple
 
 from openpilot.sunnypilot.system.eps_flash.session import STOCK_F188, load_releases
@@ -31,7 +32,7 @@ TITLES = {
   "finish": "finish install",
   "restore_stock": "restore stock",
   "stop": "stop",
-  "log": "view log",
+  "log": "last log",       # named after the operation once one ran: log_title()
 }
 ACTIONS = tuple(TITLES)
 
@@ -46,7 +47,7 @@ LINE_MAX = 26      # characters on one line of a mici card at its font; longer t
 # it fixes the gate at once, and keeps the comma up through a rest.
 TEXT_BUDGET = 66        # characters a 3-line detail holds at the mici's 32 pt, with room for word wrap
 LOW_BATTERY_V = 12.0    # under this, the comma may shut down while the car rests (power_monitoring: 11.8 V)
-GATE_TEXT = (("key refused", "Switch the car off for 10 min, then try again."),
+GATE_TEXT = (("key refused", "Ignition off for 10 min, then try again."),
              ("car not read", "Start the car once with the comma connected."),
              ("onroad", "Wait: going offroad."), ("controls running", "Wait: going offroad."),
              ("engine running: switch the engine", "Switch the engine off."),
@@ -65,7 +66,7 @@ RUNNING = {"identify": "Reading EPS", "backup": "Backing up", "install": "Instal
            "restore_stock": "Restoring"}
 # the camera latches an LKAS fault while the EPS is in its boot, and other modules log it as missing: a restart
 # clears the dash
-RESTART = "Restart the car to clear the dash."
+RESTART = "Ignition off and on to clear the dash."
 DONE = {"backup": ("Backed up", "Copy the backup off the comma."), "install": ("Installed", RESTART),
         "update": ("Updated", RESTART), "finish": ("Installed", RESTART), "restore_stock": ("Restored", RESTART)}
 
@@ -73,8 +74,8 @@ STALE_S = 3.0        # a status older than this: the flasher is not running
 START_GRACE_S = 6.0  # no status at all this long after the page opened: the flasher is not running
 
 # why an operation (or a read) stopped, as (title, line)
-REASONS = {"key": ("Key refused", "Switch the car off for 10 min, then try again."),
-           "programming": ("EPS not ready", "Switch the car off for 4 min, then START twice, no brake."),
+REASONS = {"key": ("Key refused", "Ignition off for 10 min, then try again."),
+           "programming": ("EPS not ready", "Engine off 4 min, then ignition off and on."),
            "panda": ("Panda not ready", "Restart the comma."),
            "vin": ("Car not read yet", "Start the car once with the comma connected.")}
 MARK = {"done": "ok", "fail": "failed", "todo": ""}
@@ -208,7 +209,7 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
     if action == "backup":
       left = _min_left(st.get("eta_s"))
       return title, f"{pct}%, {left}" if left else f"{pct}%"
-    return title, f"{pct}%. Keep the car on."
+    return title, f"{pct}%. Keep the ignition on."
   if state == "failed" and reason == "gate":
     # stopped by a check right before the erase (the battery dipped): nothing changed
     return "Stopped", gate_text((st.get("result") or {}).get("gates")) or "Nothing changed. Try again."
@@ -224,7 +225,7 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
   if action != "identify" and state == "fatal":
     j = st.get("journal") or {}
     then = "restore stock" if j.get("lock_refusal") or j.get("direction") == "restore" else "finish install"
-    return "Stopped", f"Switch the car off and on, then {then}."
+    return "Stopped", f"Ignition off and on, then {then}."
   if action != "identify" and state == "failed":
     return "Stopped", "Nothing changed. Try again."
   if action == "restore_stock" and state == "done" and _ident(st).get("modified"):
@@ -319,14 +320,36 @@ def buttons(st: dict | None) -> list[tuple[str, bool]]:
   return out + log
 
 
-def log_path_short(path: str | None) -> str:
-  """/data/eps_flash/<VIN>/logs/<file> as eps_flash/logs/<file>."""
-  return "eps_flash/logs/" + path.rsplit("/", 1)[-1] if path else ""
-
-
 def log_lines(st: dict | None) -> list[str]:
   """Short sentences of the last operation (no hex); the file has everything."""
   return list((st or {}).get("plain") or [])[-8:]
+
+
+LOG_WORD = {"backup": "backup", "install": "install", "finish": "install", "update": "update",
+            "restore_stock": "restore"}
+
+
+def log_title(st: dict | None) -> str:
+  """The main page's button: "update log", "install log"... after the last operation."""
+  word = LOG_WORD.get((st or {}).get("op") or "")
+  return f"{word} log" if word else TITLES["log"]
+
+
+def log_card(st: dict | None) -> "Card":
+  """The log page's first card: how the last operation ended, and which one it was when. Its steps say how far."""
+  st = st or {}
+  op, t = st.get("op") or "", st.get("op_started")
+  when = time.strftime("%b %-d, %H:%M", time.localtime(t)) if isinstance(t, (int, float)) else ""
+  line = ", ".join(x for x in (LOG_WORD.get(op, ""), when) if x)
+  rows = steps_all(st)
+  failed = next((label for label, _, state in rows if state == "fail"), None)
+  if failed is not None:
+    return Card("stopped", line, None, f"Failed at: {failed}.", "warn")
+  if rows and all(state == "done" for _, _, state in rows):
+    return Card(DONE[op][0].lower() if op in DONE else "done", line, None, f"All {len(rows)} steps ok.")
+  if st.get("action") == op and _running(st):
+    return Card(RUNNING.get(op, "working").lower(), line, None, "Still running.", "busy")
+  return Card("stopped", line, None, "Stopped before the end.", "warn")
 
 
 # ------------------------------------------------------------------ the card
@@ -364,7 +387,7 @@ def guide(st: dict | None) -> Card | None:
       left = _min_left(st.get("eta_s"))
       return Card("backing up", _step(1), pct / 100, f"{pct}% | {left}" if left else f"{pct}%", "busy")
     if action == "install":
-      return Card("installing", _step(4), pct / 100, f"{pct}% | keep the car on", "busy")
+      return Card("installing", _step(4), pct / 100, f"{pct}% | keep the ignition on", "busy")
     return None
   if state in ("failed", "fatal") and action != "identify":
     return None
@@ -389,6 +412,8 @@ def guide(st: dict | None) -> Card | None:
     return Card("back up", _step(1), None, gate_text(gates, parts=1), "warn")
   if not car:
     return None             # a flasher without the car watch: the plain card
+  if _rest_unknown(st, car):
+    return Card("install", _step(4), None, _parked(car, "install"))
   rest = rest_card(st, car, steps=True)
   if rest is not None:
     return rest
@@ -396,6 +421,16 @@ def guide(st: dict | None) -> Card | None:
   if gates:
     return Card("install", _step(4), None, gate_text(gates, parts=1), "warn")
   return Card("install", _step(4), None, "Tap install. About 1 min.")
+
+
+def _rest_unknown(st: dict, car: dict) -> bool:
+  """The ignition came on before the watch (a comma restart or update with the car parked): how long the car was off
+  is not known and the EPS may well be ready, so the button is offered at once."""
+  return car.get("rest") == "unknown" and not st.get("engine")
+
+
+def _parked(car: dict, verb: str) -> str:
+  return f"Parked {float(car.get('rest_s') or 240.0) / 60:.0f} min? Tap {verb}."
 
 
 def rest_card(st: dict, car: dict, steps: bool) -> Card | None:
@@ -407,13 +442,13 @@ def rest_card(st: dict, car: dict, steps: bool) -> Card | None:
     return None
   if car.get("ignition") is not False:
     # on now, but this ignition cycle began before the rest (or with the engine): the EPS judges the cycle
-    how = "Press START once (car off)." if not st.get("engine") else "Switch the engine off."
-    return Card("car off", sub(2), None, f"{how} Wait {rest / 60:.0f} min.")
+    how = "Press START once for ignition off." if not st.get("engine") else "Switch the engine off."
+    return Card("engine off", sub(2), None, f"{how} Wait {rest / 60:.0f} min.")
   off = car.get("engine_off_s")
   if off is not None and off < rest:
     v = st.get("battery_v")
-    then = "Charge the battery." if isinstance(v, (int, float)) and v < LOW_BATTERY_V else "Keep the car off."
-    return Card("car off", sub(2), min(off / rest, 1.0), f"{_clock(rest - off)} left. {then}", "busy")
+    then = "Charge the battery." if isinstance(v, (int, float)) and v < LOW_BATTERY_V else "Keep the engine off."
+    return Card("engine off", sub(2), min(off / rest, 1.0), f"{_clock(rest - off)} left. {then}", "busy")
   return Card("ignition on", sub(3), None, "Press START twice, no brake.")
 
 
@@ -430,6 +465,8 @@ def _angle_update(st: dict) -> Card | None:
     return Card("low battery", line, None, battery, "warn")
   if any(not g.startswith("ignition off") for g in gates):
     return None             # the status card says what
+  if _rest_unknown(st, car):
+    return Card("update", line, None, _parked(car, "update"))
   rest = rest_card(st, car, steps=False)
   return rest._replace(sub=line) if rest is not None else Card("angle firmware", line, None, "Tap update. About 1 min.")
 

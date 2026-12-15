@@ -44,6 +44,8 @@ DIM = rl.Color(255, 255, 255, int(255 * 0.45))
 RED = rl.Color(255, 90, 90, 255)
 CARD_W, CARD_H = 476, 180
 HEADER_FONT, TEXT_FONT = 48, 32
+CARD_PAD_X = 16         # "power-cycle, then finish install" needs 441 px of the 444
+TEXT_W = CARD_W - 2 * CARD_PAD_X
 
 
 DETAIL_LINES = 3        # a status card (no step line, no bar): the detail starts right under the header
@@ -54,6 +56,13 @@ def detail_lines(c: "view.Card") -> int:
   return DETAIL_LINES - bool(c.sub) - (c.bar is not None)
 
 
+def _label(text: str, header: bool = False, color: rl.Color = SUB_COLOR) -> UnifiedLabel:
+  """The card's text: its header (48 pt) or a sentence (32 pt), wrapped to the card's width."""
+  return UnifiedLabel(text, HEADER_FONT if header else TEXT_FONT, max_width=TEXT_W,
+                      text_color=HEADER_COLOR if header else color,
+                      font_weight=FontWeight.DISPLAY if header else FontWeight.ROMAN)
+
+
 def _warning_icon():
   return gui_app.texture("icons_mici/setup/warning.png", 64, 64)
 
@@ -61,15 +70,12 @@ def _warning_icon():
 class GuideCard(Widget):
   """view.Card drawn as the download card: header (tone colour, shimmer while busy), small line, bar, detail."""
 
-  PAD_X = 16      # "power-cycle, then finish install" needs 441 px of the 444
+  PAD_X = CARD_PAD_X
 
   def __init__(self):
     super().__init__()
     self.set_rect(rl.Rectangle(0, 0, CARD_W, CARD_H))
-    w = CARD_W - 2 * self.PAD_X
-    self.header = UnifiedLabel("", HEADER_FONT, max_width=w, text_color=HEADER_COLOR, font_weight=FontWeight.DISPLAY)
-    self.sub = UnifiedLabel("", TEXT_FONT, max_width=w, text_color=SUB_COLOR, font_weight=FontWeight.ROMAN)
-    self.detail = UnifiedLabel("", TEXT_FONT, max_width=w, text_color=SUB_COLOR, font_weight=FontWeight.ROMAN)
+    self.header, self.sub, self.detail = _label("", header=True), _label(""), _label("")
     self.card = view.Card("")
 
   def set_card(self, c: "view.Card"):
@@ -129,19 +135,44 @@ class StepsCard(Widget):
       y += STEP_LINE
 
 
+class TextBlock(Widget):
+  """A header over a sentence or two, as one screen of the sideways scroller; no background, nothing to tap."""
+
+  def __init__(self, header: str, text: str, color: rl.Color = SUB_COLOR):
+    super().__init__()
+    self.header = _label(header, header=True) if header else None
+    self.text = _label(text, color=color)
+    top = self.header.rect.height + 8 if self.header else 0
+    self.set_rect(rl.Rectangle(0, 0, CARD_W, top + self.text.rect.height))
+
+  def _render(self, _):
+    x, y = self._rect.x + CARD_PAD_X, self._rect.y
+    if self.header:
+      self.header.render(rl.Rectangle(x, y, TEXT_W, self.header.rect.height))
+      y += self.header.rect.height + 8
+    self.text.render(rl.Rectangle(x, y, TEXT_W, self.text.rect.height))
+
+
+LOG_SENTENCES = 3       # per screen: three short sentences fill the 240 px under a header
+
+
 class LogPage(NavScroller):
-  """Every step of the last operation, its short sentences, and where the full log is."""
+  """The last operation: how it ended, every step, what happened in plain text, and where the full log is. Nothing
+  here is a button: the text is drawn as text."""
 
   def __init__(self, st: dict | None):
     super().__init__()
+    outcome = GuideCard()
+    outcome.set_card(view.log_card(st))
+    w: list[Widget] = [outcome]
     rows = view.steps_all(st)
-    w: list[Widget] = []
     for k in range(0, len(rows), 3):
       w.append(StepsCard(lambda r=rows[k:k + 3]: r, n=len(rows[k:k + 3])))
-    w += [GreyBigButton("", line) for line in view.log_lines(st)]
-    path = view.log_path_short((st or {}).get("log"))
-    if path:
-      w.append(GreyBigButton("full log", path))
+    lines = view.log_lines(st)
+    for k in range(0, len(lines), LOG_SENTENCES):
+      w.append(TextBlock("what happened" if k == 0 else "", " ".join(lines[k:k + LOG_SENTENCES])))
+    if (st or {}).get("log"):
+      w.append(TextBlock("", "Full log saved on the comma, in eps_flash/logs.", DIM))
     self._scroller.add_widgets(w)
 
 
@@ -218,6 +249,9 @@ class EpsFlashLayoutMici(NavScroller):
   def _apply(self, st: dict | None):
     self._card.set_card(view.card(st, view.stale(st, time.monotonic(), self._opened)))
     self._shown = dict(view.buttons(st))
+    title = view.log_title(st)
+    if self._buttons["log"].text != title:
+      self._buttons["log"].set_text(title)
 
   def _update_state(self):
     super()._update_state()

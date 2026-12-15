@@ -50,8 +50,11 @@ def steps(seq, upto, state="run", pct=None):
 
 INSTALL = flash_steps("flash")
 UPDATE = flash_steps("update", n_erase=2, n_write=2)
-APP_0A = {**APP_M1, "build": 0x0A}
-UPDATE_OFFERS = {"backup": True, "restore": True, "update": True, "update_to": 0x0B}
+# the releases as shipped: a V5 unit (build 0x12) with V5.1 (0x13) offered
+APP_V5 = {"where": "app", "f188": "KSD5+3210X+C+00", "modified": True, "recognized": True, "build": 0x12,
+          "result_sha256": "24c06ac3a230df0dc0bae04d8a3a9d646e0a591a7581f057142e5b1497a1595c"}
+UPDATE_OFFERS = {"backup": True, "restore": True, "update": True, "update_to": 0x13,
+                 "patch": {"result_sha256": "cedbe5c7e45751ba2728418f7c1aca81946921bae673f5edb8c6c5b306616df1"}}
 RESTORE = flash_steps("restore")
 PLAIN = ["Checking the EPS before erasing.", "Checks passed, erasing.", "Part 1 of 3 written and checked."]
 
@@ -65,9 +68,11 @@ STATES = {
   "backing_up": {"busy": True, "state": "running", "action": "backup", "pct": 31, "log": LOG,
                  "eta_s": 690, "steps": steps(BACKUP_STEPS, "code1", pct=24)},
   "backup_compare_failed": {"state": "failed", "action": "backup", "identity": APP_STOCK, **GATES_OK, "log": LOG,
+                            "op": "backup", "op_started": 1_796_638_500.0,
                             "offers": {"backup": True}, "steps": steps(BACKUP_STEPS, "compare", "fail"),
                             "plain": ["Read firmware 1 of 2.", "Read firmware 2 of 2.", "The two reads differ: no backup saved."]},
   "backed_up": {"state": "done", "action": "backup", "identity": APP_STOCK, **GATES_OK, **BACKUP, "log": LOG,
+                "op": "backup", "op_started": 1_796_638_500.0, "steps": steps(BACKUP_STEPS, "", "done"),
                 "offers": {"backup": True, "flash": True},
                 "plain": ["Read firmware 1 of 2.", "Read firmware 2 of 2.", "Read settings 1 of 2.", "Read settings 2 of 2.",
                           "Backup saved.", "Copy /data/eps_flash off the device."]},
@@ -118,27 +123,32 @@ STATES = {
                 "log": LOG, "steps": steps(RESTORE, "write2", pct=20)},
   "restored": {"state": "done", "action": "restore_stock", "identity": APP_STOCK, **GATES_OK, **BACKUP, "log": LOG,
                "offers": {"backup": True, "flash": True}},
-  "angle_update_available": {"identity": APP_0A, **GATES_OK, **BACKUP, "offers": UPDATE_OFFERS},
-  "angle_update_engine_off": {"identity": APP_0A, "gates_erase": ENGINE_OFF, "gates_backup": [], **BACKUP,
+  "angle_update_available": {"identity": APP_V5, **GATES_OK, **BACKUP, "offers": UPDATE_OFFERS},
+  "angle_update_engine_off": {"identity": APP_V5, "gates_erase": ENGINE_OFF, "gates_backup": [], **BACKUP,
                               "offers": UPDATE_OFFERS},
   # the owner's screen, 2026-12-15: angle unit, an update offered, the battery low and the rest not seen
-  "angle_update_low_unrested": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
+  "angle_update_low_unrested": {"identity": APP_V5, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
                                 "gates_erase": ["battery 11.40 V, need 11.5 V (charger on)"],
                                 **car(rested=False, engine_off_s=20.0)},
-  "angle_update_unrested": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
+  "angle_update_unrested": {"identity": APP_V5, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
                             "gates_erase": [], "battery_v": 12.4,
                             **car(rested=False, engine_off_s=20.0)},
-  "angle_update_car_off": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
+  # the comma restarted (an update) with the car parked and the ignition already on: the button at once
+  "angle_update_parked_unknown": {"identity": APP_V5, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
+                                  "gates_erase": [], "battery_v": 12.4, **car(rested=False, rest="unknown")},
+  "stock_install_parked_unknown": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "offers": {"backup": True, "flash": True},
+                                   **car(rested=False, rest="unknown")},
+  "angle_update_car_off": {"identity": APP_V5, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
                            "gates_erase": ["ignition off"], **car(ignition=False, off_s=37.0, rested=False, engine_off_s=37.0)},
-  "angle_update_car_off_low": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
+  "angle_update_car_off_low": {"identity": APP_V5, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
                                "battery_v": 11.7, "gates_erase": ["ignition off"],
                                **car(ignition=False, off_s=37.0, rested=False, engine_off_s=37.0)},
-  "angle_update_refused": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS, "gates_erase": [],
+  "angle_update_refused": {"identity": APP_V5, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS, "gates_erase": [],
                            "state": "failed", "action": "update", "result": {"reason": "programming", "hint": "cycle"},
                            **car(rested=False, engine_off_s=160.0)},
-  "angle_update_key_refused": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
+  "angle_update_key_refused": {"identity": APP_V5, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
                                "key_refused": True,
-                               "gates_erase": ["key refused: car off 10 min first",
+                               "gates_erase": ["key refused: ignition off 10 min first",
                                                "battery 11.40 V, need 11.5 V (charger on)",
                                                ]},
   "updating_read": {"busy": True, "state": "running", "action": "update", "pct": 0, "log": LOG,
@@ -158,7 +168,7 @@ STATES = {
   "update_unfinished": {"identity": BOOT, **GATES_OK, **BACKUP, "interrupted": True,
                         "journal": {"direction": "update", "phase": "aborted after erase"},
                         "offers": {"resume": True, "restore": True}},
-  "update_kept_old": {"state": "done", "action": "restore_stock", "log": LOG, "identity": APP_0A, **GATES_OK, **BACKUP,
+  "update_kept_old": {"state": "done", "action": "restore_stock", "log": LOG, "identity": APP_V5, **GATES_OK, **BACKUP,
                       "journal": {"direction": "repair_old", "phase": "done", "locked": True},
                       "offers": {"backup": True}},
   "unknown_firmware": {"identity": {**APP_M1, "verified": False}, **GATES_OK, **BACKUP, "offers": {"backup": True}},
@@ -191,6 +201,19 @@ def test_each_state_renders_its_cards_and_buttons(gui, params, name):
     import pyray as rl
     os.makedirs(shots, exist_ok=True)
     rl.take_screenshot(os.path.join(shots, f"eps_flash_{name}.png"))
+
+
+@pytest.mark.parametrize("name", ["backup_compare_failed", "backed_up"])
+def test_the_log_page_is_text_not_buttons(gui, params, name):
+  from openpilot.selfdrive.ui.mici.widgets.button import BigButton
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts.eps_flash import GuideCard, LogPage
+  from openpilot.sunnypilot.system.eps_flash import view
+  st = STATES[name]
+  page = LogPage(st)
+  render(page)
+  items = page._scroller.items
+  assert isinstance(items[0], GuideCard) and items[0].card == view.log_card(st)
+  assert not any(isinstance(w, BigButton) for w in items)
 
 
 def test_opening_reads_and_erasing_actions_open_the_slider(gui, params):
@@ -349,21 +372,21 @@ def test_every_card_text_fits_the_card(gui, params):
 def test_the_owners_screen_reads_as_sentences(gui, params):
   from openpilot.sunnypilot.system.eps_flash import view
   assert view.card(STATES["angle_update_low_unrested"]) == \
-    view.Card("low battery", "build 0A, update to 0B", None, "Battery 11.4 V, needs 11.5 V. Charge the battery.", "warn")
+    view.Card("low battery", "V5, update to V5.1", None, "Battery 11.4 V, needs 11.5 V. Charge the battery.", "warn")
   # never held: the update is offered at once, the card advises the rest that gets the EPS ready
   assert view.card(STATES["angle_update_unrested"]) == \
-    view.Card("car off", "build 0A, update to 0B", None, "Press START once (car off). Wait 4 min.")
+    view.Card("engine off", "V5, update to V5.1", None, "Press START once for ignition off. Wait 4 min.")
   assert ("update", True) in view.buttons(STATES["angle_update_unrested"])
   assert view.card(STATES["angle_update_car_off"]) == \
-    view.Card("car off", "build 0A, update to 0B", 37 / 240, "3:23 left. Keep the car off.", "busy")
+    view.Card("engine off", "V5, update to V5.1", 37 / 240, "3:23 left. Keep the engine off.", "busy")
   assert view.card(STATES["angle_update_car_off_low"]).detail == "3:23 left. Charge the battery."
   ready = {**STATES["angle_update_unrested"], "car": {**STATES["angle_update_unrested"]["car"], "rested": True}}
-  assert view.card(ready) == view.Card("angle firmware", "build 0A, update to 0B", None, "Tap update. About 1 min.")
+  assert view.card(ready) == view.Card("angle firmware", "V5, update to V5.1", None, "Tap update. About 1 min.")
   refused = {**STATES["angle_update_unrested"], "state": "failed", "action": "update",
              "result": {"reason": "programming", "hint": "cycle"}}
   assert view.card(refused).title == "eps not ready"
   off = {**refused, "car": {**refused["car"], "ignition": False, "engine_off_s": 60.0, "rest_s": 240.0}}
-  assert view.card(off) == view.Card("eps not ready", "", 0.25, "3:00 left. Keep the car off.", "busy")
+  assert view.card(off) == view.Card("eps not ready", "", 0.25, "3:00 left. Keep the engine off.", "busy")
   due = {**off, "car": {**off["car"], "engine_off_s": 250.0}}
   assert view.card(due) == view.Card("eps not ready", "", None, "Press START twice, no brake.")
   back = {**refused, "car": {**refused["car"], "rested": True}}
