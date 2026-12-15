@@ -1059,7 +1059,7 @@ class TestKeyRefusal:
     assert d.key_refused() is not None
     d.sm.p = {**OK_PANDA, "ignition": False}
     d.update()
-    d.ign_off_since -= epsflashd.KEY_REST_S + 1
+    d.watch.off_since -= epsflashd.KEY_REST_S + 1
     d.update()
     assert d.key_refused() is None
 
@@ -1094,7 +1094,7 @@ class TestKeyRefusal:
     d.update()                       # the engine runs this ignition cycle
     d.sm.rpm = 0.75
     d.update()                       # then is switched off, the ignition stays on
-    assert d.engine() is False and d.engine_ran
+    assert d.engine() is False and d.watch.engine_ran
     d.handle({"cmd": "install"})
     wait(d)
     ctx = d.result["context"]
@@ -1105,7 +1105,7 @@ class TestKeyRefusal:
     # an ignition cycle forgets the engine
     d.sm.p = {**OK_PANDA, "ignition": False}
     d.update()
-    assert not d.engine_ran
+    assert not d.watch.engine_ran
 
 
 def test_no_backup_or_erase_before_the_car_was_read(tmp_path):
@@ -1316,7 +1316,7 @@ class TestCarWatch:
     self.feed(w, 0, True, engine=True)
     assert w.engine_ran and not w.rested()            # on at start: no rest seen
     self.feed(w, 1, False, power_save=True)           # page closed: the panda sleeps, nothing heard
-    assert w.bus(50) == "unknown"
+    assert w.bus() == "unknown"
     self.feed(w, 60, False, power_save=True)
     self.feed(w, 61, True)
     assert not w.rested() and w.rest["off_s"] == 60
@@ -1333,7 +1333,7 @@ class TestCarWatch:
     self.feed(w, 1, False, frames=40)
     for t in range(2, 30):
       self.feed(w, t, False, frames=40 if t < 20 else 0)
-    assert w.bus(30) == "asleep" and w.quiet_after_s == 18
+    assert w.bus() == "asleep" and w.quiet_after_s == 18
     assert "bus quiet 18 s after off" in log
     self.feed(w, 41, True)
     assert w.rested() and w.rest == {"off_s": 40, "quiet_after_s": 18, "awake_at_end": False, "ok": True}
@@ -1342,7 +1342,7 @@ class TestCarWatch:
     w = epsflashd.CarWatch()
     self.feed(w, 0, False, frames=10)
     self.feed(w, 1, False, frames=10)
-    assert w.bus(1) == "awake"
+    assert w.bus() == "awake"
 
   def test_a_bus_still_awake_does_not_hold_the_timed_rest(self):
     # START once (ACC) wakes the bus before the ignition reads on
@@ -1368,7 +1368,7 @@ class TestCarWatch:
     self.feed(w, 0, False, power_save=True)
     for t in range(1, 60):
       self.feed(w, t, False, power_save=True)
-    assert w.quiet_after_s is None and w.bus(60) == "unknown"
+    assert w.quiet_after_s is None and w.bus() == "unknown"
 
 
 class TestRestGates:
@@ -1473,3 +1473,14 @@ class TestGuide:
               for a in ("backup", "install")]
     for c in cards:
       assert len(c.title) <= view.CARD_HEADER_MAX and len(c.detail) <= view.CARD_DETAIL_MAX, c
+
+
+def test_bus_frames_come_from_the_panda_count_not_the_can_batch(tmp_path, monkeypatch):
+  # epsflashd's can socket keeps only its latest batch (1 in 10 at its 10 Hz): the panda's own bus 0 count misses none
+  d, _ = daemon(tmp_path, monkeypatch, panda={**OK_PANDA, "ignition": False})
+  seen = []
+  monkeypatch.setattr(d.watch, "feed", lambda now, ign, engine, frames, power_save: seen.append(frames))
+  for rx in (100, 140, 140, 3):        # a wrap of the 32-bit count reads as the frames since
+    monkeypatch.setattr(d, "panda", lambda rx=rx: {**OK_PANDA, "ignition": False, "power_save": False, "rx0": rx})
+    d.update()
+  assert seen == [0, 40, 0, (3 - 140) & 0xFFFFFFFF]

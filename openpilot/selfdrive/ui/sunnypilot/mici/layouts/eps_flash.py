@@ -20,6 +20,8 @@ import raylib_nb as rl
 
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog
+# the models page's download card: one palette and one bar for both pages
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models import BAR_FILL, HEADER_COLOR, SUB_COLOR, TONE_COLORS, draw_bar
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.sunnypilot.system.eps_flash import view
 from openpilot.system.ui.lib.application import FontWeight, gui_app
@@ -40,12 +42,6 @@ STEP_LINE = 46
 WHITE = rl.Color(255, 255, 255, 255)
 DIM = rl.Color(255, 255, 255, int(255 * 0.45))
 RED = rl.Color(255, 90, 90, 255)
-# the models page's download card (mici/layouts/models.py)
-HEADER_COLOR = rl.Color(255, 255, 255, int(255 * 0.9))
-SUB_COLOR = rl.Color(255, 255, 255, int(255 * 0.9 * 0.65))
-TONE_COLORS = {"warn": rl.Color(255, 160, 40, 255), "error": rl.Color(255, 85, 70, 255)}
-BAR_TRACK = rl.Color(255, 255, 255, 40)
-BAR_FILL = rl.Color(255, 255, 255, 220)
 CARD_W, CARD_H = 476, 180
 HEADER_FONT, TEXT_FONT = 48, 32
 
@@ -77,25 +73,21 @@ class GuideCard(Widget):
     self.detail.set_text(c.detail)
 
   def _draw(self, label: UnifiedLabel, x: float, y: float, size: int):
-    # an explicit rect: a label sizes itself from its text at construction, and these start empty (0 px tall)
+    # an explicit rect: a label sizes itself from its text at construction (UnifiedLabel.set_text does not
+    # re-measure, system/ui/widgets/label.py), and these start empty: 0 px tall, nothing drawn
     label.render(rl.Rectangle(x, y, CARD_W - 2 * self.PAD_X, size * 1.25))
 
   def _render(self, _):
     x = self._rect.x + self.PAD_X
     self._draw(self.header, x, self._rect.y - 10, HEADER_FONT)
+    # top to bottom under the header; a status (no step line) has its detail right under it
     y = self._rect.y + 43
     if self.card.sub:
       self._draw(self.sub, x, y, TEXT_FONT)
-    # no step line (a status, not a step): the detail moves up under the header
-    y = self._rect.y + (92 if self.card.sub or self.card.bar is not None else 43)
+      y += 49
     if self.card.bar is not None:
-      track = rl.Rectangle(x, y, self._rect.width - 2 * self.PAD_X, 12)
-      rl.draw_rectangle_rounded(track, 1.0, 8, BAR_TRACK)
-      frac = min(max(self.card.bar, 0.0), 1.0)
-      if frac > 0:
-        color = BAR_FILL if self.card.tone in (None, "busy") else TONE_COLORS[self.card.tone]
-        rl.draw_rectangle_rounded(rl.Rectangle(track.x, track.y, max(track.height, track.width * frac), track.height),
-                                  1.0, 8, color)
+      color = TONE_COLORS.get(self.card.tone or "", BAR_FILL)
+      draw_bar(x, y, self._rect.width - 2 * self.PAD_X, max(self.card.bar, 0.0), color)
       y += 18
     self._draw(self.detail, x, y, TEXT_FONT)
 

@@ -609,8 +609,8 @@ def run_backup(ctx: Ctx) -> dict:
   done_before = 0
   whole = C.CODE[1] + C.DATA[1]       # grows by a code read when the first is not the known stock image
 
-  def read(kind: str, label: str, start: int, n: int, sk: str) -> bytes:
-    nonlocal done_before
+  def read(label: str, start: int, n: int, sk: str, name: str) -> bytes:
+    """One pass of [start, start + n) into dumps/name, with the backup's progress."""
     st.set(step=f"reading {label}", progress={"done": 0, "total": n, "what": label})
     st.step(sk, "run", 0)
     t0 = time.monotonic()
@@ -627,20 +627,17 @@ def run_backup(ctx: Ctx) -> dict:
     except C.Cancelled:
       raise Abort(f"backup stopped (cancelled, or the battery fell below {VOLTAGE_BACKUP_FLOOR_MV / 1000:.1f} V)") from None
     except C.CcpError as e:
-      raise Abort(f"CCP read of {kind} flash failed: {e}") from e
-    done_before += n
+      raise Abort(f"CCP read of {label} failed: {e}") from e
     dt = time.monotonic() - t0
-    per_read = 1000 * dt / max(1, -(-n // 5))      # the CAN round trip: the backup's whole cost
+    per_read = 1000 * dt / max(1, -(-n // C.UPLOAD_BYTES))      # the CAN round trip: the backup's whole cost
     st.line(f"{label}: {len(b)} bytes, sha256 {sha256(b)[:16]}, {dt:.0f} s, {per_read:.1f} ms a read, restarts {reader.restarts}")
-    return b
-
-  def save(name: str, b: bytes) -> str:
     with open(os.path.join(ctx.store.dumps, name), "wb") as f:
       f.write(b)
-    return name
+    return b
 
-  c1 = read("code", "code pass 1", *C.CODE, "code1")
-  code_name = save(f"{ts}_code_1.bin", c1)
+  code_name = f"{ts}_code_1.bin"
+  c1 = read("code pass 1", *C.CODE, "code1", code_name)
+  done_before += C.CODE[1]
   st.step("code1", "done")
   st.plain("Read the firmware.")
   st.step("compare", "run")
@@ -650,15 +647,16 @@ def run_backup(ctx: Ctx) -> dict:
   else:
     # not the known image: only a second read that matches proves the first
     whole += C.CODE[1]
-    c2 = read("code", "code pass 2", *C.CODE, "compare")
-    code_2 = save(f"{ts}_code_2.bin", c2)
+    code_2 = f"{ts}_code_2.bin"
+    c2 = read("code pass 2", *C.CODE, "compare", code_2)
+    done_before += C.CODE[1]
     st.plain("Read the firmware again to check it.")
     if c1 != c2:
       st.plain("The two reads differ: no backup saved.")
       raise Abort("the two code passes differ: dumps kept, nothing recorded as a backup")
   st.step("compare", "done")
-  d1 = read("data", "data", *C.DATA, "data")
-  data_name = save(f"{ts}_data_1.bin", d1)
+  data_name = f"{ts}_data_1.bin"
+  d1 = read("data", *C.DATA, "data", data_name)
   st.step("data", "done")
   st.plain("Read the settings.")
   st.line(f"backup read time {time.monotonic() - t_all:.0f} s")

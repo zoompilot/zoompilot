@@ -23,6 +23,7 @@ STATION = 0x1711
 CONNECT, SET_MTA, UPLOAD, SHORT_UP, EXCHANGE_ID, GET_VERSION = 0x01, 0x02, 0x04, 0x0F, 0x17, 0x1B
 READ_ONLY = frozenset({CONNECT, SET_MTA, UPLOAD, SHORT_UP, EXCHANGE_ID, GET_VERSION})
 RAM_MTA0 = 0xFFF80014
+UPLOAD_BYTES = 5          # the most one UPLOAD returns: an 8-byte DTO less PID, ERR and CTR
 ALIAS_LO, ALIAS_HI, ALIAS_RESTART = 0x10000, 0x40000, 0xFF00
 INDIRECT_LO, INDIRECT_HI, INDIRECT_RESTART = 0x5FC00, 0x5FE00, 0x5FB00
 CODE = (0x0, 0x60000)
@@ -64,7 +65,7 @@ class CcpReader:
     frame = bytearray((bytes(body) + bytes(8))[:8])
     if frame[0] not in READ_ONLY:
       raise CcpError(f"refusing CCP command {frame[0]:#04x}: this client is read-only")
-    if frame[0] in (UPLOAD, SHORT_UP) and frame[2] > 5:
+    if frame[0] in (UPLOAD, SHORT_UP) and frame[2] > UPLOAD_BYTES:
       raise CcpError("UPLOAD size > 5")
     self.ctr = (self.ctr + 1) & 0xFF
     frame[1] = self.ctr
@@ -120,7 +121,7 @@ class CcpReader:
         while len(out) < length:
           if self.cancelled():
             raise Cancelled("cancelled")
-          k = min(5, skip) if skip else min(5, length - len(out))
+          k = min(UPLOAD_BYTES, skip) if skip else min(UPLOAD_BYTES, length - len(out))
           d = self.xfer([UPLOAD, 0, k], retries=1)
           if skip:
             skip -= k

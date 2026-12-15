@@ -67,6 +67,17 @@ HEADER_COLOR = rl.Color(255, 255, 255, int(255 * 0.9))
 TONE_COLORS = {'warn': rl.Color(255, 160, 40, 255), 'error': rl.Color(255, 85, 70, 255)}
 BAR_TRACK = rl.Color(255, 255, 255, 40)
 BAR_FILL = rl.Color(255, 255, 255, 220)
+SUB_COLOR = rl.Color(255, 255, 255, int(255 * 0.9 * 0.65))
+BAR_H = 12
+
+
+def draw_bar(x: float, y: float, w: float, frac: float, color: rl.Color = BAR_FILL) -> None:
+  """The download card's progress bar (the EPS firmware page draws the same)."""
+  track = rl.Rectangle(x, y, w, BAR_H)
+  rl.draw_rectangle_rounded(track, 1.0, 8, BAR_TRACK)
+  if frac > 0:
+    fill = rl.Rectangle(track.x, track.y, max(track.height, track.width * min(frac, 1.0)), track.height)
+    rl.draw_rectangle_rounded(fill, 1.0, 8, color)
 
 
 class CurrentModelInfo(Widget):
@@ -81,7 +92,7 @@ class CurrentModelInfo(Widget):
     self.bar_color = BAR_FILL
 
     header_color = HEADER_COLOR
-    subheader_color = rl.Color(255, 255, 255, int(255 * 0.9 * 0.65))
+    subheader_color = SUB_COLOR
     max_width = int(self._rect.width - 20)
     active_text, info_header, info_text = _model_info()
     self.current_model_header = UnifiedLabel(tr("active model"), 48, max_width=max_width, text_color=header_color, font_weight=FontWeight.DISPLAY)
@@ -103,11 +114,7 @@ class CurrentModelInfo(Widget):
       # a step: the bar, if it has one, then its one line, under the pick; then what drives meanwhile
       text_y = self._rect.y + 92
       if self.bar is not None:
-        track = rl.Rectangle(self._rect.x + 20, text_y, self._rect.width - 40, 12)
-        rl.draw_rectangle_rounded(track, 1.0, 8, BAR_TRACK)
-        if self.bar > 0:
-          fill = rl.Rectangle(track.x, track.y, max(track.height, track.width * min(self.bar, 1.0)), track.height)
-          rl.draw_rectangle_rounded(fill, 1.0, 8, self.bar_color)
+        draw_bar(self._rect.x + 20, text_y, self._rect.width - 40, self.bar, self.bar_color)
         text_y += 18
       self.info_text.set_position(self._rect.x + 20, text_y)
       self.info_text.render()

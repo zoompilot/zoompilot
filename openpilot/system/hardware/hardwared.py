@@ -17,6 +17,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.sunnypilot.common.ignition import get_ignition_state
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_HW
+from openpilot.sunnypilot.system.eps_flash.page import eps_page_holds
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
 from openpilot.common.hardware import HARDWARE, COMMA_HARDWARE
 from openpilot.common.basedir import BASEDIR
@@ -198,12 +199,6 @@ def hw_state_thread(end_event, hw_queue):
 
     count += 1
     time.sleep(DT_HW)
-
-
-def eps_page_holds(heartbeat, now: float, fresh_s: float = 3.0) -> bool:
-  """The EPS firmware page is on screen: its heartbeat (time.monotonic) is at most fresh_s old. A UI that died or
-  left the page stops it, so the hold cannot outlive the page."""
-  return isinstance(heartbeat, (int, float)) and 0.0 <= now - heartbeat < fresh_s
 
 
 def hardware_thread(end_event, hw_queue) -> None:

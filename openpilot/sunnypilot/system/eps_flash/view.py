@@ -42,8 +42,8 @@ LINE_MAX = 26      # characters on one line of a mici card at its font; longer t
 # The engine: a backup runs with it running (or a charger), an install with it off and a charger on.
 GATE_WORDS = (("key refused", "car off 10 min"), ("car not read", "start car once"),
               ("onroad", "going offroad"), ("controls running", "going offroad"), ("ignition off", "ignition on"),
-              ("engine running: switch", "engine off, charger on"), ("engine running:", "car off 2 min"),
-              ("engine ran:", "car off 2 min"), ("car not rested", "car off 2 min"), ("no engine signal", "wait"),
+              ("engine running: switch", "engine off, charger on"), ("START twice", "car off 2 min"),
+              ("no engine signal", "wait"),
               ("engine off: start", "start engine"), ("no battery voltage", "wait"),
               ("charger on)", "charger on"), ("battery", "start engine"),
               ("not a Mazda", "not a Mazda"), ("no panda", "wait"), ("no deviceState", "wait"),
@@ -69,6 +69,10 @@ REASONS = {"key": ("Key refused", "car off 10 min, then retry"),
            "panda": ("Panda not ready", "restart the comma"),
            "vin": ("Car not read yet", "start car once")}
 MARK = {"done": "ok", "fail": "failed", "todo": ""}
+
+
+def _min_left(eta_s) -> str:
+  return f"{max(1, round(eta_s / 60))} min left" if isinstance(eta_s, (int, float)) else ""
 
 
 def short(text: str | None, n: int = LINE_MAX) -> str:
@@ -150,8 +154,8 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
     if action == "identify":
       return title, ""
     if action == "backup":
-      eta = st.get("eta_s")
-      return title, f"{pct}%, {max(1, round(eta / 60))} min left" if isinstance(eta, (int, float)) else f"{pct}%"
+      left = _min_left(st.get("eta_s"))
+      return title, f"{pct}%, {left}" if left else f"{pct}%"
     return title, f"{pct}%, don't turn off"
   if state in ("failed", "fatal") and reason in REASONS and not (state == "fatal" and action != "identify"):
     if reason == "programming" and (st.get("result") or {}).get("hint") == "cycle":
@@ -307,9 +311,8 @@ def guide(st: dict | None) -> Card | None:
   pct = int(st.get("pct") or 0)
   if _running(st):
     if action == "backup":
-      eta = st.get("eta_s")
-      left = f" | {max(1, round(eta / 60))} min left" if isinstance(eta, (int, float)) else ""
-      return Card("backing up", _step(1), pct / 100, f"{pct}%{left}", "busy")
+      left = _min_left(st.get("eta_s"))
+      return Card("backing up", _step(1), pct / 100, f"{pct}% | {left}" if left else f"{pct}%", "busy")
     if action == "install":
       return Card("installing", _step(4), pct / 100, f"{pct}% | keep car on", "busy")
     return None

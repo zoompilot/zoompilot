@@ -47,6 +47,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.system.eps_flash import session as S
+from openpilot.sunnypilot.system.eps_flash.page import PAGE, eps_page_holds
 
 COMMAND, STATUS, SESSION, LOCK = "EpsFlashCommand", "EpsFlashStatus", "EpsFlashSession", "EpsFlashLock"
 CONTROL_PROCS = ("card", "controlsd", "selfdrived")
@@ -60,8 +61,6 @@ ENGINE_ID, ENGINE_BUS = 0x202, 0
 ENGINE_RUNNING_RPM = 300.0
 ENGINE_FRESH_S = 1.0
 LISTEN = "EpsFlashListen"
-PAGE = "EpsFlashPage"
-PAGE_FRESH_S = 3.0          # as hardwared's eps_page_holds
 # The rest before an install (owner's procedure, 2026-12-15: car fully off more than 2 min, then ignition on with
 # two presses of START and no foot on the brake). The bus quiet for BUS_QUIET_S (the modules asleep) ends the wait
 # early when QUIET_ENDS_REST; not yet proven on a car: car.log records both, so the first installs tell.
@@ -69,7 +68,8 @@ PAGE_FRESH_S = 3.0          # as hardwared's eps_page_holds
 REST_S = 120.0
 BUS_QUIET_S = 5.0
 QUIET_ENDS_REST = True
-CAR_LOG_MAX = 256 * 1024
+LOG_MAX = 256 * 1024        # car.log and read.log roll over to .1 past this
+REST_HOW = "car off 2 min, then START twice, no brake"
 
 
 def gate_problems(device_started: bool | None, panda: dict | None, running: set[str], volts: list[float], min_mv: int,
@@ -106,12 +106,11 @@ def gate_problems(device_started: bool | None, panda: dict | None, running: set[
       if engine is None:
         bad.append("no engine signal yet")
       elif engine:
-        bad.append("engine running: switch the engine off" if rested is None else
-                   "engine running: car off 2 min, then START twice, no brake")
+        bad.append("engine running: switch the engine off" if rested is None else f"engine running: {REST_HOW}")
       elif engine_ran and rested is not None:
-        bad.append("engine ran: car off 2 min, then START twice, no brake")
+        bad.append(f"engine ran: {REST_HOW}")
       elif rested is False:
-        bad.append("car not rested: car off 2 min, then START twice, no brake")
+        bad.append(f"car not rested: {REST_HOW}")
     if engine_need == "on_or_charger" and ign and not engine and (not volts or min(volts) < S.CHARGER_MV):
       bad.append("engine off: start the engine (or a charger)")
   if not volts:
@@ -120,6 +119,15 @@ def gate_problems(device_started: bool | None, panda: dict | None, running: set[
     how = "charger on" if engine_need == "off" else "engine running or a charger"
     bad.append(f"battery {min(volts) / 1000:.2f} V, need {min_mv / 1000:.1f} V ({how})")
   return bad
+
+
+def rotate(path: str, max_bytes: int = LOG_MAX) -> None:
+  """A log past max_bytes becomes path.1 (the one before is dropped)."""
+  try:
+    if os.path.getsize(path) > max_bytes:
+      os.replace(path, path + ".1")
+  except OSError:
+    pass
 
 
 def interrupted(journal: dict | None) -> bool:
@@ -160,26 +168,27 @@ def rest_ok(off_s: float, quiet_after_s: float | None) -> bool:
 
 
 class CarWatch:
-  """Ignition, engine and bus 0 across ignition cycles, fed once a loop. rest: the last off period as the ignition
-  came on ({"off_s", "quiet_after_s", "awake_at_end", "ok"}), None when the ignition was already on at start.
-  Bus silence only counts while the panda listens (power save off): with the transceivers off nothing is heard."""
+  """Ignition, engine and bus 0 across ignition cycles, fed once a loop: the one record of them (the rest gates, the
+  key rest, the refusal hint). rest: the last off period as the ignition came on ({"off_s", "quiet_after_s",
+  "awake_at_end", "ok"}), None when the ignition was already on at start. Bus silence only counts while the panda
+  listens (power save off): with the transceivers off nothing is heard."""
 
   def __init__(self, log=None):
     self.log = log or (lambda msg: None)
     self.ign: bool | None = None
     self.off_since: float | None = None
+    self.on_since: float | None = None
     self.engine_on = False
-    self.engine_ran = False
+    self.engine_ran = False             # the engine ran since the ignition came on
     self.listen_since: float | None = None
-    self.heard = False                  # a bus 0 frame heard while listening in this off period
-    self.last_frame: float | None = None
+    self.last_frame: float | None = None    # the last bus 0 frame heard while listening in this off period
     self.quiet_after_s: float | None = None
     self.rest: dict | None = None
 
   def awake(self, now: float) -> bool:
     return self.listen_since is not None and self.last_frame is not None and now - self.last_frame < BUS_QUIET_S
 
-  def bus(self, now: float) -> str:
+  def bus(self) -> str:
     """"asleep", "awake" or "unknown" (not listening), for the page while the car is off."""
     if self.quiet_after_s is not None:
       return "asleep"
@@ -188,19 +197,24 @@ class CarWatch:
   def off_s(self, now: float) -> float | None:
     return now - self.off_since if self.ign is False and self.off_since is not None else None
 
+  def on_s(self, now: float) -> float | None:
+    return now - self.on_since if self.ign and self.on_since is not None else None
+
   def rested(self) -> bool:
-    return bool(self.ign and self.rest is not None and self.rest["ok"])
+    # rest is cleared at every ignition off, so a rest on record is this ignition cycle's
+    return bool(self.rest and self.rest["ok"])
 
   def feed(self, now: float, ign: bool | None, engine: bool | None, frames: int, power_save: bool | None) -> None:
     if ign is None:
       return
     if self.ign is None:
       self.ign = ign
-      self.off_since = None if ign else now
+      self.off_since, self.on_since = (None, now) if ign else (now, None)
       self.log("watching: ignition " + ("on (rest not seen)" if ign else "off"))
     elif ign != self.ign:
       self.ign = ign
       if ign:
+        self.on_since = now
         off_s = now - self.off_since if self.off_since is not None else 0.0
         awake = self.awake(now)
         ok = rest_ok(off_s, self.quiet_after_s)
@@ -209,8 +223,8 @@ class CarWatch:
                "bus still awake" if awake else "bus not watched")
         self.log(f"ignition on after {off_s:.0f} s off, {bus}: " + ("rested" if ok else "NOT rested"))
       else:
-        self.off_since, self.rest = now, None
-        self.listen_since, self.heard, self.last_frame, self.quiet_after_s = None, False, None, None
+        self.off_since, self.on_since, self.rest = now, None, None
+        self.listen_since, self.last_frame, self.quiet_after_s = None, None, None
         self.log("ignition off" + (", engine ran this cycle" if self.engine_ran else ""))
       self.engine_on, self.engine_ran = False, False
     if self.ign:
@@ -234,11 +248,11 @@ class CarWatch:
     if self.listen_since is None or self.quiet_after_s is not None:
       return
     if frames:
-      self.heard, self.last_frame = True, now
+      self.last_frame = now
     since = self.last_frame if self.last_frame is not None else self.listen_since
     if now - since >= BUS_QUIET_S:
       self.quiet_after_s = round(since - self.off_since, 1)
-      self.log(f"bus quiet {self.quiet_after_s:.0f} s after off" if self.heard else
+      self.log(f"bus quiet {self.quiet_after_s:.0f} s after off" if self.last_frame is not None else
                f"bus already quiet when listening began, {self.listen_since - self.off_since:.0f} s after off")
 
 
@@ -256,11 +270,9 @@ class Daemon:
     self.last_cmd_id = None
     self.result: dict | None = None
     self.action: str | None = None
-    self.ign_off_since: float | None = None
     self.error: str | None = None
     self.rpm: tuple[float, float] | None = None     # (monotonic, rpm) of the last ENGINE_DATA
-    self.ign_on_since: float | None = None
-    self.engine_ran = False                         # the engine ran since the ignition came on
+    self.rx0: int | None = None                     # the panda's bus 0 receive count, for the frames since
     self.watch = CarWatch(self._car_log)
     self.listening = False
 
@@ -278,7 +290,8 @@ class Daemon:
       return None
     p = ps[0]
     return {"ignition": bool(p.ignitionLine or p.ignitionCan), "safety": p.safetyModel, "param": p.safetyParam,
-            "voltage": p.voltage, "power_save": bool(getattr(p, "powerSaveEnabled", True))}
+            "voltage": p.voltage, "power_save": bool(getattr(p, "powerSaveEnabled", True)),
+            "rx0": getattr(getattr(p, "canState0", None), "totalRxCnt", None)}
 
   def _car_params(self):
     # the last fingerprint, kept across restarts; None before the car has ever been read
@@ -334,11 +347,7 @@ class Daemon:
     if not self.vin_known():
       return
     path = os.path.join(self.store().logs, "car.log")
-    try:
-      if os.path.getsize(path) > CAR_LOG_MAX:
-        os.replace(path, path + ".1")
-    except OSError:
-      pass
+    rotate(path)
     try:
       with open(path, "a") as f:
         f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
@@ -347,7 +356,7 @@ class Daemon:
 
   def _listen(self, now: float) -> None:
     # pandad keeps the transceivers on with the ignition off while this is set: only with the page open
-    want = page_open(self.params.get(PAGE), now)
+    want = eps_page_holds(self.params.get(PAGE), now)
     if want != self.listening:
       self.params.put_bool(LISTEN, want)
       self.listening = want
@@ -360,27 +369,22 @@ class Daemon:
       self.volts.append((now, p["voltage"]))
     while self.volts and now - self.volts[0][0] > VOLTAGE_WINDOW_S:
       self.volts.popleft()
-    frames = 0
     if self.sm.updated.get("can", False):
       for c in self.sm["can"]:
-        if c.src == ENGINE_BUS:
-          frames += 1
         if c.address == ENGINE_ID and c.src == ENGINE_BUS and len(c.dat) >= 2:
           self.rpm = (now, ((c.dat[0] << 8) | c.dat[1]) * 0.25)
+    # bus 0 frames from the panda's own count: the can socket here keeps only its latest batch (1 in 10)
+    rx0 = p["rx0"] if p is not None else None
+    frames = (rx0 - self.rx0) & 0xFFFFFFFF if rx0 is not None and self.rx0 is not None else 0
+    self.rx0 = rx0
     self._listen(now)
     self.watch.feed(now, p["ignition"] if p is not None else None, self.engine(), frames,
                     p["power_save"] if p is not None else None)
     # a refused key is forgotten once the car has been off long enough (or the refusal is old)
-    if p is not None and not p["ignition"]:
-      self.ign_off_since = now if self.ign_off_since is None else self.ign_off_since
-      self.ign_on_since, self.engine_ran = None, False
-    elif p is not None:
-      self.ign_off_since = None
-      self.ign_on_since = now if self.ign_on_since is None else self.ign_on_since
-      self.engine_ran = self.engine_ran or bool(self.engine())
     refusal = self.key_refused()
     if refusal is not None:
-      rested = self.ign_off_since is not None and now - self.ign_off_since >= KEY_REST_S
+      off_s = self.watch.off_s(now)
+      rested = off_s is not None and off_s >= KEY_REST_S
       old = time.time() - float(refusal.get("wall", 0)) >= KEY_REFUSAL_MAX_AGE_S  # noqa: TID251 wall clock: survives a reboot
       if rested or old:
         self.store().clear_key_refusal()
@@ -410,11 +414,7 @@ class Daemon:
     if action == "identify":
       # a read is not an operation: "view log" keeps the last operation's, the read itself goes to read.log
       read_log = f"{store.logs}/read.log"
-      try:
-        if os.path.getsize(read_log) > 256 * 1024:
-          os.replace(read_log, read_log + ".1")
-      except OSError:
-        pass
+      rotate(read_log)
       self.status = S.Status(read_log)
       self.status.set(state="running", action=action, log=prev.get("log"), plain=prev.get("plain") or [],
                       steps=prev.get("steps") or [])
@@ -471,7 +471,7 @@ class Daemon:
       elif S.programming_refused(out["msg"]):
         out["context"] = self._refusal_context(ctx)
         self.status.line("refusal context: " + json.dumps(out["context"], default=str))
-        if self.engine_ran:
+        if self.watch.engine_ran:
           out["hint"] = "cycle"
           self.status.plain("The EPS refused to start programming. The engine ran since the ignition came on: " +
                             "ignition off, then on without starting the engine, and try again.")
@@ -501,8 +501,8 @@ class Daemon:
     out = {"engine": self.engine(), "rpm": self.rpm[1] if self.rpm else None,
            "battery_min_v": round(min(v) / 1000, 2) if v else None,
            "battery_now_v": round(v[-1] / 1000, 2) if v else None,
-           "ignition_on_s": round(now - self.ign_on_since) if self.ign_on_since is not None else None,
-           "engine_ran_this_cycle": self.engine_ran}
+           "ignition_on_s": round(on_s) if (on_s := self.watch.on_s(now)) is not None else None,
+           "engine_ran_this_cycle": self.watch.engine_ran}
     if ctx is not None:
       try:
         out.update(S.refusal_context(ctx))
@@ -538,7 +538,7 @@ class Daemon:
     d["engine"] = self.engine()
     now = time.monotonic()
     w = self.watch
-    d["car"] = {"ignition": w.ign, "off_s": w.off_s(now), "bus": w.bus(now), "rest": w.rest, "rested": w.rested(),
+    d["car"] = {"ignition": w.ign, "off_s": w.off_s(now), "bus": w.bus(), "rest": w.rest, "rested": w.rested(),
                 "engine_ran": w.engine_ran, "rest_s": REST_S}
     d["identity"] = self.identity
     j = store.journal()
@@ -570,10 +570,6 @@ class Daemon:
       if cmd.get("id") != self.last_cmd_id:
         self.last_cmd_id = cmd.get("id")
         self.handle(cmd)
-
-
-def page_open(heartbeat, now: float) -> bool:
-  return isinstance(heartbeat, (int, float)) and 0.0 <= now - heartbeat < PAGE_FRESH_S
 
 
 def start(d: Daemon) -> None:
