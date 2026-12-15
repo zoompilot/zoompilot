@@ -1477,6 +1477,48 @@ class TestRestGates:
     assert d.snapshot()["car"]["ignition"] is True
 
 
+class TestAutoRead:
+  """The EPS answers only with the ignition on: with the page open, it is read again once the ignition is on."""
+
+  def test_ignition_on_reads_the_eps_by_itself(self, tmp_path, monkeypatch):
+    d, params = daemon(tmp_path, monkeypatch, panda={**OK_PANDA, "ignition": False})
+    reads = []
+    monkeypatch.setattr(d, "handle", lambda cmd: reads.append(cmd["cmd"]))
+    params.put(epsflashd.PAGE, time.monotonic())
+    d.identity = {"where": None}
+    d.update()
+    assert reads == []                                   # ignition off: the EPS cannot answer
+    d.sm.p = OK_PANDA
+    d.update()
+    assert reads == []                                   # just on: the EPS still starting
+    d.watch.on_since -= epsflashd.AUTO_READ_AFTER_S
+    d.update()
+    d.update()
+    assert reads == ["identify"]                         # once
+    d.auto_read_at -= epsflashd.AUTO_READ_EVERY_S
+    d.update()
+    assert reads == ["identify"] * 2                     # again while it gives no answer
+    d.identity = dict(APP_M1)
+    d.auto_read_at -= epsflashd.AUTO_READ_EVERY_S
+    d.update()
+    assert reads == ["identify"] * 2                     # answered: done
+
+  def test_not_without_the_page(self, tmp_path, monkeypatch):
+    d, _ = daemon(tmp_path, monkeypatch)
+    reads = []
+    monkeypatch.setattr(d, "handle", lambda cmd: reads.append(cmd["cmd"]))
+    d.update()
+    d.watch.on_since -= epsflashd.AUTO_READ_AFTER_S
+    d.update()
+    assert reads == []
+
+  def test_the_page_says_ignition_on_instead_of_an_error(self):
+    off = {"identity": {"where": None}, "state": "failed", "action": "identify", "result": {"msg": "no answer"},
+           "car": {"ignition": False}}
+    assert view.status(off) == ("Ignition on", "The EPS answers only with the ignition on. START twice, no brake.")
+    assert view.status({**off, "identity": None, "car": {"ignition": True}})[0] == "Can't read EPS"
+
+
 class TestGateText:
   def test_the_battery_goes_first_and_whole_sentences_only(self):
     gates = ["engine off under 2 min: wait", "battery 11.40 V, need 11.5 V (charger on)"]

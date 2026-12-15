@@ -67,6 +67,11 @@ LISTEN = "EpsFlashListen"
 REST_S = 120.0
 BUS_QUIET_S = 5.0
 QUIET_ENDS_REST = True
+# The EPS answers only with the ignition on, so the read the page asks for when it opens fails with the car off. While
+# the page is open, the EPS is read again by itself AUTO_READ_AFTER_S after the ignition comes on (the EPS up), and
+# every AUTO_READ_EVERY_S while it gives no answer.
+AUTO_READ_AFTER_S = 2.0
+AUTO_READ_EVERY_S = 15.0
 LOG_MAX = 256 * 1024        # car.log and read.log roll over to .1 past this
 # the car watch's record across restarts (CarWatch)
 WATCH_FILE = "car_watch.json"
@@ -377,6 +382,7 @@ class Daemon:
     self.rx0: int | None = None                     # the panda's bus 0 receive count, for the frames since
     self.watch = CarWatch(self._car_log, path=os.path.join(store_root, WATCH_FILE))
     self.listening = False
+    self.auto_read_at: float | None = None
 
   @staticmethod
   def _cereal_transport():
@@ -482,6 +488,7 @@ class Daemon:
     self._listen(now)
     self.watch.feed(now, p["ignition"] if p is not None else None, self.engine(), frames,
                     p["power_save"] if p is not None else None)
+    self._auto_read(now)
     # a refused key is forgotten once the car has been off long enough (or the refusal is old)
     refusal = self.key_refused()
     if refusal is not None:
@@ -491,6 +498,23 @@ class Daemon:
       if rested or old:
         self.store().clear_key_refusal()
         cloudlog.warning("epsflashd: key refusal cleared (" + ("car off" if rested else "old") + ")")
+
+  def _auto_read(self, now: float) -> None:
+    """Read the EPS by itself while the page is open, the ignition on and the EPS not answering yet."""
+    on = self.watch.on_s(now)
+    if not self.listening or on is None or on < AUTO_READ_AFTER_S:
+      return
+    if (self.identity or {}).get("where") in ("app", "boot"):
+      return
+    if self.worker is not None and self.worker.is_alive():
+      return
+    # once per ignition-on, then every AUTO_READ_EVERY_S
+    first = self.auto_read_at is None or self.auto_read_at < now - on
+    if not first and now - self.auto_read_at < AUTO_READ_EVERY_S:
+      return
+    self.auto_read_at = now
+    self._car_log("ignition on, EPS not read: reading it")
+    self.handle({"cmd": "identify"})
 
   # ---- the session
   def store(self) -> S.Store:

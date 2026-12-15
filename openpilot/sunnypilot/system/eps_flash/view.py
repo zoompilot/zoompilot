@@ -217,6 +217,9 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
     if reason == "programming" and (st.get("result") or {}).get("hint") == "cycle":
       return REASONS[reason][0], "ignition off/on, no engine"
     return REASONS[reason]
+  if firmware(st) in ("none", "unread") and (st.get("car") or {}).get("ignition") is False:
+    # the EPS answers only with the ignition on; the flasher reads it by itself once it is
+    return "Ignition on", "The EPS answers only with the ignition on. START twice, no brake."
   if action == "identify" and state in ("failed", "fatal") and not _ident(st):
     return "Can't read EPS", short((st.get("result") or {}).get("msg") or "")
   if st.get("key_refused") and firmware(st) in ("stock", "angle", "unfinished"):
@@ -256,7 +259,7 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
   if fw == "unknown":
     return "Unknown firmware", "not supported"
   if fw == "none":
-    return "No EPS answer", gate or "ignition on"
+    return "No EPS answer", gate or "Trying again every 15 s."
   return "EPS firmware", gate or "starting"
 
 
