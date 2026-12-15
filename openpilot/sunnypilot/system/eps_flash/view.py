@@ -41,53 +41,42 @@ SLIDER = {"install": "slide to install", "update": "slide to update", "restore_s
 
 LINE_MAX = 26      # characters on one line of a mici card at its font; longer text drops words, never shrinks
 
-# an unmet gate as what to do (gate texts from epsflashd.gate_problems); first match wins
-# The engine: a backup runs with it running (or a charger), an install with it off and a charger on.
-GATE_WORDS = (("key refused", "car off 10 min"), ("car not read", "start car once"),
-              ("onroad", "going offroad"), ("controls running", "going offroad"), ("ignition off", "ignition on"),
-              ("engine running: switch", "engine off, charger on"), ("START twice", "car off 2 min"),
-              ("no engine signal", "wait"),
-              ("engine off: start", "start engine"), ("no battery voltage", "wait"),
-              ("charger on)", "charger on"), ("battery", "start engine"),
-              ("not a Mazda", "not a Mazda"), ("no panda", "wait"), ("no deviceState", "wait"),
-              ("flash safety mode", "wait"))
-VOLT_WORDS = ("charger on", "start engine")      # shown with the voltage the gate saw
-
 # an unmet gate as a sentence for the card's detail, which wraps (3 lines on a status card, 2 under a step line);
-# first match wins. The battery leads: a charger fixes it at once, and keeps the comma up through a rest.
+# first match wins. Each is what to do (an instruction), or "Wait:" and what is happening. The battery leads: charging
+# it fixes the gate at once, and keeps the comma up through a rest.
 TEXT_BUDGET = 66        # characters a 3-line detail holds at the mici's 32 pt, with room for word wrap
 LOW_BATTERY_V = 12.0    # under this, the comma may shut down while the car rests (power_monitoring: 11.8 V)
-GATE_TEXT = (("key refused", "The EPS refused the key. Car off 10 min, then try again."),
-             ("car not read", "Start the car once with the comma on."),
-             ("onroad", "Going offroad."), ("controls running", "Going offroad."),
-             ("engine running: switch the engine", "Switch the engine off. 12 V charger recommended."),
+GATE_TEXT = (("key refused", "Switch the car off for 10 min, then try again."),
+             ("car not read", "Start the car once with the comma connected."),
+             ("onroad", "Wait: going offroad."), ("controls running", "Wait: going offroad."),
+             ("engine running: switch the engine", "Switch the engine off."),
              ("engine running", "Switch the engine off, then wait 4 min."),
-             ("ignition off", "Ignition on: press START twice, no brake."),
-             ("no engine signal", "Waiting for the engine signal."),
-             ("engine off: start", "Start the engine, or use a 12 V charger."),
-             ("no battery voltage", "Reading the battery."),
-             ("not a Mazda", "Not a Mazda."), ("no panda", "Waiting for the panda."),
-             ("no deviceState", "Waiting for the comma."), ("flash safety mode", "Waiting for the panda."))
+             ("ignition off", "Press START twice, no brake, for ignition on."),
+             ("no engine signal", "Wait: reading the engine."),
+             ("engine off: start", "Start the engine, or charge the battery."),
+             ("no battery voltage", "Wait: reading the battery."),
+             ("not a Mazda", "This is for Mazda only."), ("no panda", "Wait: the panda is starting."),
+             ("no deviceState", "Wait: the comma is starting."), ("flash safety mode", "Wait: the panda is starting."))
 BATTERY_RE = re.compile(r"battery ([\d.]+) V, need ([\d.]+) V \((.*)\)")
-BACKUP_TIME = "takes about 17 min"       # one code read (923 s) and one data read (79 s), the 2026-12-14 backup
+BACKUP_TIME = "Start the engine, then back up. About 17 min."   # one code read (923 s), one data read (79 s)
 
 RUNNING = {"identify": "Reading EPS", "backup": "Backing up", "install": "Installing", "update": "Updating",
            "finish": "Installing",
            "restore_stock": "Restoring"}
 # the camera latches an LKAS fault while the EPS is in its boot, and other modules log it as missing: a restart
 # clears the dash
-DONE = {"backup": ("Backed up", "copy backup off device"), "install": ("Installed", "restart the car"),
-        "update": ("Updated", "restart the car"), "finish": ("Installed", "restart the car"),
-        "restore_stock": ("Restored", "restart the car")}
+RESTART = "Restart the car to clear the dash."
+DONE = {"backup": ("Backed up", "Copy the backup off the comma."), "install": ("Installed", RESTART),
+        "update": ("Updated", RESTART), "finish": ("Installed", RESTART), "restore_stock": ("Restored", RESTART)}
 
 STALE_S = 3.0        # a status older than this: the flasher is not running
 START_GRACE_S = 6.0  # no status at all this long after the page opened: the flasher is not running
 
 # why an operation (or a read) stopped, as (title, line)
-REASONS = {"key": ("Key refused", "car off 10 min, then retry"),
-           "programming": ("EPS said not now", "engine off, 12 V charger"),
-           "panda": ("Panda not ready", "restart the comma"),
-           "vin": ("Car not read yet", "start car once")}
+REASONS = {"key": ("Key refused", "Switch the car off for 10 min, then try again."),
+           "programming": ("EPS not ready", "Switch the car off for 4 min, then START twice, no brake."),
+           "panda": ("Panda not ready", "Restart the comma."),
+           "vin": ("Car not read yet", "Start the car once with the comma connected.")}
 MARK = {"done": "ok", "fail": "failed", "todo": ""}
 
 
@@ -102,35 +91,14 @@ def short(text: str | None, n: int = LINE_MAX) -> str:
   return t[:n].rsplit(" ", 1)[0]
 
 
-def gate_phrase(gates: list[str] | None, volts: float | None = None, parts: int = 2) -> str:
-  """'ignition on, engine on': what to do, at most `parts` parts, whole parts only (a part that does not fit the
-  line is left for the next look). A battery gate shows the voltage it saw and goes first: it is fixed at once,
-  where a rest takes minutes after it."""
-  words: list[str] = []
-  for g in gates or []:
-    w = next((w for k, w in GATE_WORDS if k in g), None)
-    if w and w not in words:
-      words.append(w)
-  words = words[:parts]
-  if volts is not None:
-    k = next((k for k, w in enumerate(words) if w in VOLT_WORDS), None)
-    if k is not None:
-      words.insert(0, f"{volts:.1f} V, {words.pop(k)}")
-  line = short(words[0]) if words else ""
-  for w in words[1:]:
-    if len(f"{line}, {w}") > LINE_MAX:
-      break
-    line = f"{line}, {w}"
-  return line
-
-
 def _battery_text(gate: str) -> str | None:
   m = BATTERY_RE.match(gate)
   if not m:
     return None
   have, need, how = float(m[1]), m[2], m[3]
-  fix = "12 V charger recommended." if how == "charger on" else "Start the engine, or use a 12 V charger."
-  return f"Battery {have:.1f} V, needs {need} V. {fix}"
+  fix = "Charge the battery." if how == "charger on" else "Start the engine, or charge the battery."
+  shown = f"{have:.1f}" if f"{have:.1f}" != need else f"{have:.2f}"     # never "11.3 V, needs 11.3 V"
+  return f"Battery {shown} V, needs {need} V. {fix}"
 
 
 def gate_text(gates: list[str] | None, parts: int = 2, budget: int = TEXT_BUDGET) -> str:
@@ -165,6 +133,20 @@ def release_name(sha: str | None = None, build: int | None = None) -> str | None
   """The release's own name (V5.1), as the releases list and the patch files call it."""
   by_sha, by_build = _release_names()
   return by_sha.get(sha or "") or (by_build.get(build) if isinstance(build, int) else None)
+
+
+def angle_line(st: dict) -> str:
+  """'V5, update to V5.1': the release the unit holds, and the newer one offered."""
+  i = _ident(st)
+  o = st.get("offers") or {}
+  now = release_name(i.get("result_sha256"), i.get("build"))
+  line = now or (f"build {i['build']:02X}" if isinstance(i.get("build"), int) else short(i.get("image") or ""))
+  if o.get("update"):
+    patch = o.get("patch") or {}
+    to = o.get("update_to")
+    to = release_name(patch.get("result_sha256"), to) or (f"{to:02X}" if isinstance(to, int) else None)
+    line = short(f"{line}, update to {to}" if to else f"{line}, update available")
+  return line
 
 
 def _ident(st: dict) -> dict:
@@ -211,7 +193,7 @@ def stale(st: dict | None, now: float, opened: float) -> bool:
 def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
   """The one status card: (title, line)."""
   if is_stale:
-    return "Flasher not running", "restart the comma"
+    return "Flasher not running", "Restart the comma."
   st = st or {}
   if st.get("error") and not st.get("identity"):
     return "Flasher error", short(st["error"])
@@ -226,14 +208,15 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
     if action == "backup":
       left = _min_left(st.get("eta_s"))
       return title, f"{pct}%, {left}" if left else f"{pct}%"
-    return title, f"{pct}%, don't turn off"
+    return title, f"{pct}%. Keep the car on."
+  if state == "failed" and reason == "gate":
+    # stopped by a check right before the erase (the battery dipped): nothing changed
+    return "Stopped", gate_text((st.get("result") or {}).get("gates")) or "Nothing changed. Try again."
   if state in ("failed", "fatal") and reason in REASONS and not (state == "fatal" and action != "identify"):
-    if reason == "programming" and (st.get("result") or {}).get("hint") == "cycle":
-      return REASONS[reason][0], "ignition off/on, no engine"
     return REASONS[reason]
   if firmware(st) in ("none", "unread") and (st.get("car") or {}).get("ignition") is False:
     # the EPS answers only with the ignition on; the flasher reads it by itself once it is
-    return "Ignition on", "The EPS answers only with the ignition on. START twice, no brake."
+    return "Ignition on", "Press START twice, no brake, to read the EPS."
   if action == "identify" and state in ("failed", "fatal") and not _ident(st):
     return "Can't read EPS", short((st.get("result") or {}).get("msg") or "")
   if st.get("key_refused") and firmware(st) in ("stock", "angle", "unfinished"):
@@ -241,11 +224,11 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
   if action != "identify" and state == "fatal":
     j = st.get("journal") or {}
     then = "restore stock" if j.get("lock_refusal") or j.get("direction") == "restore" else "finish install"
-    return "Stopped", f"power-cycle, then {then}"
+    return "Stopped", f"Switch the car off and on, then {then}."
   if action != "identify" and state == "failed":
-    return "Stopped", "nothing changed"
+    return "Stopped", "Nothing changed. Try again."
   if action == "restore_stock" and state == "done" and _ident(st).get("modified"):
-    return "Kept old firmware", "a block refused its erase"     # repair could only complete the old release
+    return "Kept old firmware", "A block refused its erase."     # repair could only complete the old release
   if action != "identify" and state == "done" and action in DONE:
     if action == "backup":
       # the next step is the install: say what it needs (engine off, a charger) before the reminder
@@ -254,30 +237,21 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
   fw = firmware(st)
   gate = gate_text(_primary_gates(st))
   if fw == "unfinished":
-    return "Flash unfinished", gate or "no steering assist"
+    return "Flash unfinished", gate or "No steering assist until it is finished."
   if fw == "angle":
-    i = _ident(st)
-    o = st.get("offers") or {}
-    now = release_name(i.get("result_sha256"), i.get("build"))
-    sub = now or (f"build {i['build']:02X}" if isinstance(i.get("build"), int) else short(i.get("image") or ""))
-    if o.get("update"):
-      patch = o.get("patch") or {}
-      to = o.get("update_to")
-      to = release_name(patch.get("result_sha256"), to) or (f"{to:02X}" if isinstance(to, int) else None)
-      sub = short(f"{sub}, update to {to}" if to else f"{sub}, update available")
-    return "Angle firmware", gate or sub
+    return "Angle firmware", gate or angle_line(st)
   if fw == "stock":
     # the backup lives only on the device until someone copies it off; say so until the install
     if not gate and st.get("backup") and (st.get("offers") or {}).get("flash"):
-      return "Stock firmware", "copy backup off device"
+      return "Stock firmware", "Copy the backup off the comma."
     if not gate and (st.get("offers") or {}).get("backup") and not (st.get("offers") or {}).get("flash"):
       return "Stock firmware", BACKUP_TIME
     return "Stock firmware", gate
   if fw == "unknown":
-    return "Unknown firmware", "not supported"
+    return "Unknown firmware", "Not a release this comma knows."
   if fw == "none":
     return "No EPS answer", gate or "Trying again every 15 s."
-  return "EPS firmware", gate or "starting"
+  return "EPS firmware", gate or "Wait: reading the EPS."
 
 
 def _row(s: dict) -> tuple[str, str, str]:
@@ -360,7 +334,7 @@ def log_lines(st: dict | None) -> list[str]:
 STEPS = 5
 CARD_HEADER_MAX = 13      # characters of a card header at 48 pt, a detail at 32 pt; the mici test measures the font
 CARD_DETAIL_MAX = 24
-NOTE_BACKUP = ("backup saved", "copy it off the device")
+NOTE_BACKUP = ("backup saved", "Copy it off the comma.")
 
 
 class Card(NamedTuple):
@@ -390,12 +364,12 @@ def guide(st: dict | None) -> Card | None:
       left = _min_left(st.get("eta_s"))
       return Card("backing up", _step(1), pct / 100, f"{pct}% | {left}" if left else f"{pct}%", "busy")
     if action == "install":
-      return Card("installing", _step(4), pct / 100, f"{pct}% | keep car on", "busy")
+      return Card("installing", _step(4), pct / 100, f"{pct}% | keep the car on", "busy")
     return None
   if state in ("failed", "fatal") and action != "identify":
     return None
   if action == "install" and state == "done":
-    return Card("installed", _step(5), None, "restart the car")
+    return Card("installed", _step(5), None, RESTART)
   if firmware(st) == "angle":
     return _angle_update(st)
   if firmware(st) != "stock" or st.get("key_refused"):
@@ -407,10 +381,11 @@ def guide(st: dict | None) -> Card | None:
       return None
     gates = st.get("gates_backup") or []
     if not gates:
-      return Card("back up", _step(1), None, "engine on, ~17 min")
-    phrase = gate_phrase(gates, st.get("battery_v"), parts=1)
-    if any(w in phrase for w in VOLT_WORDS) or "ignition on" in phrase:
-      return Card("start engine", _step(1), None, "stay parked", "warn" if "V," in phrase else None)
+      return Card("back up", _step(1), None, "Stay parked, engine on. About 17 min.")
+    # the backup runs with the engine running: starting it fixes the ignition, the engine and the battery at once
+    if any(g.startswith(("ignition off", "engine off: start", "battery")) for g in gates):
+      low = any(g.startswith("battery") for g in gates)
+      return Card("start engine", _step(1), None, "Start the engine and stay parked.", "warn" if low else None)
     return Card("back up", _step(1), None, gate_text(gates, parts=1), "warn")
   if not car:
     return None             # a flasher without the car watch: the plain card
@@ -420,45 +395,43 @@ def guide(st: dict | None) -> Card | None:
   gates = st.get("gates_erase") or []
   if gates:
     return Card("install", _step(4), None, gate_text(gates, parts=1), "warn")
-  return Card("install", _step(4), None, "takes about 1 min")
+  return Card("install", _step(4), None, "Tap install. About 1 min.")
 
 
 def rest_card(st: dict, car: dict, steps: bool) -> Card | None:
-  """The rest before an erase from the application: the engine off REST_S, then the ignition on (a fresh cycle).
-  None once that holds. steps: the stock install's step line."""
+  """Advice before an erase from the application (the EPS has the last word, the button is never held): the car off
+  REST_S with the engine off, then the ignition on. None once that holds. steps: the stock install's step line."""
   sub = (lambda n: _step(n)) if steps else (lambda n: "")
   rest = float(car.get("rest_s") or 240.0)
-  mins = f"{rest / 60:.0f} min"
-  if car.get("ignition") and st.get("engine"):
-    return Card("engine off", sub(2), None, f"Switch the engine off, then wait {mins}.", "warn")
   if car.get("rested"):
     return None
+  if car.get("ignition") is not False:
+    # on now, but this ignition cycle began before the rest (or with the engine): the EPS judges the cycle
+    how = "Press START once (car off)." if not st.get("engine") else "Switch the engine off."
+    return Card("car off", sub(2), None, f"{how} Wait {rest / 60:.0f} min.")
   off = car.get("engine_off_s")
-  if off is None:
-    return Card("engine off", sub(2), None, "Waiting for the engine signal.")
-  if off < rest:
+  if off is not None and off < rest:
     v = st.get("battery_v")
-    low = isinstance(v, (int, float)) and v < LOW_BATTERY_V
-    then = "12 V charger." if low else "then ignition off/on." if car.get("ignition") else "Keep the engine off."
-    return Card("engine off", sub(2), min(off / rest, 1.0), f"{_clock(rest - off)} left, {then}" if
-                then.startswith("then") else f"{_clock(rest - off)} left. {then}", "busy")
-  if car.get("ignition"):
-    # rested, but this ignition cycle began before the rest: the EPS judges the cycle
-    return Card("turn off/on", sub(3), None, "START once (off), then twice (on), no brake.")
+    then = "Charge the battery." if isinstance(v, (int, float)) and v < LOW_BATTERY_V else "Keep the car off."
+    return Card("car off", sub(2), min(off / rest, 1.0), f"{_clock(rest - off)} left. {then}", "busy")
   return Card("ignition on", sub(3), None, "Press START twice, no brake.")
 
 
 def _angle_update(st: dict) -> Card | None:
   """An angle unit with a newer release: the same rest as the install, without its step line. The battery
-  comes first, as a charger also keeps the comma up through the rest."""
+  comes first: charging it also keeps the comma up through the rest."""
   car = st.get("car")
   if not car or firmware(st) != "angle" or not (st.get("offers") or {}).get("update") or st.get("key_refused"):
     return None
   gates = st.get("gates_erase") or []
   battery = next((t for g in gates if (t := _battery_text(g)) is not None), None)
+  line = angle_line(st)
   if battery is not None:
-    return Card("low battery", "", None, battery, "warn")
-  return None
+    return Card("low battery", line, None, battery, "warn")
+  if any(not g.startswith("ignition off") for g in gates):
+    return None             # the status card says what
+  rest = rest_card(st, car, steps=False)
+  return rest._replace(sub=line) if rest is not None else Card("angle firmware", line, None, "Tap update. About 1 min.")
 
 
 def not_ready_card(st: dict) -> Card | None:
@@ -468,17 +441,11 @@ def not_ready_card(st: dict) -> Card | None:
     return None
   car = st.get("car") or {}
   if res.get("hint") == "charger" or not car:
-    return Card("eps not ready", "", None, "Engine off and a 12 V charger on, then try again.", "warn")
-  rest = float(car.get("rest_s") or 240.0)
-  off = car.get("engine_off_s")
-  if car.get("ignition") is not False:
-    if car.get("rested") and not st.get("engine"):
-      return Card("eps not ready", "", None, "Ready to try again.")
-    how = f"Ignition off (START once), wait {rest / 60:.0f} min, then START twice, no brake."
-    return Card("eps not ready", "", None, how, "warn")
-  if off is not None and off < rest:
-    return Card("eps not ready", "", min(off / rest, 1.0), f"{_clock(rest - off)} left, then START twice.", "busy")
-  return Card("eps not ready", "", None, "Press START twice, no brake.")
+    return Card("eps not ready", "", None, "Switch the engine off and charge the battery, then try again.", "warn")
+  if car.get("rested") and car.get("ignition") and not st.get("engine"):
+    return Card("eps not ready", "", None, "Ready now: try again.")
+  rest = rest_card(st, car, steps=False)
+  return rest._replace(title="eps not ready") if rest is not None else None
 
 
 def card(st: dict | None, is_stale: bool = False) -> Card:

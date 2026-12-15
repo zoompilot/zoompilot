@@ -822,6 +822,8 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
     bad = ctx.gates(VOLTAGE_ERASE_MV)
     if bad:
       st.line("not erasing: " + "; ".join(bad))
+      st.set(stopped_by=bad)
+      st.plain("Stopped before erasing: " + bad[0] + ".")
       return False
     cyc = {f"0x{a:05X}": ctx.store.cycles().get(f"0x{a:05X}", 0) for a, _ in plan.erase}
     st.line(f"pre-flight passed, {plan.src_pn} -> {plan.tgt_pn}, erasing " +
@@ -1174,6 +1176,8 @@ def repair_changed(ctx: Ctx, recovered: bool = False) -> dict:
     bad = ctx.gates(VOLTAGE_ERASE_MV)
     if bad:
       st.line("not erasing: " + "; ".join(bad))
+      st.set(stopped_by=bad)
+      st.plain("Stopped before erasing: " + bad[0] + ".")
       return False
     cyc = {f"0x{a:05X}": ctx.store.cycles().get(f"0x{a:05X}", 0) for a, _ in plan.erase}
     st.line("repair pre-flight passed, erasing " +

@@ -130,6 +130,12 @@ STATES = {
                             **car(rested=False, engine_off_s=20.0)},
   "angle_update_car_off": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
                            "gates_erase": ["ignition off"], **car(ignition=False, off_s=37.0, rested=False, engine_off_s=37.0)},
+  "angle_update_car_off_low": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
+                               "battery_v": 11.7, "gates_erase": ["ignition off"],
+                               **car(ignition=False, off_s=37.0, rested=False, engine_off_s=37.0)},
+  "angle_update_refused": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS, "gates_erase": [],
+                           "state": "failed", "action": "update", "result": {"reason": "programming", "hint": "cycle"},
+                           **car(rested=False, engine_off_s=160.0)},
   "angle_update_key_refused": {"identity": APP_0A, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
                                "key_refused": True,
                                "gates_erase": ["key refused: car off 10 min first",
@@ -268,8 +274,8 @@ def test_the_hold_needs_a_fresh_heartbeat():
   assert not eps_page_holds(100.0, 103.5) and not eps_page_holds(None, 1.0) and not eps_page_holds(105.0, 100.0)
 
 
-@pytest.mark.parametrize("st,want", [(None, ("Flasher not running", "restart the comma")),
-                                     ({"t": 0.0, "state": "idle"}, ("Flasher not running", "restart the comma"))])
+@pytest.mark.parametrize("st,want", [(None, ("Flasher not running", "Restart the comma.")),
+                                     ({"t": 0.0, "state": "idle"}, ("Flasher not running", "Restart the comma."))])
 def test_a_dead_flasher_is_named(gui, params, st, want):
   from openpilot.selfdrive.ui.sunnypilot.mici.layouts.eps_flash import EpsFlashLayoutMici
   layout = EpsFlashLayoutMici(status_source=lambda: st, send=lambda _: None)
@@ -343,15 +349,25 @@ def test_every_card_text_fits_the_card(gui, params):
 def test_the_owners_screen_reads_as_sentences(gui, params):
   from openpilot.sunnypilot.system.eps_flash import view
   assert view.card(STATES["angle_update_low_unrested"]) == \
-    view.Card("low battery", "", None, "Battery 11.4 V, needs 11.5 V. 12 V charger recommended.", "warn")
-  # no forced wait: the update is offered, the EPS says whether it is ready
-  assert view.card(STATES["angle_update_unrested"]).title == "angle firmware"
+    view.Card("low battery", "build 0A, update to 0B", None, "Battery 11.4 V, needs 11.5 V. Charge the battery.", "warn")
+  # never held: the update is offered at once, the card advises the rest that gets the EPS ready
+  assert view.card(STATES["angle_update_unrested"]) == \
+    view.Card("car off", "build 0A, update to 0B", None, "Press START once (car off). Wait 4 min.")
   assert ("update", True) in view.buttons(STATES["angle_update_unrested"])
+  assert view.card(STATES["angle_update_car_off"]) == \
+    view.Card("car off", "build 0A, update to 0B", 37 / 240, "3:23 left. Keep the car off.", "busy")
+  assert view.card(STATES["angle_update_car_off_low"]).detail == "3:23 left. Charge the battery."
+  ready = {**STATES["angle_update_unrested"], "car": {**STATES["angle_update_unrested"]["car"], "rested": True}}
+  assert view.card(ready) == view.Card("angle firmware", "build 0A, update to 0B", None, "Tap update. About 1 min.")
   refused = {**STATES["angle_update_unrested"], "state": "failed", "action": "update",
              "result": {"reason": "programming", "hint": "cycle"}}
   assert view.card(refused).title == "eps not ready"
   off = {**refused, "car": {**refused["car"], "ignition": False, "engine_off_s": 60.0, "rest_s": 240.0}}
-  assert view.card(off) == view.Card("eps not ready", "", 0.25, "3:00 left, then START twice.", "busy")
+  assert view.card(off) == view.Card("eps not ready", "", 0.25, "3:00 left. Keep the car off.", "busy")
+  due = {**off, "car": {**off["car"], "engine_off_s": 250.0}}
+  assert view.card(due) == view.Card("eps not ready", "", None, "Press START twice, no brake.")
+  back = {**refused, "car": {**refused["car"], "rested": True}}
+  assert view.card(back) == view.Card("eps not ready", "", None, "Ready now: try again.")
 
 
 def test_the_card_labels_get_room_to_draw(gui, params):

@@ -230,7 +230,7 @@ class TestUpdate:
     o = S.offers(self.held(pl[0][1]), st, pl, hardware=False)
     assert not o["update"] and not o["restore"] and not o["flash"]
     assert view.status({"state": "done", "action": "restore_stock", "identity": self.held(pl[0][1]), "offers": o}) == \
-      ("Kept old firmware", "a block refused its erase")
+      ("Kept old firmware", "A block refused its erase.")
 
   def test_the_newest_build_is_the_install_target(self, stock, m1, m1b):
     pl = two_releases(stock, m1, m1b)
@@ -476,13 +476,13 @@ class TestView:
   """One status card, one primary action per state; a steps card while something runs or after it stopped."""
 
   def test_before_the_first_read(self):
-    assert view.status(None) == ("EPS firmware", "starting")
+    assert view.status(None) == ("EPS firmware", "Wait: reading the EPS.")
     assert names(view.buttons(None)) == []
 
   def test_stock_without_backup_offers_back_up_only(self):
     st = {"identity": APP_STOCK, **GATES_OK, "offers": {"backup": True, "flash": False}}
     assert view.buttons(st) == [("backup", True)]
-    assert view.status(st) == ("Stock firmware", "takes about 17 min")
+    assert view.status(st) == ("Stock firmware", "Start the engine, then back up. About 17 min.")
 
   def test_stock_with_backup_offers_install_only(self):
     st = {"identity": APP_STOCK, **GATES_OK, "backup": {"ts": "t"}, "offers": {"backup": True, "flash": True}}
@@ -493,22 +493,22 @@ class TestView:
   def test_an_unmet_gate_is_the_subtitle_and_greys_without_a_hint(self):
     st = {"identity": APP_STOCK, "gates_erase": ENGINE_OFF, "gates_backup": [], "backup": {"ts": "t"},
           "offers": {"backup": True, "flash": True}}
-    assert view.status(st) == ("Stock firmware", "Battery 11.4 V, needs 11.5 V. 12 V charger recommended.")
+    assert view.status(st) == ("Stock firmware", "Battery 11.4 V, needs 11.5 V. Charge the battery.")
     assert view.buttons(st) == [("install", False)]
     st["gates_erase"] = ["onroad: going offroad", "ignition off"]
-    assert view.status(st) == ("Stock firmware", "Going offroad. Ignition on: press START twice, no brake.")
+    assert view.status(st) == ("Stock firmware", "Wait: going offroad. Press START twice, no brake, for ignition on.")
 
   def test_engine_wording(self):
     base = {"identity": APP_STOCK, "gates_backup": [], "backup": {"ts": "t"}, "offers": {"backup": True, "flash": True}}
     running = ["engine running: switch the engine off"]
     assert view.status({**base, "gates_erase": running, "battery_v": 13.6}) == \
-      ("Stock firmware", "Switch the engine off. 12 V charger recommended.")
-    assert view.status({**base, "gates_erase": ["no engine signal yet"]}) == ("Stock firmware", "Waiting for the engine signal.")
+      ("Stock firmware", "Switch the engine off.")
+    assert view.status({**base, "gates_erase": ["no engine signal yet"]}) == ("Stock firmware", "Wait: reading the engine.")
     nob = {**base, "backup": None, "offers": {"backup": True, "flash": False}, "gates_erase": running, "battery_v": 11.8}
     assert view.status({**nob, "gates_backup": ["engine off: start the engine (or a charger)"]}) == \
-      ("Stock firmware", "Start the engine, or use a 12 V charger.")
+      ("Stock firmware", "Start the engine, or charge the battery.")
     assert view.status({**nob, "gates_backup": ["battery 11.80 V, need 12.0 V (engine running or a charger)"]}) == \
-      ("Stock firmware", "Battery 11.8 V, needs 12.0 V. Start the engine, or use a 12 V charger.")
+      ("Stock firmware", "Battery 11.8 V, needs 12.0 V. Start the engine, or charge the battery.")
     assert view.buttons({**nob, "gates_backup": ["engine off: start the engine (or a charger)"]}) == [("backup", False)]
 
   def test_backup_shows_minutes_left_then_the_install_needs(self):
@@ -518,9 +518,9 @@ class TestView:
     done = {"identity": APP_STOCK, "state": "done", "action": "backup", "gates_backup": [], "backup": {"ts": "t"},
             "offers": {"backup": True, "flash": True}, "battery_v": 13.7,
             "gates_erase": ["engine running: switch the engine off"]}
-    assert view.status(done) == ("Backed up", "Switch the engine off. 12 V charger recommended.")
-    assert view.status({**done, "gates_erase": ENGINE_OFF}) == ("Backed up", "Battery 11.4 V, needs 11.5 V. 12 V charger recommended.")
-    assert view.status({**done, "gates_erase": []}) == ("Backed up", "copy backup off device")
+    assert view.status(done) == ("Backed up", "Switch the engine off.")
+    assert view.status({**done, "gates_erase": ENGINE_OFF}) == ("Backed up", "Battery 11.4 V, needs 11.5 V. Charge the battery.")
+    assert view.status({**done, "gates_erase": []}) == ("Backed up", "Copy the backup off the comma.")
 
   def test_angle_firmware_offers_restore(self):
     st = {"identity": {**APP_M1, "verified": True, "build": 0x0A}, **GATES_OK, "offers": {"restore": True}}
@@ -530,13 +530,13 @@ class TestView:
   def test_unknown_firmware_offers_nothing_destructive(self):
     for i in ({**APP_M1, "verified": False}, {**APP_STOCK, "f188": "KSD5-3210X-B-00"}):
       st = {"identity": i, **GATES_OK, "offers": {"backup": True, "flash": True, "restore": True}}
-      assert view.status(st) == ("Unknown firmware", "not supported")
+      assert view.status(st) == ("Unknown firmware", "Not a release this comma knows.")
       assert view.buttons(st) == []
 
   def test_unfinished_offers_finish_then_restore(self):
     st = {"identity": BOOT, **GATES_OK, "journal": {"direction": "flash", "phase": "erased"},
           "offers": {"restore": True, "resume": True}}
-    assert view.status(st) == ("Flash unfinished", "no steering assist")
+    assert view.status(st) == ("Flash unfinished", "No steering assist until it is finished.")
     assert view.buttons(st) == [("finish", True), ("restore_stock", True)]
     # before any read, an interrupted journal is the same state
     assert view.buttons({**st, "identity": None, "interrupted": True}) == [("finish", True), ("restore_stock", True)]
@@ -548,8 +548,8 @@ class TestView:
 
   def test_progress_is_one_number(self):
     assert view.status({"busy": True, "action": "backup", "pct": 62}) == ("Backing up", "62%")
-    assert view.status({"busy": True, "action": "install", "pct": 62}) == ("Installing", "62%, don't turn off")
-    assert view.status({"busy": True, "action": "restore_stock", "pct": 5}) == ("Restoring", "5%, don't turn off")
+    assert view.status({"busy": True, "action": "install", "pct": 62}) == ("Installing", "62%. Keep the car on.")
+    assert view.status({"busy": True, "action": "restore_stock", "pct": 5}) == ("Restoring", "5%. Keep the car on.")
 
   def test_stop_only_where_it_changes_nothing(self):
     assert names(view.buttons({"busy": True, "action": "backup"})) == ["stop"]
@@ -559,14 +559,14 @@ class TestView:
     assert names(view.buttons({"busy": True, "action": "identify"})) == []
 
   def test_results(self):
-    assert view.status({"state": "done", "action": "backup"}) == ("Backed up", "copy backup off device")
-    assert view.status({"state": "done", "action": "install"}) == ("Installed", "restart the car")
-    assert view.status({"state": "done", "action": "restore_stock"}) == ("Restored", "restart the car")
-    assert view.status({"state": "failed", "action": "install"}) == ("Stopped", "nothing changed")
+    assert view.status({"state": "done", "action": "backup"}) == ("Backed up", "Copy the backup off the comma.")
+    assert view.status({"state": "done", "action": "install"}) == ("Installed", "Restart the car to clear the dash.")
+    assert view.status({"state": "done", "action": "restore_stock"}) == ("Restored", "Restart the car to clear the dash.")
+    assert view.status({"state": "failed", "action": "install"}) == ("Stopped", "Nothing changed. Try again.")
     assert view.status({"state": "fatal", "action": "install", "journal": {"direction": "flash"}}) == \
-      ("Stopped", "power-cycle, then finish install")
+      ("Stopped", "Switch the car off and on, then finish install.")
     assert view.status({"state": "fatal", "action": "install", "journal": {"direction": "flash", "lock_refusal": "later"}}) == \
-      ("Stopped", "power-cycle, then restore stock")
+      ("Stopped", "Switch the car off and on, then restore stock.")
 
   def test_steps_window_follows_the_current_step(self):
     seq = [{"k": k, "label": l, "state": s, "pct": p} for k, l, s, p in
@@ -753,7 +753,7 @@ class TestDaemon:
     wait(d)
     assert d.result == {"ok": False, "msg": "pandad did not put the panda in the flash safety mode (ELM327)", "fatal": False,
                         "reason": "panda"}
-    assert view.status(d.snapshot()) == ("Panda not ready", "restart the comma")
+    assert view.status(d.snapshot()) == ("Panda not ready", "Restart the comma.")
     assert params.get_bool(epsflashd.SESSION) is False
 
   def test_the_slider_is_the_only_confirmation_and_stop_still_wins(self, tmp_path, monkeypatch):
@@ -1049,7 +1049,7 @@ class TestKeyRefusal:
     wait(d)
     assert runs == ["flash"] and d.result["reason"] == "key"
     snap = d.snapshot()
-    assert snap["key_refused"] and view.status(snap) == ("Key refused", "car off 10 min, then retry")
+    assert snap["key_refused"] and view.status(snap) == ("Key refused", "Switch the car off for 10 min, then try again.")
     assert any("key refused" in g for g in snap["gates_erase"]) and not any("key" in g for g in snap["gates_backup"])
     assert view.buttons(snap) and all(not enabled for a, enabled in view.buttons(snap) if a != "log")
     # a second try sends nothing
@@ -1084,10 +1084,9 @@ class TestKeyRefusal:
     d.handle({"cmd": "install"})
     wait(d)
     assert d.result["reason"] == "programming" and d.key_refused() is None
-    assert view.status(d.snapshot())[0] == "EPS said not now"
+    assert view.status(d.snapshot())[0] == "EPS not ready"
     # nothing seen of a rest: how to get the EPS ready
-    how = "Ignition off (START once), wait 4 min, then START twice, no brake."
-    assert view.card(d.snapshot()) == view.Card("eps not ready", "", None, how, "warn")
+    assert view.card(d.snapshot()) == view.Card("eps not ready", "", None, "Press START once (car off). Wait 4 min.")
 
   def test_a_refusal_logs_its_context_and_names_the_ignition_cycle(self, tmp_path, monkeypatch):
     d, _ = daemon(tmp_path, monkeypatch, rpm=800.0)
@@ -1108,7 +1107,7 @@ class TestKeyRefusal:
     assert ctx["engine_ran_this_cycle"] and ctx["engine"] is False and ctx["eps_volts"] == 12.0
     assert ctx["ignition_on_s"] is not None and ctx["battery_min_v"] == 13.6
     assert any("refusal context" in line for line in d.status.snapshot()["lines"])
-    assert view.status(d.snapshot()) == ("EPS said not now", "ignition off/on, no engine")
+    assert view.status(d.snapshot()) == ("EPS not ready", "Switch the car off for 4 min, then START twice, no brake.")
     # an ignition cycle forgets the engine
     d.sm.p = {**OK_PANDA, "ignition": False}
     d.update()
@@ -1160,7 +1159,7 @@ class TestStale:
   def test_no_status_after_the_grace_is_a_dead_flasher(self):
     assert not view.stale(None, now=10.0, opened=8.0)
     assert view.stale(None, now=10.0 + view.START_GRACE_S, opened=10.0 - 0.1)
-    assert view.status(None, True) == ("Flasher not running", "restart the comma")
+    assert view.status(None, True) == ("Flasher not running", "Restart the comma.")
 
   def test_an_old_status_is_a_dead_flasher(self):
     assert not view.stale({"t": 100.0}, now=101.0, opened=0.0)
@@ -1195,7 +1194,7 @@ def test_patches_are_parsed_once_until_they_change(tmp_path, monkeypatch, stock,
 def test_backup_reminder_until_install():
   st = {"identity": APP_STOCK, "gates_erase": [], "gates_backup": [], "backup": {"ts": "t"},
         "offers": {"backup": True, "flash": True}}
-  assert view.status(st) == ("Stock firmware", "copy backup off device")
+  assert view.status(st) == ("Stock firmware", "Copy the backup off the comma.")
 
 
 def rest(d):
@@ -1496,6 +1495,27 @@ def test_the_page_names_releases_as_released():
   assert view.release_name(build=10) is None          # before the numbering: "build 0A"
 
 
+def test_the_battery_reading_never_equals_its_need():
+  assert view.gate_text(["battery 11.29 V, need 11.3 V (charger on)"]) == \
+    "Battery 11.29 V, needs 11.3 V. Charge the battery."
+  assert view.gate_text(["battery 11.12 V, need 11.3 V (charger on)"]) == "Battery 11.1 V, needs 11.3 V. Charge the battery."
+
+
+def test_a_stop_by_a_check_before_the_erase_says_which(tmp_path, monkeypatch):
+  d, _ = daemon(tmp_path, monkeypatch)
+  monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: dict(APP_STOCK))
+
+  def dipped(ctx, step, resume=False):
+    ctx.status.set(stopped_by=["battery 11.29 V, need 11.3 V (charger on)"])
+    raise S.Abort("stopped, nothing erased: not confirmed")
+  monkeypatch.setattr(S, "run_flash", dipped)
+  monkeypatch.setattr(epsflashd, "resolve", lambda action, j, i: "flash")
+  d.handle({"cmd": "install"})
+  wait(d)
+  assert d.result["reason"] == "gate"
+  assert view.status(d.snapshot()) == ("Stopped", "Battery 11.29 V, needs 11.3 V. Charge the battery.")
+
+
 class TestAutoRead:
   """The EPS answers only with the ignition on: with the page open, it is read again once the ignition is on."""
 
@@ -1534,20 +1554,20 @@ class TestAutoRead:
   def test_the_page_says_ignition_on_instead_of_an_error(self):
     off = {"identity": {"where": None}, "state": "failed", "action": "identify", "result": {"msg": "no answer"},
            "car": {"ignition": False}}
-    assert view.status(off) == ("Ignition on", "The EPS answers only with the ignition on. START twice, no brake.")
+    assert view.status(off) == ("Ignition on", "Press START twice, no brake, to read the EPS.")
     assert view.status({**off, "identity": None, "car": {"ignition": True}})[0] == "Can't read EPS"
 
 
 class TestGateText:
   def test_the_battery_goes_first_and_whole_sentences_only(self):
     gates = ["engine running: switch it off, then 4 min", "battery 11.40 V, need 11.5 V (charger on)"]
-    assert view.gate_text(gates) == "Battery 11.4 V, needs 11.5 V. 12 V charger recommended."
+    assert view.gate_text(gates) == "Battery 11.4 V, needs 11.5 V. Charge the battery."
     assert view.gate_text(gates[:1]) == "Switch the engine off, then wait 4 min."
     assert view.gate_text(["onroad: going offroad", "ignition off"]) == \
-      "Going offroad. Ignition on: press START twice, no brake."
+      "Wait: going offroad. Press START twice, no brake, for ignition on."
     # a second sentence only where it fits the three lines
-    assert view.gate_text(["ignition off", "no engine signal yet"]) == "Ignition on: press START twice, no brake."
-    assert view.gate_text(["ignition off", "no engine signal yet"], parts=1) == "Ignition on: press START twice, no brake."
+    assert view.gate_text(["ignition off", "no engine signal yet"]) == "Press START twice, no brake, for ignition on."
+    assert view.gate_text(["ignition off", "no engine signal yet"], parts=1) == "Press START twice, no brake, for ignition on."
 
 
 def stock_ready(**kw):
@@ -1567,43 +1587,46 @@ class TestGuide:
 
   def test_step_1_back_up_with_the_engine_running(self):
     st = {"identity": APP_STOCK, **GATES_OK, "offers": {"backup": True}}
-    assert view.card(st) == view.Card("back up", "step 1 of 5", None, "engine on, ~17 min")
+    assert view.card(st) == view.Card("back up", "step 1 of 5", None, "Stay parked, engine on. About 17 min.")
     off = {**st, "gates_backup": ["engine off: start the engine (or a charger)"]}
-    assert view.card(off) == view.Card("start engine", "step 1 of 5", None, "stay parked")
+    assert view.card(off) == view.Card("start engine", "step 1 of 5", None, "Start the engine and stay parked.")
+    low = {**st, "gates_backup": ["battery 11.80 V, need 12.0 V (engine running or a charger)"]}
+    assert view.card(low).tone == "warn"
     run = {"identity": APP_STOCK, "busy": True, "state": "running", "action": "backup", "pct": 62, "eta_s": 780}
     assert view.card(run) == view.Card("backing up", "step 1 of 5", 0.62, "62% | 13 min left", "busy")
 
-  def test_step_2_engine_off_counts_down(self):
+  def test_step_2_car_off_counts_down(self):
     wait = {"rested": False, "engine_off_s": 37.0, "rest_s": 240.0}
     assert view.card(stock_ready(car={**wait, "ignition": False})) == \
-      view.Card("engine off", "step 2 of 5", 37 / 240, "3:23 left. Keep the engine off.", "busy")
-    assert view.card(stock_ready(car={**wait, "ignition": True})).detail == "3:23 left, then ignition off/on."
+      view.Card("car off", "step 2 of 5", 37 / 240, "3:23 left. Keep the car off.", "busy")
+    # on now (the backup's engine, or on too soon): switch it off first
+    assert view.card(stock_ready(car={**wait, "ignition": True})).detail == "Press START once (car off). Wait 4 min."
     low = stock_ready(car={**wait, "ignition": False}, battery_v=11.6)
-    assert view.card(low).detail == "3:23 left. 12 V charger."
+    assert view.card(low).detail == "3:23 left. Charge the battery."
     assert view.card(stock_ready(engine=True, car={"rested": False, "engine_off_s": None})) == \
-      view.Card("engine off", "step 2 of 5", None, "Switch the engine off, then wait 4 min.", "warn")
+      view.Card("car off", "step 2 of 5", None, "Switch the engine off. Wait 4 min.")
 
   def test_step_3_ignition_on_without_the_engine(self):
     st = stock_ready(car={"ignition": False, "rested": False, "engine_off_s": 241.0, "rest_s": 240.0})
     assert view.card(st) == view.Card("ignition on", "step 3 of 5", None, "Press START twice, no brake.")
     early = stock_ready(car={"ignition": True, "rested": False, "engine_off_s": 241.0, "rest_s": 240.0})
-    assert view.card(early).title == "turn off/on"
+    assert view.card(early).title == "car off"
     assert view.card(stock_ready()).title == "install"
 
   def test_step_4_install_then_step_5(self):
-    assert view.card(stock_ready()) == view.Card("install", "step 4 of 5", None, "takes about 1 min")
+    assert view.card(stock_ready()) == view.Card("install", "step 4 of 5", None, "Tap install. About 1 min.")
     low = stock_ready(gates_erase=["battery 11.42 V, need 11.5 V (charger on)"], battery_v=11.42)
-    assert view.card(low) == view.Card("install", "step 4 of 5", None, "Battery 11.4 V, needs 11.5 V. 12 V charger recommended.",
+    assert view.card(low) == view.Card("install", "step 4 of 5", None, "Battery 11.4 V, needs 11.5 V. Charge the battery.",
                                        "warn")
     run = {"busy": True, "state": "running", "action": "install", "pct": 40}
-    assert view.card(run) == view.Card("installing", "step 4 of 5", 0.4, "40% | keep car on", "busy")
-    assert view.card({"state": "done", "action": "install"}) == view.Card("installed", "step 5 of 5", None, "restart the car")
+    assert view.card(run) == view.Card("installing", "step 4 of 5", 0.4, "40% | keep the car on", "busy")
+    assert view.card({"state": "done", "action": "install"}) == view.Card("installed", "step 5 of 5", None, "Restart the car to clear the dash.")
 
   def test_other_states_are_the_status_on_the_same_card(self):
     st = {"identity": BOOT, **GATES_OK, "journal": {"direction": "flash"}, "offers": {"resume": True}}
-    assert view.card(st) == view.Card("flash unfinished", "", None, "no steering assist")
+    assert view.card(st) == view.Card("flash unfinished", "", None, "No steering assist until it is finished.")
     assert view.card({"state": "failed", "action": "install"}).tone == "warn"
-    assert view.card(None, is_stale=True) == view.Card("flasher not running", "", None, "restart the comma", "error")
+    assert view.card(None, is_stale=True) == view.Card("flasher not running", "", None, "Restart the comma.", "error")
 
   def test_the_backup_note_until_the_install(self):
     assert view.note(stock_ready()) == view.NOTE_BACKUP

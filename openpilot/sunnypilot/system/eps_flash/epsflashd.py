@@ -626,19 +626,22 @@ class Daemon:
       nrc = S.key_refused(out["msg"])
       if nrc is not None:
         store.set_key_refusal({"nrc": nrc, "wall": time.time(), "action": action, "msg": out["msg"]})  # noqa: TID251
-        self.status.plain("The EPS refused the key. Switch the car off for 10 minutes before trying again.")
+        self.status.plain("The EPS refused the key. Switch the car off for 10 min, then try again.")
       elif S.programming_refused(out["msg"]):
         out["context"] = self._refusal_context(ctx)
         self.status.line("refusal context: " + json.dumps(out["context"], default=str))
         if self.watch.rest_problem(time.monotonic()) is not None:
           out["hint"] = "cycle"
-          self.status.plain(f"The EPS is not ready. Ignition off, wait {REST_S / 60:.0f} min, then on without " +
-                            "starting the engine, and try again.")
+          self.status.plain(f"The EPS is not ready. Switch the car off for {REST_S / 60:.0f} min, then press START " +
+                            "twice (no brake) and try again.")
         else:
           out["hint"] = "charger"
-          self.status.plain("The EPS refused to start programming. Engine off, battery charger on, then try again.")
+          self.status.plain("The EPS is not ready. Switch the engine off and charge the battery, then try again.")
+      stopped_by = self.status.snapshot().get("stopped_by")
       out["reason"] = "key" if nrc is not None else "programming" if S.programming_refused(out["msg"]) else \
-        "panda" if "ELM327" in out["msg"] else "vin" if "VIN" in out["msg"] else None
+        "panda" if "ELM327" in out["msg"] else "vin" if "VIN" in out["msg"] else "gate" if stopped_by else None
+      if stopped_by:
+        out["gates"] = stopped_by
     # read the EPS after every operation (and on "identify"): passive, what the page shows is what the unit holds now
     if ctx is not None and self.params.get_bool(SESSION):
       try:
