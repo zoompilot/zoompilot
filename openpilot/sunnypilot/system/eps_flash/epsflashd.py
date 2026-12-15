@@ -22,7 +22,14 @@ Gates, checked before every action and again before the erase is confirmed:
 - a Mazda (CarParamsPersistent);
 - once the session is set: the panda in ELM327 safety, so that pandad passes our sendcan;
 - for a backup or an erase: the car's VIN known (CarParamsPersistent), so the backup is filed under this car;
-- for anything that sends a security key: no key refused since the car was last off for KEY_REST_S.
+- for anything that sends a security key: no key refused since the car was last off for KEY_REST_S;
+- for an erase from the running application (install, update, restore): the car rested before this ignition cycle
+  (off REST_S, or its bus went quiet sooner) and the engine has not run since
+  the ignition came on (CarWatch). A recovery from the boot is exempt: it is already past the programming session.
+
+While the page is open (EpsFlashPage fresh) epsflashd sets EpsFlashListen: pandad then keeps the CAN transceivers on
+with the ignition off (safety unchanged, nothing is sent), so the bus going quiet is seen. Ignition, engine and bus
+events go to logs/car.log, one line each, so a refusal can be read against what the car did.
 
 Reading the EPS when the page opens is passive (session.identify_known): no programming session, no key.
 The snapshot carries "t" (time.monotonic, shared by every process on the device): the page shows "Flasher not
@@ -52,13 +59,27 @@ KEY_REFUSAL_MAX_AGE_S = 12 * 3600.0
 ENGINE_ID, ENGINE_BUS = 0x202, 0
 ENGINE_RUNNING_RPM = 300.0
 ENGINE_FRESH_S = 1.0
+LISTEN = "EpsFlashListen"
+PAGE = "EpsFlashPage"
+PAGE_FRESH_S = 3.0          # as hardwared's eps_page_holds
+# The rest before an install (owner's procedure, 2026-12-15: car fully off more than 2 min, then ignition on with
+# two presses of START and no foot on the brake). The bus quiet for BUS_QUIET_S (the modules asleep) ends the wait
+# early when QUIET_ENDS_REST; not yet proven on a car: car.log records both, so the first installs tell.
+# A bus still awake at REST_S does not hold the wait: pressing START once (ACC) wakes it before the ignition reads on.
+REST_S = 120.0
+BUS_QUIET_S = 5.0
+QUIET_ENDS_REST = True
+CAR_LOG_MAX = 256 * 1024
 
 
 def gate_problems(device_started: bool | None, panda: dict | None, running: set[str], volts: list[float], min_mv: int,
                   brand: str | None, need_elm327: bool, voltage_only: bool = False, vin_known: bool = True,
-                  key_refused: bool = False, engine: bool | None = None, engine_need: str | None = None) -> list[str]:
+                  key_refused: bool = False, engine: bool | None = None, engine_need: str | None = None,
+                  rested: bool | None = None, engine_ran: bool = False) -> list[str]:
   """Pure: unmet conditions, in the words the page shows. engine: True running, False off, None not seen.
-  engine_need: "off" (an erase), "on_or_charger" (a backup) or None (no engine condition)."""
+  engine_need: "off" (an erase), "on_or_charger" (a backup) or None (no engine condition).
+  rested / engine_ran (an erase from the application; rested None: not checked): the car rested before this
+  ignition cycle, the engine ran in it."""
   bad = []
   if not voltage_only:
     if device_started is None:
@@ -85,7 +106,12 @@ def gate_problems(device_started: bool | None, panda: dict | None, running: set[
       if engine is None:
         bad.append("no engine signal yet")
       elif engine:
-        bad.append("engine running: switch the engine off")
+        bad.append("engine running: switch the engine off" if rested is None else
+                   "engine running: car off 2 min, then START twice, no brake")
+      elif engine_ran and rested is not None:
+        bad.append("engine ran: car off 2 min, then START twice, no brake")
+      elif rested is False:
+        bad.append("car not rested: car off 2 min, then START twice, no brake")
     if engine_need == "on_or_charger" and ign and not engine and (not volts or min(volts) < S.CHARGER_MV):
       bad.append("engine off: start the engine (or a charger)")
   if not volts:
@@ -128,6 +154,94 @@ def resolve(action: str, journal: dict | None, identity: dict | None) -> str | N
   return None
 
 
+def rest_ok(off_s: float, quiet_after_s: float | None) -> bool:
+  """Pure: the car rested before this ignition cycle: REST_S off, or its bus seen quiet sooner."""
+  return off_s >= REST_S or (QUIET_ENDS_REST and quiet_after_s is not None)
+
+
+class CarWatch:
+  """Ignition, engine and bus 0 across ignition cycles, fed once a loop. rest: the last off period as the ignition
+  came on ({"off_s", "quiet_after_s", "awake_at_end", "ok"}), None when the ignition was already on at start.
+  Bus silence only counts while the panda listens (power save off): with the transceivers off nothing is heard."""
+
+  def __init__(self, log=None):
+    self.log = log or (lambda msg: None)
+    self.ign: bool | None = None
+    self.off_since: float | None = None
+    self.engine_on = False
+    self.engine_ran = False
+    self.listen_since: float | None = None
+    self.heard = False                  # a bus 0 frame heard while listening in this off period
+    self.last_frame: float | None = None
+    self.quiet_after_s: float | None = None
+    self.rest: dict | None = None
+
+  def awake(self, now: float) -> bool:
+    return self.listen_since is not None and self.last_frame is not None and now - self.last_frame < BUS_QUIET_S
+
+  def bus(self, now: float) -> str:
+    """"asleep", "awake" or "unknown" (not listening), for the page while the car is off."""
+    if self.quiet_after_s is not None:
+      return "asleep"
+    return "awake" if self.listen_since is not None else "unknown"
+
+  def off_s(self, now: float) -> float | None:
+    return now - self.off_since if self.ign is False and self.off_since is not None else None
+
+  def rested(self) -> bool:
+    return bool(self.ign and self.rest is not None and self.rest["ok"])
+
+  def feed(self, now: float, ign: bool | None, engine: bool | None, frames: int, power_save: bool | None) -> None:
+    if ign is None:
+      return
+    if self.ign is None:
+      self.ign = ign
+      self.off_since = None if ign else now
+      self.log("watching: ignition " + ("on (rest not seen)" if ign else "off"))
+    elif ign != self.ign:
+      self.ign = ign
+      if ign:
+        off_s = now - self.off_since if self.off_since is not None else 0.0
+        awake = self.awake(now)
+        ok = rest_ok(off_s, self.quiet_after_s)
+        self.rest = {"off_s": round(off_s), "quiet_after_s": self.quiet_after_s, "awake_at_end": awake, "ok": ok}
+        bus = (f"bus quiet {self.quiet_after_s:.0f} s after off" if self.quiet_after_s is not None else
+               "bus still awake" if awake else "bus not watched")
+        self.log(f"ignition on after {off_s:.0f} s off, {bus}: " + ("rested" if ok else "NOT rested"))
+      else:
+        self.off_since, self.rest = now, None
+        self.listen_since, self.heard, self.last_frame, self.quiet_after_s = None, False, None, None
+        self.log("ignition off" + (", engine ran this cycle" if self.engine_ran else ""))
+      self.engine_on, self.engine_ran = False, False
+    if self.ign:
+      if engine is None:
+        return
+      on = engine
+      if on != self.engine_on:
+        self.log("engine started" if on else "engine stopped")
+        self.engine_on = on
+        self.engine_ran = self.engine_ran or on
+      return
+    # off: listen for the bus going quiet
+    if power_save is False:
+      if self.listen_since is None:
+        self.listen_since = now
+        self.log(f"listening to the bus {now - self.off_since:.0f} s after off")
+    elif self.listen_since is not None:
+      # frames missed while deaf: a later listen counts silence from its own start
+      self.listen_since, self.last_frame = None, None
+      self.log("stopped listening to the bus")
+    if self.listen_since is None or self.quiet_after_s is not None:
+      return
+    if frames:
+      self.heard, self.last_frame = True, now
+    since = self.last_frame if self.last_frame is not None else self.listen_since
+    if now - since >= BUS_QUIET_S:
+      self.quiet_after_s = round(since - self.off_since, 1)
+      self.log(f"bus quiet {self.quiet_after_s:.0f} s after off" if self.heard else
+               f"bus already quiet when listening began, {self.listen_since - self.off_since:.0f} s after off")
+
+
 class Daemon:
   def __init__(self, params=None, sm=None, transport_factory=None, store_root=S.ROOT, patch_dirs=S.PATCH_DIRS):
     self.params = params or Params()
@@ -147,6 +261,8 @@ class Daemon:
     self.rpm: tuple[float, float] | None = None     # (monotonic, rpm) of the last ENGINE_DATA
     self.ign_on_since: float | None = None
     self.engine_ran = False                         # the engine ran since the ignition came on
+    self.watch = CarWatch(self._car_log)
+    self.listening = False
 
   @staticmethod
   def _cereal_transport():
@@ -162,7 +278,7 @@ class Daemon:
       return None
     p = ps[0]
     return {"ignition": bool(p.ignitionLine or p.ignitionCan), "safety": p.safetyModel, "param": p.safetyParam,
-            "voltage": p.voltage}
+            "voltage": p.voltage, "power_save": bool(getattr(p, "powerSaveEnabled", True))}
 
   def _car_params(self):
     # the last fingerprint, kept across restarts; None before the car has ever been read
@@ -197,14 +313,44 @@ class Daemon:
       return set()
     return {p.name for p in self.sm["managerState"].processes if p.running}
 
+  def _from_boot(self) -> bool:
+    ident = self.identity or {}
+    return ident.get("where") == "boot" or (not ident and interrupted(self.store().journal()))
+
   def gates(self, min_mv: int, voltage_only: bool = False, keyed: bool = False) -> list[str]:
     # the session asks by threshold: the erase threshold is an erase (engine off), any other a backup
     started = self.sm["deviceState"].started if self.sm.recv_frame.get("deviceState", 0) else None
     need = None if voltage_only else "off" if min_mv == S.VOLTAGE_ERASE_MV else "on_or_charger"
+    # the rest and a clean ignition cycle are asked of an erase from the application; a unit in its boot is past them
+    rest = need == "off" and not self._from_boot()
     return gate_problems(started, self.panda(), self.running(), [v for _, v in self.volts], min_mv, self.brand(),
                          need_elm327=self.params.get_bool(SESSION), voltage_only=voltage_only,
                          vin_known=self.vin_known(), key_refused=keyed and self.key_refused() is not None,
-                         engine=self.engine(), engine_need=need)
+                         engine=self.engine(), engine_need=need,
+                         rested=self.watch.rested() if rest else None, engine_ran=rest and self.watch.engine_ran)
+
+  def _car_log(self, msg: str) -> None:
+    cloudlog.info("epsflashd car: " + msg)
+    if not self.vin_known():
+      return
+    path = os.path.join(self.store().logs, "car.log")
+    try:
+      if os.path.getsize(path) > CAR_LOG_MAX:
+        os.replace(path, path + ".1")
+    except OSError:
+      pass
+    try:
+      with open(path, "a") as f:
+        f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+    except OSError:
+      cloudlog.exception("epsflashd car.log")
+
+  def _listen(self, now: float) -> None:
+    # pandad keeps the transceivers on with the ignition off while this is set: only with the page open
+    want = page_open(self.params.get(PAGE), now)
+    if want != self.listening:
+      self.params.put_bool(LISTEN, want)
+      self.listening = want
 
   def update(self):
     self.sm.update(0)
@@ -214,10 +360,16 @@ class Daemon:
       self.volts.append((now, p["voltage"]))
     while self.volts and now - self.volts[0][0] > VOLTAGE_WINDOW_S:
       self.volts.popleft()
+    frames = 0
     if self.sm.updated.get("can", False):
       for c in self.sm["can"]:
+        if c.src == ENGINE_BUS:
+          frames += 1
         if c.address == ENGINE_ID and c.src == ENGINE_BUS and len(c.dat) >= 2:
           self.rpm = (now, ((c.dat[0] << 8) | c.dat[1]) * 0.25)
+    self._listen(now)
+    self.watch.feed(now, p["ignition"] if p is not None else None, self.engine(), frames,
+                    p["power_save"] if p is not None else None)
     # a refused key is forgotten once the car has been off long enough (or the refusal is old)
     if p is not None and not p["ignition"]:
       self.ign_off_since = now if self.ign_off_since is None else self.ign_off_since
@@ -384,6 +536,10 @@ class Daemon:
     v = [x for _, x in self.volts]
     d["battery_v"] = round(min(v) / 1000, 2) if v else None
     d["engine"] = self.engine()
+    now = time.monotonic()
+    w = self.watch
+    d["car"] = {"ignition": w.ign, "off_s": w.off_s(now), "bus": w.bus(now), "rest": w.rest, "rested": w.rested(),
+                "engine_ran": w.engine_ran, "rest_s": REST_S}
     d["identity"] = self.identity
     j = store.journal()
     # a flash or restore that never reached "done" (cut, power loss, reboot): until the EPS is read, the page
@@ -416,8 +572,13 @@ class Daemon:
         self.handle(cmd)
 
 
+def page_open(heartbeat, now: float) -> bool:
+  return isinstance(heartbeat, (int, float)) and 0.0 <= now - heartbeat < PAGE_FRESH_S
+
+
 def start(d: Daemon) -> None:
   d.params.put_bool(SESSION, False)
+  d.params.put_bool(LISTEN, False)
   if interrupted(d.store().journal()) and not d.params.get_bool(LOCK):
     d.params.put_bool(LOCK, True)       # the lock was lost (params reset): a unit may sit in its boot
 
@@ -443,6 +604,7 @@ def tick(d: Daemon, publish: bool) -> None:
 def main():
   params = Params()
   params.put_bool(SESSION, False)       # first, before anything that can fail
+  params.put_bool(LISTEN, False)
   d = Daemon(params=params)
   rk = Ratekeeper(10, print_delay_threshold=None)
   try:

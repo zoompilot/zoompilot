@@ -323,6 +323,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // status, a session running (pandad: ELM327 offroad; hardwared: no onroad), and the angle-mode lockout that
     // stays until the EPS application reports the expected image again
     {"EpsFlashCommand", {CLEAR_ON_MANAGER_START, JSON}},
+    {"EpsFlashListen", {CLEAR_ON_MANAGER_START, BOOL, "0"}},  // the EPS page is open: pandad keeps CAN on with the ignition off
     {"EpsFlashLock", {PERSISTENT, BOOL, "0"}},
     {"EpsFlashPage", {CLEAR_ON_MANAGER_START, FLOAT}},  // time.monotonic() of the EPS page's last frame: holds the device offroad while fresh
     {"EpsFlashSession", {CLEAR_ON_MANAGER_START, BOOL, "0"}},

@@ -6,7 +6,8 @@ See the LICENSE.md file in the root directory for more details.
 
 Developer > EPS firmware: back up, install and restore the Mazda EPS through epsflashd. The page only writes
 EpsFlashCommand and shows EpsFlashStatus; the session runs in epsflashd, never here. What the cards say and
-which buttons appear is eps_flash/view.py. How openpilot steers the angle firmware is a Steering setting.
+which buttons appear is eps_flash/view.py. The first card is laid out as the models page's download card (header,
+small line, bar, one detail line), so the install reads as the model download does. How openpilot steers the angle firmware is a Steering setting.
 
 While the page (or a dialog over it) is on the navigation stack it holds the device offroad (EpsFlashPage, a
 heartbeat hardwared honours while fresh) and keeps the screen from timing out back to home.
@@ -24,6 +25,7 @@ from openpilot.sunnypilot.system.eps_flash import view
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
+from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets.scroller import NavScroller
 
 COMMAND, STATUS = "EpsFlashCommand", "EpsFlashStatus"
@@ -38,10 +40,62 @@ STEP_LINE = 46
 WHITE = rl.Color(255, 255, 255, 255)
 DIM = rl.Color(255, 255, 255, int(255 * 0.45))
 RED = rl.Color(255, 90, 90, 255)
+# the models page's download card (mici/layouts/models.py)
+HEADER_COLOR = rl.Color(255, 255, 255, int(255 * 0.9))
+SUB_COLOR = rl.Color(255, 255, 255, int(255 * 0.9 * 0.65))
+TONE_COLORS = {"warn": rl.Color(255, 160, 40, 255), "error": rl.Color(255, 85, 70, 255)}
+BAR_TRACK = rl.Color(255, 255, 255, 40)
+BAR_FILL = rl.Color(255, 255, 255, 220)
+CARD_W, CARD_H = 476, 180
+HEADER_FONT, TEXT_FONT = 48, 32
 
 
 def _warning_icon():
   return gui_app.texture("icons_mici/setup/warning.png", 64, 64)
+
+
+class GuideCard(Widget):
+  """view.Card drawn as the download card: header (tone colour, shimmer while busy), small line, bar, detail."""
+
+  PAD_X = 16      # "power-cycle, then finish install" needs 441 px of the 444
+
+  def __init__(self):
+    super().__init__()
+    self.set_rect(rl.Rectangle(0, 0, CARD_W, CARD_H))
+    w = CARD_W - 2 * self.PAD_X
+    self.header = UnifiedLabel("", HEADER_FONT, max_width=w, text_color=HEADER_COLOR, font_weight=FontWeight.DISPLAY)
+    self.sub = UnifiedLabel("", TEXT_FONT, max_width=w, text_color=SUB_COLOR, font_weight=FontWeight.ROMAN)
+    self.detail = UnifiedLabel("", TEXT_FONT, max_width=w, text_color=SUB_COLOR, font_weight=FontWeight.ROMAN)
+    self.card = view.Card("")
+
+  def set_card(self, c: "view.Card"):
+    self.card = c
+    self.header.set_text(c.title)
+    self.header.set_text_color(TONE_COLORS.get(c.tone or "", HEADER_COLOR))
+    self.header._shimmer = c.tone == "busy"
+    self.sub.set_text(c.sub)
+    self.detail.set_text(c.detail)
+
+  def _render(self, _):
+    x = self._rect.x + self.PAD_X
+    self.header.set_position(x, self._rect.y - 10)
+    self.header.render()
+    y = self._rect.y + 43
+    if self.card.sub:
+      self.sub.set_position(x, y)
+      self.sub.render()
+    y = self._rect.y + 92
+    if self.card.bar is not None:
+      track = rl.Rectangle(x, y, self._rect.width - 2 * self.PAD_X, 12)
+      rl.draw_rectangle_rounded(track, 1.0, 8, BAR_TRACK)
+      frac = min(max(self.card.bar, 0.0), 1.0)
+      if frac > 0:
+        color = BAR_FILL if self.card.tone in (None, "busy") else TONE_COLORS[self.card.tone]
+        rl.draw_rectangle_rounded(rl.Rectangle(track.x, track.y, max(track.height, track.width * frac), track.height),
+                                  1.0, 8, color)
+      y += 18
+    self.detail.set_position(x, y)
+    self.detail.render()
 
 
 class StepsCard(Widget):
@@ -96,7 +150,9 @@ class EpsFlashLayoutMici(NavScroller):
     self._send = send or (lambda cmd: ui_state.params.put(COMMAND, cmd))
     self._status: dict | None = None
     self._last = 0.0
-    self._card = GreyBigButton("", "")
+    self._card = GuideCard()
+    self._note = GreyBigButton(*view.NOTE_BACKUP)
+    self._note.set_visible(lambda: view.note(self._status) is not None)
     self._steps = StepsCard(lambda: view.steps(self._status))
     self._steps.set_visible(lambda: view.steps(self._status) is not None)
     self._buttons: dict[str, BigButton] = {}
@@ -107,7 +163,7 @@ class EpsFlashLayoutMici(NavScroller):
       b.set_visible(lambda a=a: a in self._shown)
       b.set_enabled(lambda a=a: self._shown.get(a, False))
       self._buttons[a] = b
-    self._scroller.add_widgets([self._card, self._steps, *self._buttons.values()])
+    self._scroller.add_widgets([self._card, self._steps, *self._buttons.values(), self._note])
     self._opened = time.monotonic()
     self._beat = 0.0
     self._holding = False
@@ -157,9 +213,7 @@ class EpsFlashLayoutMici(NavScroller):
       self._command(a)
 
   def _apply(self, st: dict | None):
-    title, line = view.status(st, view.stale(st, time.monotonic(), self._opened))
-    self._card.set_text(title)
-    self._card.set_value(line)
+    self._card.set_card(view.card(st, view.stale(st, time.monotonic(), self._opened)))
     self._shown = dict(view.buttons(st))
 
   def _update_state(self):

@@ -166,7 +166,7 @@ void fill_panda_can_state(cereal::PandaState::PandaCanState::Builder &cs, const 
 }
 
 std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroad, bool spoofing_started, bool always_offroad,
-                                      bool eps_flash) {
+                                      bool eps_flash, bool eps_listen) {
   // build msg
   MessageBuilder msg;
   auto evt = msg.initEvent();
@@ -201,7 +201,9 @@ std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroa
 
   // eps_flash (EpsFlashSession, offroad only): epsflashd talks to the EPS through sendcan. The CAN transceivers
   // stay on whatever the ignition does, so the EPS boot's start-up window is caught after an ignition cycle.
-  bool power_save_desired = !ignition_local && !eps_flash;
+  // eps_listen (EpsFlashListen, offroad only, the EPS page open): the transceivers stay on with the ignition off and
+  // the safety mode unchanged, so epsflashd can see the car's bus go quiet before an install.
+  bool power_save_desired = !ignition_local && !eps_flash && !eps_listen;
   if (((health.flags_pkt & HEALTH_FLAG_POWER_SAVE_ENABLED) != 0U) != power_save_desired) {
     panda->set_power_saving(power_save_desired);
   }
@@ -268,8 +270,8 @@ void send_peripheral_state(Panda *panda, PubMaster *pm) {
 }
 
 void process_panda_state(Panda *panda, PubMaster *pm, bool engaged, bool engaged_mads, bool is_onroad, bool spoofing_started, bool always_offroad,
-                         bool eps_flash) {
-  auto ignition_opt = send_panda_states(pm, panda, is_onroad, spoofing_started, always_offroad, eps_flash);
+                         bool eps_flash, bool eps_listen) {
+  auto ignition_opt = send_panda_states(pm, panda, is_onroad, spoofing_started, always_offroad, eps_flash, eps_listen);
   if (!ignition_opt) {
     LOGE("Failed to get ignition_opt");
     return;
@@ -376,6 +378,7 @@ void pandad_run(Panda *panda) {
   bool is_onroad = false;
   bool always_offroad = false;
   bool eps_flash = false;
+  bool eps_listen = false;
   Params params;
 
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
@@ -397,7 +400,8 @@ void pandad_run(Panda *panda) {
       engaged_mads = process_mads_heartbeat(&sm);
       always_offroad = panda_safety.getOffroadMode();
       eps_flash = !is_onroad && params.getBool("EpsFlashSession");
-      process_panda_state(panda, &pm, engaged, engaged_mads, is_onroad, spoofing_started, always_offroad, eps_flash);
+      eps_listen = !is_onroad && params.getBool("EpsFlashListen");
+      process_panda_state(panda, &pm, engaged, engaged_mads, is_onroad, spoofing_started, always_offroad, eps_flash, eps_listen);
       panda_safety.configureSafetyMode(is_onroad);
     }
 

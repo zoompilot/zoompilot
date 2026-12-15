@@ -562,7 +562,11 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool) -
 
 # ------------------------------------------------------------------ backup
 
-BACKUP_STEPS = [("code1", "Code copy 1"), ("code2", "Code copy 2"), ("compare", "Compare"), ("data", "Data copy"),
+# Read firmware once; a second read only when the first is not the known stock image (a byte-exact match to
+# STOCK_SHA256 proves the read, and on the 2026-12-14 backup the second read cost 920 s of 2064). Settings once:
+# the application rewrites its data flash while it runs (14 of 16 blocks changed between two reads that night),
+# so a second read proves nothing, and no flash or restore writes the data dump: it is kept as a record.
+BACKUP_STEPS = [("code1", "Read firmware"), ("compare", "Check firmware"), ("data", "Read settings"),
                 ("stock", "Check stock")]
 
 
@@ -601,69 +605,77 @@ def run_backup(ctx: Ctx) -> dict:
     reader.connect()
   except C.CcpError as e:
     raise Abort(f"CCP CONNECT: {e}") from e
-  passes = {}
-  whole = 2 * (C.CODE[1] + C.DATA[1])
-  base = 0
   t_all = time.monotonic()
-  for kind, (start, n) in (("code", C.CODE), ("data", C.DATA)):
-    for i in (1, 2):
-      sk = f"code{i}" if kind == "code" else "data"
-      st.set(step=f"reading {kind} flash, pass {i} of 2", progress={"done": 0, "total": n, "what": f"{kind} {i}/2"})
-      st.step(sk, "run", 0 if kind == "code" or i == 1 else 50)
-      t0 = time.monotonic()
-      try:
-        def prog(d, t, k=kind, i=i, b0=base, sk=sk):
-          done = b0 + d
-          # minutes left at the rate so far; none until 1% is read
-          el = time.monotonic() - t_all
-          eta = round(el * (whole - done) / done) if done * 100 >= whole and el > 0 else None
-          st.set(progress={"done": d, "total": t, "what": f"{k} {i}/2"}, pct=min(99, 100 * done // whole), eta_s=eta)
-          st.step(sk, "run", 100 * d // max(1, t) if k == "code" else (100 * (i - 1) * t + 100 * d) // (2 * max(1, t)))
-        b = reader.read(start, n, progress=prog)
-      except C.Cancelled:
-        raise Abort(f"backup stopped (cancelled, or the battery fell below {VOLTAGE_BACKUP_FLOOR_MV / 1000:.1f} V)") from None
-      except C.CcpError as e:
-        raise Abort(f"CCP read of {kind} flash failed: {e}") from e
-      base += n
-      name = f"{ts}_{kind}_{i}.bin"
-      with open(os.path.join(ctx.store.dumps, name), "wb") as f:
-        f.write(b)
-      passes[(kind, i)] = (name, b)
-      st.line(f"{kind} pass {i}: {len(b)} bytes, sha256 {sha256(b)[:16]}, {time.monotonic() - t0:.0f} s, restarts {reader.restarts}")
-      st.plain(f"Read {'firmware' if kind == 'code' else 'settings'} {i} of 2.")
-      if kind == "code" or i == 2:
-        st.step(sk, "done")
-      if kind == "code" and i == 2:
-        # compare before the data passes: two code copies that differ end the backup here
-        st.step("compare", "run")
-        if passes[("code", 1)][1] != passes[("code", 2)][1]:
-          st.plain("The two reads differ: no backup saved.")
-          raise Abort("the two code passes differ: dumps kept, nothing recorded as a backup")
-        st.step("compare", "done")
-  c1 = passes[("code", 1)][1]
-  d1, d2 = passes[("data", 1)][1], passes[("data", 2)][1]
+  done_before = 0
+  whole = C.CODE[1] + C.DATA[1]       # grows by a code read when the first is not the known stock image
+
+  def read(kind: str, label: str, start: int, n: int, sk: str) -> bytes:
+    nonlocal done_before
+    st.set(step=f"reading {label}", progress={"done": 0, "total": n, "what": label})
+    st.step(sk, "run", 0)
+    t0 = time.monotonic()
+
+    def prog(d, t):
+      done = done_before + d
+      # minutes left at the rate so far; none until 1% is read
+      el = time.monotonic() - t_all
+      eta = round(el * (whole - done) / done) if done * 100 >= whole and el > 0 else None
+      st.set(progress={"done": d, "total": t, "what": label}, pct=min(99, 100 * done // whole), eta_s=eta)
+      st.step(sk, "run", 100 * d // max(1, t))
+    try:
+      b = reader.read(start, n, progress=prog)
+    except C.Cancelled:
+      raise Abort(f"backup stopped (cancelled, or the battery fell below {VOLTAGE_BACKUP_FLOOR_MV / 1000:.1f} V)") from None
+    except C.CcpError as e:
+      raise Abort(f"CCP read of {kind} flash failed: {e}") from e
+    done_before += n
+    dt = time.monotonic() - t0
+    per_read = 1000 * dt / max(1, -(-n // 5))      # the CAN round trip: the backup's whole cost
+    st.line(f"{label}: {len(b)} bytes, sha256 {sha256(b)[:16]}, {dt:.0f} s, {per_read:.1f} ms a read, restarts {reader.restarts}")
+    return b
+
+  def save(name: str, b: bytes) -> str:
+    with open(os.path.join(ctx.store.dumps, name), "wb") as f:
+      f.write(b)
+    return name
+
+  c1 = read("code", "code pass 1", *C.CODE, "code1")
+  code_name = save(f"{ts}_code_1.bin", c1)
+  st.step("code1", "done")
+  st.plain("Read the firmware.")
+  st.step("compare", "run")
+  code_2 = None
+  if sha256(c1) == STOCK_SHA256:
+    st.line("code pass 1 is the known stock image byte for byte: no second read")
+  else:
+    # not the known image: only a second read that matches proves the first
+    whole += C.CODE[1]
+    c2 = read("code", "code pass 2", *C.CODE, "compare")
+    code_2 = save(f"{ts}_code_2.bin", c2)
+    st.plain("Read the firmware again to check it.")
+    if c1 != c2:
+      st.plain("The two reads differ: no backup saved.")
+      raise Abort("the two code passes differ: dumps kept, nothing recorded as a backup")
+  st.step("compare", "done")
+  d1 = read("data", "data", *C.DATA, "data")
+  data_name = save(f"{ts}_data_1.bin", d1)
+  st.step("data", "done")
+  st.plain("Read the settings.")
+  st.line(f"backup read time {time.monotonic() - t_all:.0f} s")
   st.step("stock", "run")
   bad = [r[0] for r in checksums.report(c1) if not r[-1]]
   code_ok = not bad
-  unstable = [i for i in range(0, len(d1), C.DF_BLOCK) if d1[i:i + C.DF_BLOCK] != d2[i:i + C.DF_BLOCK]]
-  if unstable:
-    st.line(f"data flash: {len(unstable)} blocks differ between passes, reading them again")
-    d3 = bytearray(d2)
-    for i in unstable:
-      d3[i:i + C.DF_BLOCK] = reader.read(C.DATA[0] + i, C.DF_BLOCK)
-    unstable = [i for i in unstable if d3[i:i + C.DF_BLOCK] != d2[i:i + C.DF_BLOCK]]
   code_sha = sha256(c1)
   rs = result_shas(ctx.patches)
   kind = "stock" if code_sha == STOCK_SHA256 else "patch result" if code_sha in rs else "unknown image"
-  entry = {"ts": ts, "code": passes[("code", 1)][0], "code_2": passes[("code", 2)][0], "code_sha256": code_sha,
-           "code_ok": code_ok, "code_checks_failed": bad, "code_is": kind, "f188": ident["f188"],
-           "data": passes[("data", 1)][0], "data_2": passes[("data", 2)][0], "data_sha256": sha256(d1),
-           "data_unstable_blocks": [f"0x{i:04X}" for i in unstable]}
+  entry = {"ts": ts, "code": code_name, "code_sha256": code_sha, "code_ok": code_ok, "code_checks_failed": bad,
+           "code_is": kind, "code_proof": "known stock image" if code_2 is None else "two equal reads",
+           "f188": ident["f188"], "data": data_name, "data_sha256": sha256(d1)}
+  if code_2 is not None:
+    entry["code_2"] = code_2
   ctx.store.add_backup(entry)
   st.step("stock", "done" if kind == "stock" and code_ok else "fail")
   msg = f"backup done: code {kind} ({code_sha[:16]}), checks {'pass' if code_ok else 'FAIL: ' + ', '.join(bad)}"
-  if unstable:
-    msg += f"; data flash blocks that read differently: {len(unstable)}"
   st.line(msg)
   st.line(f"copy {ctx.store.dumps} off the device and keep it")
   st.plain("Backup saved." if code_ok else "Backup saved, but its checks fail.")

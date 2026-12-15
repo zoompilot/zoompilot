@@ -7,12 +7,18 @@ See the LICENSE.md file in the root directory for more details.
 What the developer page shows for an EpsFlashStatus snapshot (epsflashd.Daemon.snapshot). No UI imports, so
 it is tested without a window.
 
-One status card says what the EPS has (or what is running, or how the last operation ended), with at most one
-short line. While an operation runs, or after one stopped, a steps card shows where it is: the last finished
-step, the current one with its percent, the next. One primary action per state, a secondary only for an
-unfinished flash. The page reads the EPS by itself when it opens and the daemon reads it again after every
-operation, so there is no read button. Detail (blocks, CRCs, erase counts, paths) is in the log.
+One card, laid out as the models page's download card: a header (what to do, or what is running), a small line, a
+bar when there is something to wait for, and one detail line. On the stock install path the card walks the owner's
+procedure as five steps (card()): back up with the engine running, car fully off (a countdown to REST_S, cut short
+when the bus goes quiet), ignition on without the engine (START twice, no brake), install, restart. Every other
+state (angle firmware, an unfinished flash, a stop, a refusal) is status(): a title and one line.
+While an operation runs, or after one stopped, a steps card shows where it is: the last finished step, the current
+one with its percent, the next. One primary action per state, a secondary only for an unfinished flash. The page
+reads the EPS by itself when it opens and the daemon reads it again after every operation, so there is no read
+button. Detail (blocks, CRCs, erase counts, paths) is in the log.
 """
+from typing import NamedTuple
+
 from openpilot.sunnypilot.system.eps_flash.session import STOCK_F188
 
 TITLES = {
@@ -36,13 +42,14 @@ LINE_MAX = 26      # characters on one line of a mici card at its font; longer t
 # The engine: a backup runs with it running (or a charger), an install with it off and a charger on.
 GATE_WORDS = (("key refused", "car off 10 min"), ("car not read", "start car once"),
               ("onroad", "going offroad"), ("controls running", "going offroad"), ("ignition off", "ignition on"),
-              ("engine running:", "engine off, charger on"), ("no engine signal", "wait"),
+              ("engine running: switch", "engine off, charger on"), ("engine running:", "car off 2 min"),
+              ("engine ran:", "car off 2 min"), ("car not rested", "car off 2 min"), ("no engine signal", "wait"),
               ("engine off: start", "start engine"), ("no battery voltage", "wait"),
               ("charger on)", "charger on"), ("battery", "start engine"),
               ("not a Mazda", "not a Mazda"), ("no panda", "wait"), ("no deviceState", "wait"),
               ("flash safety mode", "wait"))
 VOLT_WORDS = ("charger on", "start engine")      # shown with the voltage the gate saw
-BACKUP_TIME = "takes about 35 min"       # the tester's backup, 2026-12-07: 21:12 to 21:46
+BACKUP_TIME = "takes about 17 min"       # one code read (923 s) and one data read (79 s), the 2026-12-14 backup
 
 RUNNING = {"identify": "Reading EPS", "backup": "Backing up", "install": "Installing", "update": "Updating",
            "finish": "Installing",
@@ -71,14 +78,14 @@ def short(text: str | None, n: int = LINE_MAX) -> str:
   return t[:n].rsplit(" ", 1)[0]
 
 
-def gate_phrase(gates: list[str] | None, volts: float | None = None) -> str:
-  """'ignition on, engine on': what to do, at most two parts. A battery gate shows the voltage it saw."""
+def gate_phrase(gates: list[str] | None, volts: float | None = None, parts: int = 2) -> str:
+  """'ignition on, engine on': what to do, at most `parts` parts. A battery gate shows the voltage it saw."""
   words: list[str] = []
   for g in gates or []:
     w = next((w for k, w in GATE_WORDS if k in g), None)
     if w and w not in words:
       words.append(w)
-  words = words[:2]
+  words = words[:parts]
   if volts is not None:
     k = next((k for k, w in enumerate(words) if w in VOLT_WORDS), None)
     if k is not None:
@@ -266,3 +273,99 @@ def log_path_short(path: str | None) -> str:
 def log_lines(st: dict | None) -> list[str]:
   """Short sentences of the last operation (no hex); the file has everything."""
   return list((st or {}).get("plain") or [])[-8:]
+
+
+# ------------------------------------------------------------------ the card
+
+STEPS = 5
+CARD_HEADER_MAX = 13      # characters of a card header at 48 pt, a detail at 32 pt; the mici test measures the font
+CARD_DETAIL_MAX = 24
+NOTE_BACKUP = ("backup saved", "copy it off the device")
+
+
+class Card(NamedTuple):
+  title: str
+  sub: str = ""
+  bar: float | None = None        # 0..1, None for no bar
+  detail: str = ""
+  tone: str | None = None         # "busy" (shimmer), "warn", "error" or None
+
+
+def _step(n: int) -> str:
+  return f"step {n} of {STEPS}"
+
+
+def _clock(s: float) -> str:
+  s = max(0, int(round(s)))
+  return f"{s // 60}:{s % 60:02d}"
+
+
+def guide(st: dict | None) -> Card | None:
+  """The stock install path as five steps, or None where status() says it better."""
+  st = st or {}
+  action, state = st.get("action") or "", st.get("state")
+  pct = int(st.get("pct") or 0)
+  if _running(st):
+    if action == "backup":
+      eta = st.get("eta_s")
+      left = f" | {max(1, round(eta / 60))} min left" if isinstance(eta, (int, float)) else ""
+      return Card("backing up", _step(1), pct / 100, f"{pct}%{left}", "busy")
+    if action == "install":
+      return Card("installing", _step(4), pct / 100, f"{pct}% | keep car on", "busy")
+    return None
+  if state in ("failed", "fatal") and action != "identify":
+    return None
+  if action == "install" and state == "done":
+    return Card("installed", _step(5), None, "restart the car")
+  if firmware(st) != "stock" or st.get("key_refused"):
+    return None
+  o = st.get("offers") or {}
+  car = st.get("car")
+  if not o.get("flash"):
+    if not o.get("backup"):
+      return None
+    gates = st.get("gates_backup") or []
+    if not gates:
+      return Card("back up", _step(1), None, "engine on, ~17 min")
+    phrase = gate_phrase(gates, st.get("battery_v"), parts=1)
+    if any(w in phrase for w in VOLT_WORDS) or "ignition on" in phrase:
+      return Card("start engine", _step(1), None, "stay parked", "warn" if "V," in phrase else None)
+    return Card("back up", _step(1), None, phrase, "warn")
+  if not car:
+    return None             # a flasher without the car watch: the plain card
+  if car.get("ignition") is False:
+    off, rest = float(car.get("off_s") or 0.0), float(car.get("rest_s") or 120.0)
+    if off >= rest or car.get("bus") == "asleep":
+      return Card("ignition on", _step(3), None, "START twice, no brake")
+    bus = " | bus awake" if car.get("bus") == "awake" else ""
+    return Card("car off", _step(2), off / rest, f"{_clock(rest - off)} left{bus}", "busy")
+  if car.get("ignition") and (car.get("engine_ran") or st.get("engine") or not car.get("rested")):
+    if car.get("engine_ran") and (car.get("rest") or {}).get("ok"):
+      # rested, then the engine started (a foot on the brake): the rest is spent
+      return Card("turn car off", _step(2), None, "engine ran, 2 min again", "warn")
+    return Card("turn car off", _step(2), None, "fully off for 2 min")
+  gates = st.get("gates_erase") or []
+  if gates:
+    return Card("install", _step(4), None, gate_phrase(gates, st.get("battery_v"), parts=1), "warn")
+  return Card("install", _step(4), None, "takes about 1 min")
+
+
+def card(st: dict | None, is_stale: bool = False) -> Card:
+  """The page's card: the guided step, or the status as a title and one line."""
+  g = None if is_stale else guide(st)
+  if g is not None:
+    return g
+  title, line = status(st, is_stale)
+  st = st or {}
+  tone = "busy" if _running(st) else "error" if st.get("state") == "fatal" or is_stale else \
+    "warn" if st.get("state") == "failed" else None
+  pct = st.get("pct") if _running(st) and st.get("action") != "identify" else None
+  return Card(title.lower(), "", pct / 100 if isinstance(pct, (int, float)) else None, line, tone)
+
+
+def note(st: dict | None) -> tuple[str, str] | None:
+  """A second card under the first: the backup lives only on the device until someone copies it off."""
+  st = st or {}
+  if _running(st) or firmware(st) != "stock" or not st.get("backup"):
+    return None
+  return NOTE_BACKUP

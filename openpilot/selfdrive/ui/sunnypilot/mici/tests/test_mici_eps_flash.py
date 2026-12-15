@@ -26,7 +26,13 @@ APP_M1 = {"where": "app", "f188": "KSD5+3210X+C+00", "modified": True, "verified
 BOOT = {"where": "boot", "f188": "KJ01-3210X-A-00", "d100": 1}
 GATES_OK = {"gates_erase": [], "gates_backup": [], "battery_v": 13.62}
 ENGINE_OFF = ["battery 12.12 V, need 12.5 V (engine running or a charger)"]
-BACKUP = {"backup": {"ts": "20261206-120000", "code_is": "stock", "code_ok": True, "data_unstable_blocks": []}}
+BACKUP = {"backup": {"ts": "20261206-120000", "code_is": "stock", "code_ok": True}}
+
+
+def car(**kw):
+  """epsflashd's car watch: ignition on after a rest, engine never ran."""
+  return {"car": {"ignition": True, "off_s": None, "bus": "unknown", "rest": {"ok": True}, "rested": True,
+                  "engine_ran": False, "rest_s": 120.0, **kw}}
 LOG = "/data/eps_flash/JM3TEST/logs/20261207-101500_install.log"
 
 
@@ -57,7 +63,7 @@ STATES = {
   "stock_no_backup_parked_off": {"identity": APP_STOCK, "gates_erase": ["ignition off"], "gates_backup": ["ignition off"],
                                  "offers": {"backup": True}},
   "backing_up": {"busy": True, "state": "running", "action": "backup", "pct": 31, "log": LOG,
-                 "steps": steps(BACKUP_STEPS, "code2", pct=24)},
+                 "eta_s": 690, "steps": steps(BACKUP_STEPS, "code1", pct=24)},
   "backup_compare_failed": {"state": "failed", "action": "backup", "identity": APP_STOCK, **GATES_OK, "log": LOG,
                             "offers": {"backup": True}, "steps": steps(BACKUP_STEPS, "compare", "fail"),
                             "plain": ["Read firmware 1 of 2.", "Read firmware 2 of 2.", "The two reads differ: no backup saved."]},
@@ -66,6 +72,19 @@ STATES = {
                 "plain": ["Read firmware 1 of 2.", "Read firmware 2 of 2.", "Read settings 1 of 2.", "Read settings 2 of 2.",
                           "Backup saved.", "Copy /data/eps_flash off the device."]},
   "stock_backed_up": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "offers": {"backup": True, "flash": True}},
+  "guide_turn_car_off": {"identity": APP_STOCK, **BACKUP, "gates_backup": [], "engine": True,
+                         "gates_erase": ["engine running: car off 2 min, then START twice, no brake"],
+                         "offers": {"backup": True, "flash": True}, **car(rested=False, rest=None, engine_ran=True)},
+  "guide_car_off_countdown": {"identity": APP_STOCK, **BACKUP, "gates_backup": ["ignition off"],
+                              "gates_erase": ["ignition off"], "offers": {"backup": True, "flash": True},
+                              **car(ignition=False, off_s=37.0, bus="awake", rested=False, rest=None)},
+  "guide_ignition_on": {"identity": APP_STOCK, **BACKUP, "gates_backup": ["ignition off"], "gates_erase": ["ignition off"],
+                        "offers": {"backup": True, "flash": True},
+                        **car(ignition=False, off_s=18.0, bus="asleep", rested=False, rest=None)},
+  "guide_engine_ran": {"identity": APP_STOCK, **BACKUP, "gates_backup": [],
+                       "gates_erase": ["engine ran: car off 2 min, then START twice, no brake"],
+                       "offers": {"backup": True, "flash": True}, **car(engine_ran=True)},
+  "guide_install": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "offers": {"backup": True, "flash": True}, **car()},
   "stock_engine_off": {"identity": APP_STOCK, "gates_erase": ENGINE_OFF, "gates_backup": [], **BACKUP,
                        "offers": {"backup": True, "flash": True}},
   "installing_check": {"busy": True, "state": "running", "action": "install", "pct": 0, "log": LOG,
@@ -142,7 +161,8 @@ def test_each_state_renders_its_cards_and_buttons(gui, params, name):
   assert [a for a, b in layout._buttons.items() if b.is_visible] == sorted((a for a, _ in want), key=list(view.ACTIONS).index)
   for a, enabled in want:
     assert layout._buttons[a].enabled == enabled
-  assert (layout._card.text, layout._card.value) == view.status(st)
+  assert layout._card.card == view.card(st)
+  assert layout._note.is_visible == (view.note(st) is not None)
   assert layout._steps.is_visible == (view.steps(st) is not None)
   assert sent == []
   shots = os.environ.get("EPS_FLASH_SHOTS")
@@ -241,7 +261,7 @@ def test_a_dead_flasher_is_named(gui, params, st, want):
   layout._opened -= 60
   layout._last = -1e9
   render(layout)
-  assert (layout._card.text, layout._card.value) == want
+  assert (layout._card.card.title, layout._card.card.detail) == (want[0].lower(), want[1])
 
 
 def test_the_entry_opens_offroad_or_parked(gui, params):
@@ -285,3 +305,18 @@ def test_a_running_job_restarts_the_screen_timeout(gui, params):
   finally:
     gui_app.pop_widget()
   layout._tick()
+
+
+def test_every_card_text_fits_the_card(gui, params):
+  # the owner's rule: every text fits on the mici, nothing scrolls or is cut
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts import eps_flash
+  from openpilot.sunnypilot.system.eps_flash import view
+  from openpilot.system.ui.lib.application import FontWeight, gui_app
+  from openpilot.system.ui.lib.text_measure import measure_text_cached
+  room = eps_flash.CARD_W - 2 * eps_flash.GuideCard.PAD_X
+  head, body = gui_app.font(FontWeight.DISPLAY), gui_app.font(FontWeight.ROMAN)
+  for name, st in STATES.items():
+    c = view.card(st)
+    assert measure_text_cached(head, c.title, eps_flash.HEADER_FONT).x <= room, (name, c.title)
+    for t in (c.sub, c.detail):
+      assert measure_text_cached(body, t, eps_flash.TEXT_FONT).x <= room, (name, t)
