@@ -320,3 +320,16 @@ def test_every_card_text_fits_the_card(gui, params):
     assert measure_text_cached(head, c.title, eps_flash.HEADER_FONT).x <= room, (name, c.title)
     for t in (c.sub, c.detail):
       assert measure_text_cached(body, t, eps_flash.TEXT_FONT).x <= room, (name, t)
+
+
+def test_the_card_labels_get_room_to_draw(gui, params):
+  # the labels start empty, and a label sizes itself from its text when made: without a rect at render they
+  # stayed 0 px tall and the card showed only its bar (seen in the app 2026-12-15, every test still green)
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts.eps_flash import EpsFlashLayoutMici
+  layout = EpsFlashLayoutMici(status_source=lambda: STATES["guide_install"], send=lambda _: None)
+  layout._last = -1e9
+  render(layout)
+  render(layout)
+  card = layout._card
+  for label in (card.header, card.sub, card.detail):
+    assert label.rect.height > 0 and label.rect.width > 0, label.text

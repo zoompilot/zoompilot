@@ -76,15 +76,18 @@ class GuideCard(Widget):
     self.sub.set_text(c.sub)
     self.detail.set_text(c.detail)
 
+  def _draw(self, label: UnifiedLabel, x: float, y: float, size: int):
+    # an explicit rect: a label sizes itself from its text at construction, and these start empty (0 px tall)
+    label.render(rl.Rectangle(x, y, CARD_W - 2 * self.PAD_X, size * 1.25))
+
   def _render(self, _):
     x = self._rect.x + self.PAD_X
-    self.header.set_position(x, self._rect.y - 10)
-    self.header.render()
+    self._draw(self.header, x, self._rect.y - 10, HEADER_FONT)
     y = self._rect.y + 43
     if self.card.sub:
-      self.sub.set_position(x, y)
-      self.sub.render()
-    y = self._rect.y + 92
+      self._draw(self.sub, x, y, TEXT_FONT)
+    # no step line (a status, not a step): the detail moves up under the header
+    y = self._rect.y + (92 if self.card.sub or self.card.bar is not None else 43)
     if self.card.bar is not None:
       track = rl.Rectangle(x, y, self._rect.width - 2 * self.PAD_X, 12)
       rl.draw_rectangle_rounded(track, 1.0, 8, BAR_TRACK)
@@ -94,8 +97,7 @@ class GuideCard(Widget):
         rl.draw_rectangle_rounded(rl.Rectangle(track.x, track.y, max(track.height, track.width * frac), track.height),
                                   1.0, 8, color)
       y += 18
-    self.detail.set_position(x, y)
-    self.detail.render()
+    self._draw(self.detail, x, y, TEXT_FONT)
 
 
 class StepsCard(Widget):
