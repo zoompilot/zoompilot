@@ -135,6 +135,7 @@ def interrupted(journal: dict | None) -> bool:
 
 
 PAGE_ACTIONS = ("identify", "backup", "install", "update", "restore_stock", "finish")
+WRITES_EPS = ("install", "update", "restore_stock", "finish")      # page actions that can change the EPS image
 
 
 def resolve(action: str, journal: dict | None, identity: dict | None) -> str | None:
@@ -490,6 +491,10 @@ class Daemon:
     self.status.line(("OK: " if out["ok"] else "FATAL: " if out.get("fatal") else "FAILED: ") + out["msg"])
     if not out["ok"]:
       self.status.plain("Stopped: nothing changed." if not out.get("fatal") else "Stopped after an erase.")
+    if action in WRITES_EPS:
+      # card reuses the last fingerprint's firmware list until the comma restarts: drop it, so the next ignition
+      # reads the EPS's new version (the angle-mode toggle follows carFw) without a restart
+      self.params.remove("CarParamsCache")
     self.status.set(state="done" if out["ok"] else "fatal" if out.get("fatal") else "failed", result=out, step="")
     self.status.close()
     self.result = out

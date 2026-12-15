@@ -1484,3 +1484,19 @@ def test_bus_frames_come_from_the_panda_count_not_the_can_batch(tmp_path, monkey
     monkeypatch.setattr(d, "panda", lambda rx=rx: {**OK_PANDA, "ignition": False, "power_save": False, "rx0": rx})
     d.update()
   assert seen == [0, 40, 0, (3 - 140) & 0xFFFFFFFF]
+
+
+def test_a_write_drops_the_fingerprint_cache_so_the_new_eps_is_read(tmp_path, monkeypatch):
+  # card reuses CarParamsCache's carFw until the comma restarts; the angle-mode toggle follows carFw
+  d, params = daemon(tmp_path, monkeypatch)
+  monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: dict(APP_STOCK))
+  monkeypatch.setattr(S, "identify_known", lambda ctx, listen_s=0.0: dict(APP_M1))
+  monkeypatch.setattr(S, "run_flash", lambda ctx, step, resume=False: {"target_f188": "KSD5+3210X+C+00"})
+  monkeypatch.setattr(epsflashd, "resolve", lambda action, j, i: "flash" if action == "install" else action)
+  params.put("CarParamsCache", b"old")
+  d.handle({"cmd": "identify"})
+  wait(d)
+  assert params.get("CarParamsCache") == b"old"
+  d.handle({"cmd": "install"})
+  wait(d)
+  assert d.result["ok"] and params.get("CarParamsCache") is None
