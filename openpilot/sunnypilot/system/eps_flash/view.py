@@ -83,7 +83,9 @@ def short(text: str | None, n: int = LINE_MAX) -> str:
 
 
 def gate_phrase(gates: list[str] | None, volts: float | None = None, parts: int = 2) -> str:
-  """'ignition on, engine on': what to do, at most `parts` parts. A battery gate shows the voltage it saw."""
+  """'ignition on, engine on': what to do, at most `parts` parts, whole parts only (a part that does not fit the
+  line is left for the next look). A battery gate shows the voltage it saw and goes first: it is fixed at once,
+  where a rest takes minutes after it."""
   words: list[str] = []
   for g in gates or []:
     w = next((w for k, w in GATE_WORDS if k in g), None)
@@ -93,8 +95,13 @@ def gate_phrase(gates: list[str] | None, volts: float | None = None, parts: int 
   if volts is not None:
     k = next((k for k, w in enumerate(words) if w in VOLT_WORDS), None)
     if k is not None:
-      words[k] = f"{volts:.1f} V, {words[k]}"
-  return short(", ".join(words))
+      words.insert(0, f"{volts:.1f} V, {words.pop(k)}")
+  line = short(words[0]) if words else ""
+  for w in words[1:]:
+    if len(f"{line}, {w}") > LINE_MAX:
+      break
+    line = f"{line}, {w}"
+  return line
 
 
 def _ident(st: dict) -> dict:

@@ -1372,6 +1372,83 @@ class TestCarWatch:
     assert w.quiet_after_s is None and w.bus() == "unknown"
 
 
+class TestCarWatchRecord:
+  """The car watch across a restart of epsflashd or of the comma (car_watch.json)."""
+  W0 = 1_800_000_000.0     # wall clock at the first comma's boot
+
+  def watch(self, tmp_path, boot_wall, log=None):
+    return epsflashd.CarWatch(log.append if log is not None else None, path=str(tmp_path / epsflashd.WATCH_FILE),
+                              wall_offset=boot_wall)
+
+  def test_a_comma_shut_down_during_the_rest_keeps_it(self, tmp_path):
+    w = self.watch(tmp_path, self.W0)
+    w.feed(100, False, False, 0, True)        # car off at boot + 100 s
+    w.feed(130, False, False, 0, True)        # then the comma shuts down (battery under 11.8 V)
+    # START twice 200 s after the car went off: the panda boots the comma, the flasher starts 40 s later
+    log = []
+    w2 = self.watch(tmp_path, self.W0 + 300, log)
+    w2.feed(40, True, False, 0, True)
+    assert w2.rested() and w2.rest["resumed"] == "comma booted" and w2.rest["off_s"] == 300 - 100 - epsflashd.BOOT_MARGIN_S
+    assert "comma booted" in log[0] and log[0].endswith("rested")
+
+  def test_a_short_rest_before_the_boot_is_not_enough(self, tmp_path):
+    w = self.watch(tmp_path, self.W0)
+    w.feed(100, False, False, 0, True)
+    w2 = self.watch(tmp_path, self.W0 + 160)    # comma back 60 s after the car went off
+    w2.feed(40, True, False, 0, True)
+    assert not w2.rested()
+
+  def test_a_late_start_after_the_boot_is_not_trusted(self, tmp_path):
+    # the comma booted on the ignition but the flasher only came up later (onroad until Force Offroad): driven
+    w = self.watch(tmp_path, self.W0)
+    w.feed(100, False, False, 0, True)
+    w2 = self.watch(tmp_path, self.W0 + 1000)
+    w2.feed(epsflashd.BOOT_RESUME_S + 1, True, False, 0, True)
+    assert not w2.rested()
+
+  def test_a_flasher_restart_keeps_the_rest_and_the_engine(self, tmp_path):
+    w = self.watch(tmp_path, self.W0)
+    w.feed(0, False, False, 0, True)
+    w.feed(epsflashd.REST_S + 1, True, False, 0, True)
+    assert w.rested()
+    w.feed(epsflashd.REST_S + 2, True, True, 0, True)
+    w2 = self.watch(tmp_path, self.W0)                     # same boot, back 10 s later
+    w2.feed(epsflashd.REST_S + 12, True, False, 0, True)
+    assert w2.rested() and w2.engine_ran
+
+  def test_a_long_gap_with_the_ignition_on_forgets(self, tmp_path):
+    w = self.watch(tmp_path, self.W0)
+    w.feed(0, False, False, 0, True)
+    w.feed(epsflashd.REST_S + 1, True, False, 0, True)
+    w2 = self.watch(tmp_path, self.W0)
+    w2.feed(epsflashd.REST_S + 1 + epsflashd.WATCH_GAP_S + 5, True, False, 0, True)
+    assert not w2.rested()
+
+  def test_a_restart_while_off_keeps_the_off_time(self, tmp_path):
+    w = self.watch(tmp_path, self.W0)
+    w.feed(0, True, False, 0, True)
+    w.feed(10, False, False, 0, True)
+    w.feed(60, False, False, 0, True)
+    w2 = self.watch(tmp_path, self.W0)
+    w2.feed(70, False, False, 0, True)
+    assert w2.off_s(70) == 60
+    w2.feed(10 + epsflashd.REST_S, True, False, 0, True)
+    assert w2.rested()
+
+  def test_a_moved_clock_trusts_nothing(self, tmp_path):
+    w = self.watch(tmp_path, self.W0)
+    w.feed(100, False, False, 0, True)
+    w2 = self.watch(tmp_path, self.W0 - 10_000)            # wall clock went backwards
+    w2.feed(40, True, False, 0, True)
+    assert not w2.rested()
+
+  def test_no_record_and_a_bad_record(self, tmp_path):
+    (tmp_path / epsflashd.WATCH_FILE).write_text("not json")
+    w = self.watch(tmp_path, self.W0)
+    w.feed(0, True, False, 0, True)
+    assert not w.rested() and w.rest is None
+
+
 class TestRestGates:
   def test_an_erase_from_the_application_needs_a_rest_and_no_engine(self):
     assert gates(engine=False, engine_need="off", rested=True) == []
@@ -1408,6 +1485,14 @@ class TestRestGates:
     with open(os.path.join(d.store().logs, "car.log")) as f:
       assert "watching: ignition on (rest not seen)" in f.read()
     assert d.snapshot()["car"]["ignition"] is True
+
+
+class TestGatePhrase:
+  def test_the_voltage_goes_first_and_whole_parts_only(self):
+    gates = ["car not rested: car off 2 min, then START twice, no brake", "battery 11.40 V, need 11.5 V (charger on)"]
+    assert view.gate_phrase(gates, 11.4) == "11.4 V, charger on"
+    assert view.gate_phrase(gates[:1], 11.4) == "car off 2 min"
+    assert view.gate_phrase(["ignition off", "no engine signal yet"]) == "ignition on, wait"
 
 
 def stock_ready(**kw):

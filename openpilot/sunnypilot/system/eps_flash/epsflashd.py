@@ -69,6 +69,19 @@ REST_S = 120.0
 BUS_QUIET_S = 5.0
 QUIET_ENDS_REST = True
 LOG_MAX = 256 * 1024        # car.log and read.log roll over to .1 past this
+# The car watch is kept in WATCH_FILE (under the store root) so a restart of this process, or of the comma, does not
+# lose a rest: the comma shuts itself down with the car off and its battery under 11.8 V (power_monitoring), and the
+# ignition then boots it, so the ignition-on edge after the rest is never seen. A record is taken up again only when
+# it can be trusted: this process back within WATCH_GAP_S of its last write, or the comma booted after it (the panda
+# powers it up on the ignition; BOOT_MARGIN_S before the boot counts as already on) and this process started within
+# BOOT_RESUME_S of the boot (later, the car may have been driven while it was not running: it is offroad only).
+WATCH_FILE = "car_watch.json"
+WATCH_BEAT_S = 10.0
+WATCH_GAP_S = 30.0
+WATCH_MAX_AGE_S = 7 * 24 * 3600.0
+WATCH_BEAT_OFF_MAX_S = 3600.0   # no heartbeat once the car has been off this long: the rest is long done
+BOOT_MARGIN_S = 15.0
+BOOT_RESUME_S = 300.0
 REST_HOW = "car off 2 min, then START twice, no brake"
 
 
@@ -174,8 +187,13 @@ class CarWatch:
   "awake_at_end", "ok"}), None when the ignition was already on at start. Bus silence only counts while the panda
   listens (power save off): with the transceivers off nothing is heard."""
 
-  def __init__(self, log=None):
+  def __init__(self, log=None, path: str | None = None, wall_offset: float | None = None):
+    """path: the record kept across restarts (None: memory only). wall_offset: the wall clock minus the monotonic
+    clock the feed uses, so offset + t is wall time and the offset itself is when the comma booted."""
     self.log = log or (lambda msg: None)
+    self.path = path
+    self.wall_offset = time.time() - time.monotonic() if wall_offset is None else wall_offset  # noqa: TID251
+    self.saved_at: float | None = None
     self.ign: bool | None = None
     self.off_since: float | None = None
     self.on_since: float | None = None
@@ -211,7 +229,9 @@ class CarWatch:
     if self.ign is None:
       self.ign = ign
       self.off_since, self.on_since = (None, now) if ign else (now, None)
-      self.log("watching: ignition " + ("on (rest not seen)" if ign else "off"))
+      if not self._resume(now, ign):
+        self.log("watching: ignition " + ("on (rest not seen)" if ign else "off"))
+      self._save(now)
     elif ign != self.ign:
       self.ign = ign
       if ign:
@@ -228,6 +248,8 @@ class CarWatch:
         self.listen_since, self.last_frame, self.quiet_after_s = None, None, None
         self.log("ignition off" + (", engine ran this cycle" if self.engine_ran else ""))
       self.engine_on, self.engine_ran = False, False
+      self._save(now)
+    self._beat(now)
     if self.ign:
       if engine is None:
         return
@@ -235,7 +257,9 @@ class CarWatch:
       if on != self.engine_on:
         self.log("engine started" if on else "engine stopped")
         self.engine_on = on
-        self.engine_ran = self.engine_ran or on
+        if on and not self.engine_ran:
+          self.engine_ran = True
+          self._save(now)
       return
     # off: listen for the bus going quiet
     if power_save is False:
@@ -255,6 +279,88 @@ class CarWatch:
       self.quiet_after_s = round(since - self.off_since, 1)
       self.log(f"bus quiet {self.quiet_after_s:.0f} s after off" if self.last_frame is not None else
                f"bus already quiet when listening began, {self.listen_since - self.off_since:.0f} s after off")
+      self._save(now)
+
+  # ---- the record across restarts
+  def _wall(self, t: float) -> float:
+    return self.wall_offset + t
+
+  def _save(self, now: float) -> None:
+    if self.path is None or self.ign is None:
+      return
+    since = self.on_since if self.ign else self.off_since
+    rec = {"ign": self.ign, "since": self._wall(since if since is not None else now), "seen": self._wall(now),
+           "quiet_after_s": self.quiet_after_s, "rest": self.rest, "engine_ran": self.engine_ran}
+    self.saved_at = now
+    try:
+      os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+      tmp = self.path + ".tmp"
+      with open(tmp, "w") as f:
+        json.dump(rec, f)
+      os.replace(tmp, self.path)
+    except OSError:
+      cloudlog.exception("epsflashd: car watch not saved")
+
+  def _beat(self, now: float) -> None:
+    if self.saved_at is not None and now - self.saved_at < WATCH_BEAT_S:
+      return
+    off = self.off_s(now)
+    if self.ign or (off is not None and off < WATCH_BEAT_OFF_MAX_S):
+      self._save(now)
+
+  def _load(self) -> dict | None:
+    if self.path is None:
+      return None
+    try:
+      with open(self.path) as f:
+        rec = json.load(f)
+      return rec if isinstance(rec, dict) and isinstance(rec.get("ign"), bool) else None
+    except (OSError, ValueError):
+      return None
+
+  def _resume(self, now: float, ign: bool) -> bool:
+    """At the first feed: take up the record a restart left, where it can be trusted. True when it logged why."""
+    rec = self._load()
+    if rec is None:
+      return False
+    try:
+      since, seen = float(rec["since"]), float(rec["seen"])
+    except (KeyError, TypeError, ValueError):
+      return False
+    wall, boot = self._wall(now), self.wall_offset
+    gap = wall - seen
+    if not (0 <= seen - since <= WATCH_MAX_AGE_S and 0 <= gap <= WATCH_MAX_AGE_S):
+      return False            # a clock that moved: trust nothing
+    quiet = rec.get("quiet_after_s")
+    if not ign:
+      if rec["ign"] or gap > WATCH_GAP_S:
+        return False          # the ignition may have come and gone unseen: this off period starts now
+      self.off_since, self.quiet_after_s = now - (wall - since), quiet
+      self.log(f"watching: ignition off for {wall - since:.0f} s (record {gap:.0f} s old)")
+      return True
+    if rec["ign"]:
+      if gap > WATCH_GAP_S:
+        return False          # the engine may have run while nobody watched
+      self.on_since, self.rest, self.engine_ran = now - (wall - since), rec.get("rest"), bool(rec.get("engine_ran"))
+      self.log(f"watching: ignition on (record {gap:.0f} s old): " + ("rested" if self.rested() else "NOT rested") +
+               (", engine ran" if self.engine_ran else ""))
+      return True
+    # off in the record, on now: the ignition came on unseen
+    if boot > seen:
+      if wall - boot > BOOT_RESUME_S:
+        self.log(f"watching: ignition on, comma booted {wall - boot:.0f} s ago: rest not seen")
+        return True
+      off_s, how = boot - BOOT_MARGIN_S - since, "comma booted"
+    elif gap <= WATCH_GAP_S:
+      off_s, how = seen - since, "restart"
+    else:
+      return False
+    off_s = max(off_s, seen - since)
+    ok = rest_ok(off_s, quiet)
+    self.rest = {"off_s": round(off_s), "quiet_after_s": quiet, "awake_at_end": None, "ok": ok, "resumed": how}
+    self.log(f"watching: ignition on after at least {off_s:.0f} s off ({how}, record {gap:.0f} s old): " +
+             ("rested" if ok else "NOT rested"))
+    return True
 
 
 class Daemon:
@@ -274,7 +380,7 @@ class Daemon:
     self.error: str | None = None
     self.rpm: tuple[float, float] | None = None     # (monotonic, rpm) of the last ENGINE_DATA
     self.rx0: int | None = None                     # the panda's bus 0 receive count, for the frames since
-    self.watch = CarWatch(self._car_log)
+    self.watch = CarWatch(self._car_log, path=os.path.join(store_root, WATCH_FILE))
     self.listening = False
 
   @staticmethod
