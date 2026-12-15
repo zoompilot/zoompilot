@@ -64,12 +64,14 @@ MAX_CYCLES = 90
 # programming session (NRC 0x22 to 10 02) with the engine running, and ours accepted it parked with the engine off.
 # A read-only backup needs the engine running or a charger (CHARGER_MV with the engine off; it takes 30-60 min and a
 # rested battery sags below the floor), and stops below the floor.
-# Erase floor 11.5 V: owner decision 2026-12-07, so a rested battery can try. A charger is still advised (the page
-# says so); the tester's EPS refused programming at 11.99 V with the engine off, cause not known yet. A dip during
-# the write leaves the unit in its boot, recovered by Finish install (emulated, never on a chip).
+# Erase floor 11.3 V: owner decision 2026-12-15 (11.5 V from 2026-12-07), so a rested battery can try: the owner's
+# car read 11.49-11.74 V with the ignition on and the engine off, and its EPS accepted programming then. A charger is
+# still advised (the page says so); the tester's EPS refused programming at 11.99 V with the engine off, cause not
+# known yet. A dip during the write leaves the unit in its boot, recovered by Finish install (emulated, never on a
+# chip).
 ERASE_NEEDS_ENGINE_OFF = True
 VOLTAGE_BACKUP_MV = 12000
-VOLTAGE_ERASE_MV = 11500
+VOLTAGE_ERASE_MV = 11300
 CHARGER_MV = 12500
 VOLTAGE_BACKUP_FLOOR_MV = 11500
 

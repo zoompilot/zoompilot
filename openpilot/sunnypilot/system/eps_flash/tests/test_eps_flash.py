@@ -293,19 +293,19 @@ class TestGates:
     ({"panda": {**OK_PANDA, "safety": 0}}, "flash safety mode"),
     ({"panda": {**OK_PANDA, "param": 0}}, "flash safety mode"),
     ({"volts": []}, "no battery voltage"),
-    ({"volts": [13600, 11490, 13600]}, "battery 11.49 V, need 11.5 V"),
+    ({"volts": [13600, 11290, 13600]}, "battery 11.29 V, need 11.3 V"),
   ])
   def test_each_gate(self, kw, text):
     g = gates(**kw)
     assert len(g) == 1 and text in g[0], g
 
   def test_erase_floor_is_the_owner_decision(self):
-    # 11.5 V (2026-12-07): a rested battery may try an erase with the engine off; below the floor never
-    assert S.VOLTAGE_ERASE_MV == 11500 and S.CHARGER_MV == 12500
-    rested = [12120, 11990, 12300]
+    # 11.3 V (2026-12-15): a rested battery may try an erase with the engine off; below the floor never
+    assert S.VOLTAGE_ERASE_MV == 11300 and S.CHARGER_MV == 12500
+    rested = [12120, 11490, 12300]          # the owner's car at its accepted 10 02 read 11.49 V
     assert gates(volts=rested, engine=False, engine_need="off") == []
-    assert gates(volts=[11600, 11490], engine=False, engine_need="off") == \
-      ["battery 11.49 V, need 11.5 V (charger on)"]
+    assert gates(volts=[11600, 11290], engine=False, engine_need="off") == \
+      ["battery 11.29 V, need 11.3 V (charger on)"]
 
   def test_erase_needs_the_engine_off(self):
     assert gates(engine=False, engine_need="off") == []
@@ -313,7 +313,7 @@ class TestGates:
     assert gates(engine=None, engine_need="off") == ["no engine signal yet"]
     # ignition off says ignition, not engine
     assert gates(engine=None, engine_need="off", panda={**OK_PANDA, "ignition": False}) == ["ignition off"]
-    assert gates(engine=False, engine_need="off", volts=[11300]) == ["battery 11.30 V, need 11.5 V (charger on)"]
+    assert gates(engine=False, engine_need="off", volts=[11200]) == ["battery 11.20 V, need 11.3 V (charger on)"]
 
   def test_backup_needs_the_engine_or_a_charger(self):
     b = {"min_mv": S.VOLTAGE_BACKUP_MV, "engine_need": "on_or_charger"}
