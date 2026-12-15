@@ -20,7 +20,6 @@ from opendbc.car import structs
 from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.sunnypilot.selfdrive.car.car_specific import ANGLE_EPS_DROP_WINDOW_FRAMES, CarSpecificEventsSP
 from openpilot.sunnypilot.selfdrive.car.card_ext import angle_eps_cause_name, fill_angle_eps
-from openpilot.sunnypilot.selfdrive.selfdrived.events_base import ET, AudibleAlert, VisualAlert
 from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import EVENTS_ZP
 
 EventName = log.OnroadEvent.EventName
@@ -196,18 +195,12 @@ class TestStateFaultAndCallGap:
     assert not any(drive(mazda_events(), car_state_sp(), steps))
 
 
-class TestAtLimitCue:
-  def test_raised_only_while_steering_at_the_limit(self):
+class TestAtLimitTelemetryOnly:
+  def test_at_limit_raises_no_event(self):
+    # AT_LIMIT is logged only; steerSaturated (the measured angle) is the one steering-limit alert
     car_events, cs_sp = mazda_events(), car_state_sp()
     cs_sp.zoompilot.angleEps.atLimit = True
-    on = [EventNameZP.angleEpsAtLimit in f for f in drive(car_events, cs_sp, [("none", "none", 5), ("notRunning", "none", 5)])]
-    assert all(on[:5]) and not any(on[5:])
-    cs_sp.zoompilot.angleEps.atLimit = False
-    assert not any(EventNameZP.angleEpsAtLimit in f for f in drive(car_events, cs_sp, [("none", "none", 5)]))
-
-  def test_soft_cue_is_silent(self):
-    alert = EVENTS_ZP[EventNameZP.angleEpsAtLimit][ET.WARNING]
-    assert alert.audible_alert == AudibleAlert.none and alert.visual_alert == VisualAlert.none
+    assert not any(drive(car_events, cs_sp, [("none", "none", 10)]))
 
 
 class TestPermanentCauses:
@@ -254,7 +247,7 @@ class TestPermanentCauses:
 
 @pytest.mark.parametrize("event", [EventNameZP.angleEpsNotSteering, EventNameZP.angleEpsStateFault,
                                    EventNameZP.angleEpsBuildOld, EventNameZP.angleEpsBuildNew, EventNameZP.angleEpsCalUnknown,
-                                   EventNameZP.angleEpsCalInvalid, EventNameZP.angleEpsProtocol, EventNameZP.angleEpsAtLimit])
+                                   EventNameZP.angleEpsCalInvalid, EventNameZP.angleEpsProtocol])
 def test_every_angle_event_has_an_alert(event):
   assert EVENTS_ZP[event]
 

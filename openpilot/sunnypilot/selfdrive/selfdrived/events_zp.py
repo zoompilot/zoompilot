@@ -247,17 +247,6 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.MID, VisualAlert.steerRequired, AudibleAlert.prompt, .2),
   },
 
-  # The EPS has been at its torque limit for about 0.3 s (0x6B3 AT_LIMIT, revision 3.0): the wheel may not turn as far
-  # as the plan asks. A soft cue only, no sound and no dash chime; steerSaturated still comes from the measured angle
-  # when the wheel falls 2.5 deg behind for steerLimitTimer, and outranks this.
-  EventNameZP.angleEpsAtLimit: {
-    ET.WARNING: Alert(
-      "Steering At Limit",
-      "",
-      AlertStatus.normal, AlertSize.small,
-      Priority.LOWEST, VisualAlert.none, AudibleAlert.none, .2),
-  },
-
   # The EPS found its own state corrupt and re-initialised (reason 13): steering resumes after the
   # re-arm. One frame per occurrence; the alert's duration keeps it up.
   EventNameZP.angleEpsStateFault: {
