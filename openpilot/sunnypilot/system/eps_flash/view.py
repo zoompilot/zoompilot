@@ -18,10 +18,11 @@ one with its percent, the next. One primary action per state, a secondary only f
 reads the EPS by itself when it opens and the daemon reads it again after every operation, so there is no read
 button. Detail (blocks, CRCs, erase counts, paths) is in the log.
 """
+import functools
 import re
 from typing import NamedTuple
 
-from openpilot.sunnypilot.system.eps_flash.session import STOCK_F188
+from openpilot.sunnypilot.system.eps_flash.session import STOCK_F188, load_releases
 
 TITLES = {
   "backup": "back up",
@@ -152,6 +153,20 @@ def gate_text(gates: list[str] | None, parts: int = 2, budget: int = TEXT_BUDGET
   return text
 
 
+@functools.cache
+def _release_names() -> tuple[dict, dict]:
+  # the numbered releases (V3 on); the first two, from before the numbering, keep "build 0A" / "build 0C"
+  rel = [r for r in load_releases() if re.fullmatch(r"V\d+(\.\d+)*", r.get("name") or "")]
+  return ({r["result_sha256"]: r["name"] for r in rel if r.get("result_sha256")},
+          {r["build"]: r["name"] for r in rel if isinstance(r.get("build"), int)})
+
+
+def release_name(sha: str | None = None, build: int | None = None) -> str | None:
+  """The release's own name (V5.1), as the releases list and the patch files call it."""
+  by_sha, by_build = _release_names()
+  return by_sha.get(sha or "") or (by_build.get(build) if isinstance(build, int) else None)
+
+
 def _ident(st: dict) -> dict:
   return st.get("identity") or {}
 
@@ -243,10 +258,13 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
   if fw == "angle":
     i = _ident(st)
     o = st.get("offers") or {}
-    sub = f"build {i['build']:02X}" if isinstance(i.get("build"), int) else short(i.get("image") or "")
+    now = release_name(i.get("result_sha256"), i.get("build"))
+    sub = now or (f"build {i['build']:02X}" if isinstance(i.get("build"), int) else short(i.get("image") or ""))
     if o.get("update"):
+      patch = o.get("patch") or {}
       to = o.get("update_to")
-      sub = short(f"{sub}, update to {to:02X}" if isinstance(to, int) else f"{sub}, update available")
+      to = release_name(patch.get("result_sha256"), to) or (f"{to:02X}" if isinstance(to, int) else None)
+      sub = short(f"{sub}, update to {to}" if to else f"{sub}, update available")
     return "Angle firmware", gate or sub
   if fw == "stock":
     # the backup lives only on the device until someone copies it off; say so until the install

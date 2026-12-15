@@ -1485,6 +1485,17 @@ class TestRestGates:
     assert d.snapshot()["car"]["ignition"] is True
 
 
+def test_the_page_names_releases_as_released():
+  v5 = {"where": "app", "f188": "KSD5+3210X+C+00", "modified": True, "recognized": True, "build": 18,
+        "result_sha256": "24c06ac3a230df0dc0bae04d8a3a9d646e0a591a7581f057142e5b1497a1595c"}
+  st = {"identity": v5, "gates_erase": [], "gates_backup": [],
+        "offers": {"update": True, "update_to": 19,
+                   "patch": {"result_sha256": "cedbe5c7e45751ba2728418f7c1aca81946921bae673f5edb8c6c5b306616df1"}}}
+  assert view.status(st) == ("Angle firmware", "V5, update to V5.1")
+  assert [view.release_name(build=b) for b in (16, 17, 18, 19)] == ["V3", "V4", "V5", "V5.1"]
+  assert view.release_name(build=10) is None          # before the numbering: "build 0A"
+
+
 class TestAutoRead:
   """The EPS answers only with the ignition on: with the page open, it is read again once the ignition is on."""
 
