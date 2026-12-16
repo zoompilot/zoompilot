@@ -9,6 +9,7 @@ from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsBigBut
 from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import DeviceLayoutMici
 from openpilot.selfdrive.ui.mici.widgets.button import BigCircleButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, BigDialog
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.cloud import CloudLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.cruise import CruiseLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.developer import DeveloperLayoutMiciSP
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.display import DisplayLayoutMici
@@ -97,11 +98,17 @@ class SettingsLayoutSP(OP.SettingsLayout):
     self._disable_offroad_btn.set_visible(lambda: ui_state.always_offroad)
 
     items = self._scroller._items.copy()
+    # zoompilot: firehose and sunnylink move into cloud (send a drive, sunnylink, firehose), which takes
+    # firehose's slot between software and developer. Upstream keeps no handle on that button, so it is found by
+    # its label; if a sync renames it, it just stays where it is and cloud goes at the end
+    fh = next((i for i, w in enumerate(items) if getattr(w, "text", "") == "firehose"), None)
+    firehose_btn = items.pop(fh) if fh is not None else None
+    cloud_panel = CloudLayoutMici(sunnylink_btn, firehose_btn)
+    cloud_btn = SettingsBigButton(tr("cloud"), "", gui_app.texture("../../sunnypilot/selfdrive/assets/icons_mici/cloud.png", 76, 56))
+    cloud_btn.set_click_callback(lambda: gui_app.push_widget(cloud_panel))
+    items.insert(len(items) if fh is None else fh, cloud_btn)
     for i, btn in enumerate(sp_buttons):
       items.insert(1 + i, btn)
-    # sunnylink sits right after software (base order: toggles, network, device,
-    # software, firehose, developer, shifted by the sp panels above)
-    items.insert(len(sp_buttons) + 4, sunnylink_btn)
 
     # front slots (only one ever visible at a time): exit-always-offroad, then enable-onroad
     items.insert(0, self._enable_offroad_btn_onroad)
