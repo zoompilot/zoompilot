@@ -381,7 +381,8 @@ class Updater:
       ["git", *nolfs, "reset", "--hard"],
       ["git", "clean", "-xdff"],
       ["git", "submodule", "sync"],
-      ["git", "submodule", "update", "--init", "--recursive"],
+      # Shallow, so a switch from a prebuilt (no submodules) doesn't clone their full history
+      ["git", "submodule", "update", "--init", "--recursive", "--depth", "1"],
       ["git", "submodule", "foreach", "--recursive", "git", "reset", "--hard"],
     ]
     r = [run(cmd, OVERLAY_MERGED) for cmd in cmds]
