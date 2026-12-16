@@ -78,6 +78,10 @@ class VCruiseHelperSP:
     self.reconcile_frames = 0
     self.reconcile_allowed = False
     self.reconcile_floor = False  # a - press dismissed a session: floor to the dash at settle
+    # An upward confirm on an ICBM car writes the limit into the setpoint before the ECU's dash
+    # is there; until it arrives the adoption is provisional and a dismiss undoes it
+    self.adoption_baseline_kph: float | None = None
+    self.adoption_target_kph = 0.
 
     # Plan/actuation regime, updated from longitudinalPlanSP + carControlSP each frame
     self.lp_source = LongitudinalPlanSource.cruise
@@ -140,6 +144,7 @@ class VCruiseHelperSP:
       return
     cloudlog.event("icbm activation", active=self.icbm_latch.active)
     self._clear_reconcile()
+    self.adoption_baseline_kph = None
     self.get_minimum_set_speed(self.is_metric)
     self.cruise_arbiter.set_icbm_active(self.icbm_latch.active)
 
@@ -211,16 +216,14 @@ class VCruiseHelperSP:
                    and self.icbm_state not in (IcbmState.increasing, IcbmState.decreasing)
                    and not self.cruise_arbiter.prompting)
       if regime_ok and dash_kph > 1:
-        self.v_cruise_kph = float(np.clip(round(dash_kph, 1), self.v_cruise_min, V_CRUISE_MAX))
-        self.v_cruise_cluster_kph = self.v_cruise_kph
+        self._set_setpoint(dash_kph)
 
     if self.reconcile_floor and not pressed and self.reconcile_frames <= 0:
       # After a decrement dismisses a session, only lower the baseline to the settled dash
       # value so the servo cannot undo the driver's request.
       self.reconcile_floor = False
       if not self.cruise_arbiter.prompting and dash_kph > 1:
-        self.v_cruise_kph = min(self.v_cruise_kph, float(np.clip(round(dash_kph, 1), self.v_cruise_min, V_CRUISE_MAX)))
-        self.v_cruise_cluster_kph = self.v_cruise_kph
+        self._set_setpoint(min(self.v_cruise_kph, dash_kph))
 
   def update_speed_limit_assist(self, is_metric, LP_SP: custom.LongitudinalPlanSP) -> None:
     self.cruise_arbiter.is_metric = is_metric
@@ -243,11 +246,37 @@ class VCruiseHelperSP:
     if not self.cruise_arbiter.applicable:
       return
 
+    v_cruise_prev = self.v_cruise_kph
     v_cruise_kph = self.cruise_arbiter.step(CS, enabled, self.v_cruise_kph, self.v_cruise_cluster_kph)
     if self.cruise_arbiter.adopted_this_frame:
       # the arbiter wrote the setpoint; on ICBM cars the ECU's own +1 from the confirm
       # press must not be re-adopted over it
-      v_cruise_kph = float(np.clip(round(v_cruise_kph, 1), self.v_cruise_min, V_CRUISE_MAX))
-      self.v_cruise_kph = v_cruise_kph
-      self.v_cruise_cluster_kph = v_cruise_kph
+      self._set_setpoint(v_cruise_kph)
       self._clear_reconcile()
+      if not self.cruise_arbiter.op_owns_setpoint and self.v_cruise_kph > v_cruise_prev:
+        self.adoption_baseline_kph = v_cruise_prev
+        self.adoption_target_kph = self.v_cruise_kph
+    elif self.adoption_baseline_kph is not None:
+      self._settle_adoption(CS, enabled)
+
+  def _set_setpoint(self, v_cruise_kph: float) -> None:
+    self.v_cruise_kph = float(np.clip(round(v_cruise_kph, 1), self.v_cruise_min, V_CRUISE_MAX))
+    self.v_cruise_cluster_kph = self.v_cruise_kph
+
+  def _settle_adoption(self, CS: car.CarState, enabled: bool) -> None:
+    """A dismiss before the dash reached a confirmed limit gives the confirm back: the setpoint
+    returns to max(pre-confirm setpoint, dash), which the reconciler's agreement check then
+    accepts, so the ECU's step from the press is followed. Left alone, the limit stays the
+    setpoint the servo walks the dash to, 7 mph over what the driver dialed (route 0000011c
+    t=1677.5). A curve-lowered dash falls back to the old baseline."""
+    dash_kph = CS.cruiseState.speedCluster * CV.MS_TO_KPH
+    if self.cruise_arbiter.last_intent == CruiseIntent.dismiss:
+      self._set_setpoint(max(self.adoption_baseline_kph, dash_kph))
+      self.adoption_baseline_kph = None
+      return
+    conv = 1. if self.is_metric else CV.KPH_TO_MPH
+    if not enabled or round(dash_kph * conv) >= round(self.adoption_target_kph * conv) \
+       or self.cruise_arbiter.state not in SESSION_ACTIVE_STATES:
+      # arrived, disengaged (the ECU's setpoint takes over), or the session moved on to a
+      # new limit's prompt: the driver's confirm stands
+      self.adoption_baseline_kph = None

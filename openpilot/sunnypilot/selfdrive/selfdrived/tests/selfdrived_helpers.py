@@ -27,7 +27,8 @@ def make_selfdrived(chestnut_present: bool = False, enabled: bool = False, mads_
   modelV2 and modelDataV2SP are writable and valid but not yet seen: the
   native block reads a board as failed only once a modelV2 it had has gone
   away, so each suite says when they arrive. The params answer as a device
-  that has loaded nothing.
+  that has loaded nothing; params_thread's copies of them (chestnut_loading,
+  chestnut_active) are what update_events reads.
   """
   sd = SelfdriveD.__new__(SelfdriveD)
   sd.sm = messaging.SubMaster(SERVICES)
@@ -42,6 +43,7 @@ def make_selfdrived(chestnut_present: bool = False, enabled: bool = False, mads_
   sd.params = Mock()
   sd.params.get_bool.return_value = False
   sd.params.get.return_value = None
+  sd.chestnut_loading, sd.chestnut_active = False, None
   sd.big_model_loading = sd.big_model_active = sd.big_model_failed = False
   sd.big_model_ready_t = 0.
   sd.enabled = enabled

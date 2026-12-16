@@ -1,0 +1,54 @@
+{
+ "format": "zoompilot-eps-releases/1",
+ "note": "Every angle image ever released, as hashes and names only (patch.release_entry). Never remove a line: an EPS still on an older release is recognised and updated from it. Each line's patch stays in patches/.",
+ "releases": [
+  {
+   "name": "angle 0A target",
+   "build": 10,
+   "cal_id": 62066,
+   "stock_sha256": "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c",
+   "result_sha256": "a2785ae31f5e344fe9c51e6dde5f0164855f422c8e62de67e6539dd5aeb58b8d",
+   "result_f188": "KSD5+3210X+C+00"
+  },
+  {
+   "name": "angle 0C r8q",
+   "build": 12,
+   "cal_id": 55970,
+   "stock_sha256": "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c",
+   "result_sha256": "c61a26eb52c19937ade9d68a16cfa600d071c02876b5072ffd858f9f2a34851c",
+   "result_f188": "KSD5+3210X+C+00"
+  },
+  {
+   "name": "V3",
+   "build": 16,
+   "cal_id": 5047,
+   "stock_sha256": "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c",
+   "result_sha256": "040128a6ae9e0d43a43f2aac51cb79b06d0e89455cae61b4526b1cbee01bf3eb",
+   "result_f188": "KSD5+3210X+C+00"
+  },
+  {
+   "name": "V4",
+   "build": 17,
+   "cal_id": 5047,
+   "stock_sha256": "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c",
+   "result_sha256": "36e29edb8c8a40b88a72fc0e3fbabe7dce34034f7f252dcaa83eb67aa4eb6ce8",
+   "result_f188": "KSD5+3210X+C+00"
+  },
+  {
+   "name": "V5",
+   "build": 18,
+   "cal_id": 5047,
+   "stock_sha256": "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c",
+   "result_sha256": "24c06ac3a230df0dc0bae04d8a3a9d646e0a591a7581f057142e5b1497a1595c",
+   "result_f188": "KSD5+3210X+C+00"
+  },
+  {
+   "name": "V5.1",
+   "build": 19,
+   "cal_id": 64144,
+   "stock_sha256": "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c",
+   "result_sha256": "cedbe5c7e45751ba2728418f7c1aca81946921bae673f5edb8c6c5b306616df1",
+   "result_f188": "KSD5+3210X+C+00"
+  }
+ ]
+}

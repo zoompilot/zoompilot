@@ -16,13 +16,14 @@ import numpy as np
 import raylib_nb as rl
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.ui.mici.onroad.status import status_fade
-from openpilot.selfdrive.ui.mici.onroad.torque_bar import TORQUE_ANGLE_SPAN, TorqueBar, arc_bar_pts
+from openpilot.selfdrive.ui.mici.onroad.torque_bar import TORQUE_ANGLE_SPAN, TORQUE_VIEW_W, TorqueBar, arc_bar_pts
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
-from openpilot.selfdrive.ui.sunnypilot.onroad.blendful import BLENDFUL_COLOR, FULL_BAR, BlendfulRenderer
+from openpilot.selfdrive.ui.sunnypilot.onroad.blendful import BLENDFUL_COLOR, BlendfulRenderer
 from openpilot.selfdrive.ui.sunnypilot.ui_state import UIStateSP
 from openpilot.sunnypilot.modeld_v2.blendful import LOOKAHEAD_TIME, MIN_LOOKAHEAD
 from openpilot.system.ui.lib.polygon import draw_polygon
+
+FULL_BAR = 1.0   # the push that fills the bar (blendful.py dropped it with the pill, sunnypilot #2172)
 
 BLUE = rl.Color(*BLENDFUL_COLOR, 255)
 IDLE = rl.Color(150, 160, 168, 255)  # the line with no nudge: grey, so a nudge stands out
@@ -31,7 +32,6 @@ COLOR_FULL = 0.2  # m of push for full color; sqrt, so a 5 cm push is already ha
 
 # TorqueBar._render keeps its geometry as locals: mirror any change to it here
 TORQUE_RADIUS = 1200  # px at scale 1
-TORQUE_VIEW_W = 476  # px, the camera view width its span is laid out for
 TORQUE_CENTER_SHIFT = 8  # px right of the view's middle
 TORQUE_OFFSET = 22  # px, its track's inner edge above the bottom of the view at rest; it only grows upward
 # the gauge, just under that track
@@ -58,14 +58,19 @@ def nudge_share(pull: float, full: float = COLOR_FULL) -> float:
 
 
 class BlendfulRendererZP(BlendfulRenderer):
-  """The line colored by the nudge; draw replaces the base's, so its readout box never shows."""
+  """The line colored by the nudge; draw replaces the base's."""
 
   def __init__(self, rect_relative: bool = False):
-    super().__init__(rect_relative=rect_relative)  # never readout=False: it also stops the push the color follows
+    super().__init__(rect_relative=rect_relative)
     self._line_color = IDLE
+    # the push the color follows; blendful.py dropped its own filter with the readout (sunnypilot #2172)
+    self._pull_display = FirstOrderFilter(0.0, 0.5, DT_MDL)
 
   def update(self, renderer, max_idx: int, *map_args) -> None:
-    super().update(renderer, max_idx, *map_args)  # the line, filters, trust and the fade
+    super().update(renderer, max_idx, *map_args)  # the line, trust and the fade
+    if ui_state.sm.updated['modelDataV2SP']:
+      blendful = ui_state.sm['modelDataV2SP']
+      self._pull_display.update(pull_at_lookahead(blendful.blendfulCurvature, ui_state.sm['carState'].vEgo))
     if not self._center_points.size:
       return
     nudge = nudge_share(self._pull_display.x)
@@ -116,7 +121,7 @@ class TorqueBarZP(TorqueBar):
     if not self._active:
       return
     # TorqueBar's circle, so the gauge runs parallel to its track and grows from the same middle
-    fade = self._torque_line_alpha_filter.x * (1 - status_fade.weight(UIStatus.DISENGAGED, UIStatus.LONG_ONLY))
+    fade = self._torque_line_alpha_filter.x * (1 - self._status.weight(UIStatus.DISENGAGED) - self._status.weight(UIStatus.LONG_ONLY))
     half_span = fade * TORQUE_ANGLE_SPAN * min(1.0, rect.width / (TORQUE_VIEW_W * self._scale)) / 2
     radius = TORQUE_RADIUS * self._scale
     center = np.array([rect.x + rect.width / 2 + TORQUE_CENTER_SHIFT, rect.y + rect.height + radius - TORQUE_OFFSET * self._scale],

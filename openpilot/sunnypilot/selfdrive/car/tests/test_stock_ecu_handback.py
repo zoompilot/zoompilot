@@ -61,6 +61,30 @@ class TestStockEcuHandBackGate:
     answer(params, RESTORED)
     assert hw.ready(started=True) and mgr.ready(started=True)
 
+  def test_a_joiner_withdrawing_leaves_the_request_open(self):
+    # manager's shutdown joined forced offroad's request, then the user powered back on
+    hw, params, _ = _gate()
+    hw.ready(started=True, hold_on_failure=True)
+    mgr = StockEcuHandBackGate(params, now=FakeClock())
+    mgr.ready(started=True)
+    mgr.reset()
+    assert params.get(REQUEST_KEY) == {"id": 1} and hw.pending
+    answer(params, RESTORED)
+    assert hw.ready(started=True, hold_on_failure=True)
+
+  def test_a_consumer_left_waiting_asks_again(self):
+    # forced offroad withdrawn (exit button) while manager's shutdown waits on the same request
+    hw, params, _ = _gate()
+    hw.ready(started=True, hold_on_failure=True)
+    mgr = StockEcuHandBackGate(params, now=FakeClock())
+    mgr.ready(started=True)
+    hw.reset()
+    assert params.get(REQUEST_KEY) is None
+    assert not mgr.ready(started=True)
+    assert mgr.pending and params.get(REQUEST_KEY) == {"id": mgr.request_id}
+    answer(params, RESTORED, mgr.request_id)
+    assert mgr.ready(started=True)
+
   def test_a_withdrawable_stop_holds_on_failure_until_late_recovery(self):
     gate, params, clock = _gate()
     gate.ready(started=True, hold_on_failure=True)
@@ -92,7 +116,7 @@ class TestStockEcuHandBackGate:
       assert not params.get_bool(FAILED_KEY)  # nobody answered: the radar's state is unknown
 
   def test_going_offroad_mid_wait_releases(self):
-    gate, params, _ = _gate()
+    gate, _, _ = _gate()
     assert not gate.ready(started=True)
     assert gate.ready(started=False)
     assert not gate.pending
@@ -196,3 +220,21 @@ class TestStockEcuHandBackServer:
     server.update_params()
     assert not _step(server, StockEcuState.RESTORING).stockEcuHandBack
     assert not server.started
+
+  def test_request_cleared_after_restored_keeps_the_assert(self):
+    # manager clears the record on the offroad transition before card exits (route 1a0: the
+    # teardown re-took the radar 0.2 s after restoring, and the next session's race faulted)
+    server, params = _server()
+    _step(server, StockEcuState.RESTORING)
+    _step(server, RESTORED)
+    params.remove(REQUEST_KEY)
+    server.update_params()
+    for _ in range(10):
+      assert _step(server, StockEcuState.STARTING).stockEcuHandBack
+
+  def test_request_withdrawn_after_failed_drops_the_assert(self):
+    server, params = _server()
+    _step(server, FAILED)
+    params.remove(REQUEST_KEY)
+    server.update_params()
+    assert not _step(server, StockEcuState.FAILED).stockEcuHandBack

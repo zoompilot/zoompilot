@@ -6,12 +6,15 @@ name: zoompilot tests
 # envelope to the panda's. And the suites that touch jetlink (the jetlink_repo submodule): its
 # adapter, the hooks in hardwared, selfdrived, manager and the model manager, and the UI that
 # shows it. Kept out of tests.yaml so upstream syncs stay clean.
+# The sync guard catches what an upstream sync breaks in fork code: names it removed or renamed
+# (ruff's undefined-name rules, an import of every module) and card's 100 Hz path. On 2026-12-12 a
+# sync shipped a card NameError and three UI crashes to a car on danger-next, which had no CI.
 
 on:
   push:
     branches:
-      - danger-unstable
       - develop
+      - unstable-danger
   pull_request:
   workflow_dispatch:
 
@@ -38,6 +41,42 @@ jobs:
         # ephemerally; libsafety is compiled by cffi at import, nothing needs the scons tree
         run: uv run --with pytest pytest -q opendbc_repo/opendbc/car/mazda/tests opendbc_repo/opendbc/safety/tests/test_mazda.py
           opendbc_repo/opendbc/sunnypilot/car/tests/test_params_int_fields.py
+
+  sync-guard:
+    name: sync guard (undefined names, imports, card)
+    runs-on: ubuntu-24.04
+    env:
+      PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/jetlink_repo
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./tools/op.sh setup
+      - name: Undefined and shadowed names
+        run: uv run ruff check --select F821,F811,F822,F823 openpilot opendbc_repo/opendbc
+      - name: Install raylib headless dependencies
+        run: sudo apt-get install -y --no-install-recommends libgles2 libegl1
+      - name: Cache SCons
+        uses: actions/cache@v4
+        with:
+          path: /tmp/scons_cache
+          key: scons-guard-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: |
+            scons-guard-${{ runner.os }}-${{ runner.arch }}
+      - name: Build openpilot
+        run: scons -j"$(nproc)"
+      - name: Import every module
+        env:
+          RAYLIB_BACKEND: headless
+        run: uv run python tools/scripts/import_check.py
+      - name: card and Mazda interfaces
+        run: |
+          failed=0
+          uv run --with pytest pytest -q -p no:cacheprovider openpilot/selfdrive/car/tests/test_card_smoke.py || failed=1
+          uv run --with pytest pytest -q -p no:cacheprovider openpilot/selfdrive/car/tests/test_car_interfaces.py -k MAZDA || failed=1
+          exit "$failed"
+      - name: tizi onroad and settings UI
+        env:
+          RAYLIB_BACKEND: headless
+        run: uv run --with pytest pytest -q -p no:cacheprovider openpilot/selfdrive/ui/sunnypilot/tests/test_tizi_settings.py
 
   jetlink:
     name: jetlink adapter, hook and UI tests

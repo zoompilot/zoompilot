@@ -48,8 +48,12 @@ def make_ci():
   return CI
 
 
-def make_lac(cls, mazda=False, friction=0.0):
-  return cls(make_cp(mazda, friction), custom.CarParamsSP.new_message().as_reader(), make_ci(), DT)
+def make_lac(cls, mazda=False, friction=0.0, wheel_stop=True):
+  """wheel_stop=False: the Mazda tune without its stop prediction, for tests of what it changes."""
+  lac = cls(make_cp(mazda, friction), custom.CarParamsSP.new_message().as_reader(), make_ci(), DT)
+  if not wheel_stop:
+    lac.extension._wheel_stop = None
+  return lac
 
 
 def make_cs(v_ego=15.0, lat_accel=0.0, pressed=False):

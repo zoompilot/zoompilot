@@ -357,11 +357,66 @@ the bits through 9 of 11 decel overrides (`analyze_gas_override.py`, 576 stock s
 
 ### Stock forward collision display
 
-CAM_EMPTY (0x21d) leaves its idle 0x7f status only while the camera is actively showing the
-collision display (route 0000004d t+213; zero episodes in 50 h of stock cruising), so
-`stockFcw` is derived from it together with the DBC-named CAM_PEDESTRIAN warning bits. Upstream
-maps no alert to stockFcw for Mazda. `stockAeb` stays unmapped because no candidate signal has
-ever activated.
+`stockFcw` takes the DBC-named CAM_PEDESTRIAN warning bits (PED_WARNING, BRAKE_WARNING).
+
+CAM_EMPTY (0x21d) is not a warning, though it was read as one until 12-14. It leaves its idle 0x7f
+for any close object ahead in drive, byte 0 counting down with the range (0x51 to 0x47 creeping
+up to a garage wall), and is back to 0x7f on the shift to reverse. Stock cruising never sets it,
+which is why 50 h of it showed nothing; parking does, and every garage "BRAKE!" in
+a96a55132ec522c9/00000115 and 00000117 was 0x21d alone, at 1.1 to 1.5 m/s.
+
+`stockFcw` also takes the radar's pre-collision warning: CRZ_CTRL FCW_DISPLAY (46|4) = 3 with
+FCW_ALARM (51|4) = 7 or 8, the Mazda 6 radar's warning values. In about 100 h of logs (the 81 h
+stock corpus and drives 000001a5 to 000001a9) it came 5 times, 0.05 to 1 s each, at 9 to 15 m/s,
+with cruise on or off and the driver or ACC braking right after; the two fields never moved
+alone. 46|4 is 7 on every cruise cancel and 51|4 is 1 for the hands-off echo and 6 with the
+disengage alert, so neither alone is the warning.
+
+`stockAeb` is the radar's emergency braking (CRZ_INFO SBS_DECEL_LEVEL 7|6 or SBS_ACTIVE 53, the
+Mazda 6 radar's fields) or the camera's brake request (CAM_PEDESTRIAN BRAKE_REQUEST, byte 0 bit 3,
+which the Mazda 6 brake ECU reads). None of them was ever set in any log, so the mapping rests on
+the firmware. The radar is not read under the teardown, which silences it.
+
+Upstream shows nothing for stockFcw. On a Mazda it raises openpilot's own FCW alert ("BRAKE! Risk
+of Collision", car_specific.py), since the radar's warning comes with no model or planner warning
+beside it (route 000001a8 t=416.4). stockAeb shows upstream's "BRAKE! Stock AEB" alert. Neither
+disengages or changes the braking.
+
+### The car's emergency braking under the race
+
+The race leaves the car's own emergency braking in charge. The camera's brake request has its own
+frame (0x25D), which the panda never touches. The radar's rides in CRZ_INFO itself, outside
+ACCEL_CMD: on the Mazda 6 radar (GHP9-67Y10) it is a deceleration level (7|6: -2.5, -3.5, -4.0 or
+-6.5 m/s2), two stage flags (20|3, 46|3) and an active flag (53), and the ADVICS brake ECU
+(GMD7-437AS) reads them directly. That ECU takes the newest CRZ_INFO every 3 ms and drops one whose
+counter repeats the last, so under the race it brakes on the panda's frame, never the radar's.
+
+So a radar frame that is not plain cruise is an emergency to the race (`mazda_radar_frame_acc_only`
+in mazda.h). The race frame then keeps every radar byte except the counter and the accel, and sends
+the harder of openpilot's and the radar's accel. Its checksum is the radar's own, moved by exactly
+the bytes that changed, so bits the checksum function was never verified on keep whatever sum the
+radar gave them. The race keeps running rather than stepping aside, because stepping aside costs the
+radar's first frame (a counter repeat) at the worst moment. The hand-back after openpilot stops
+sending lasts as long as the emergency does.
+
+The harder accel matters because the radar can lag. Route 000001a8 t=416.4 (2026-12-11) is the
+radar's pre-collision warning (CRZ_CTRL 46|4 = 3 and 51|4 = 7, the same values as the Mazda 6
+radar's warning) during a hard stop. Its own cruise command still asked for +0.5 m/s2: it had not
+acquired the stopped car. openpilot braked at -2.4, and the brake request and the brake ECU's reply
+stayed on through both warning windows. CRZ_INFO stayed plain cruise throughout: the warning stage
+alone does not touch it.
+
+A disengage of openpilot's own (a fault, a lockout) no longer cancels cruise while the cruise brake
+is on (`CS.friction_braking`). The radar's command takes the PCM back and the car keeps braking as
+stock MRCC would until the brake is done, then the cancel goes. Under the radar teardown the cancel
+is unchanged, and the teardown disables AEB by design (the radar is in its programming session).
+
+Every ACC-active CRZ_INFO the CX-5's radar (K131) sent in 81 h of stock logs and in drives
+000001a5 to 000001a9 was plain cruise, in three patterns: cruising, holding a stop, and the release
+pulse. The firmware evidence is the Mazda 6's, not the CX-5's: the CX-5's brake ECU answers in
+0x21E with different timing (BRAKE_ACTIVE falls a median 31 ms after the request, not 108 ms), so
+the family is the same and the code may not be. Static analysis notes: mazda_re
+`radar/aeb_under_race_2026-12-11.md`, `dsc_2026-12-11/advics_cruise_brake.md`.
 
 ## CRZ_INFO checksum
 
@@ -412,6 +467,85 @@ as-is. Nothing in the machine latches; `holding` is recomputed every frame.
 `AccelShaper` (also in `longitudinal.py`) turns the plan into the CRZ_INFO command: the release
 ramp and breakaway below, the slew, ceiling, build and lift limits, then the hold's own commands.
 The controller only feeds it and sends the result.
+
+### Following gap
+
+The car reports the wheel's distance setting (`carStateSP.zoompilot.stockGapBars`, 1 closest), and
+the planner follows at the gap stock MRCC keeps for it (`stock_follow.py`, `MAZDA_GAPS`, from 29.6 h
+of stock drives: radar lead, speeds within 0.5 m/s, |aEgo| < 0.25, held 3 s). Each gap is a time on
+top of stock's 4 m stop: 1 bar 1.36 to 0.97 s (closing up with speed), 2 bars 1.28 s, 3 bars 1.77 s,
+4 bars 2.25 s, never under 0.95 s.
+
+The solver adds its own 6 m stop distance instead, so the table alone follows 2 m farther back than
+stock, which it did from c3b106c763 (route 000001a8 on). `stock_gap.py` gives the 2 m back as a
+follow time, `t - room / v`, so the steady gap is stock's `4 m + t * v`. As a time it shrinks with
+the planned speed, so a planned stop still ends 6 m back and `radar_stop` alone decides the last
+2 m. The room is also the buffer against a wrong, farther radar match, so it is earned only where
+both sensors agree on every lead:
+
+- radar matched, seen by the camera, and the radar no more than max(2 m, 10% of dRel) farther than
+  the camera. The camera's range error grows with distance: on 000001aa/ab the radar read a median
+  1.3 m and a p90 2.8 to 4.7 m farther at 20 to 60 m; 10% is well inside radard's 25% match window.
+- a radar dropout or a disagreement on the same track holds it 1 s (p90 dropout 1.0 s); another
+  track that disagrees drains it at once.
+- the car and every lead above 6 m/s, fading out to nothing at 3 m/s, so a slow or stopped lead
+  is followed and stopped for exactly as before.
+
+It earns at 0.5 m/s and drains at 1 m/s, never in one step, and radar_stop's room counts against
+it. Replayed over 000001aa/ab steady following it averages 1.66 of the 2 m (all of it 70% of the
+time). In the maneuver simulator steady following sits 2.0 m closer at every setting and speed, a
+stopped car is approached identically, and a lead braking to a stop ends within 0.08 m of the old
+stop with peak braking within 0.07 m/s2. Logged as `longitudinalPlanSP.zoompilot.stockGapTFollow`
+and `stockGapRoom`.
+
+While following, experimental mode's own plan is in charge 34 to 60% of the time on these drives
+(planner takes the lower of it and the lead MPC), so the setting's gap is the closest the car
+follows; the model often keeps more.
+
+### Stop distance
+
+Stock MRCC stops a median 3.9 m behind a lead (51 logged stops); upstream stops 6 m behind every
+lead. The planner stops 4 m behind a lead only in stop-and-go creep where both sensors vouch for it,
+and keeps upstream's 6 m otherwise (`radar_stop.py`, table `STOCK_STOP_DISTANCE` in
+`stock_follow.py`; other brands get nothing until their stock stop is measured). The 2 m belongs to
+one lead and needs every check to hold:
+
+- radard matched it to a radar track and the camera sees it (`modelProb > 0.5`). radard's low speed
+  override can hand the planner a radar track the camera never confirmed; it earns nothing.
+- the radar puts it less than 2 m farther than the camera (`AGREE_TOL`). radard accepts a match
+  within max(5 m, 25%) of the camera, so a match to a farther object would otherwise spend the room
+  the 2 m takes. Over 97 h of logs the radar reads a median 0.2 m farther than the camera under
+  15 m; 99.5% of engaged frames below 3 m/s pass.
+- it stays the same radar track. A new track drains what the old one earned before earning any
+  (about 9 track changes an hour on the same car within 20 m, 10 to another object).
+
+It is earned only at a walk, two ways. Behind a moving lead: between 0.3 and 3 m/s (`CREEP_SPEED`),
+at 1 m/s, closing on the lead slower than 1 m/s and braking no harder than 1 m/s2. Behind a stopped
+lead: rolling in at the end of the stop, between 0.3 and 1.5 m/s (`ROLL_IN_SPEED`), at 2 m/s, and
+only while the lead is more than 1 m past the 4 m point (`ROLL_IN_MARGIN`), so a stop already running
+close is never let in further. The car never moves off a standstill for it. At 3 m/s and above it
+fades out at 1 m/s, so every approach from speed starts from 6 m. It holds at a standstill and is
+lost at 4 m/s on a failed check, never in one step.
+
+So a stop from speed is upstream's until the car is down to a walk, and then rolls in to about 4 m
+(4.3 to 4.4 m in the maneuver simulator, where upstream's stop ends 4.9 to 5.0 m). Replayed over 97 h
+of logs, no stop earns any room above 1.5 m/s while braking harder than 1 m/s2. Upstream slows
+through 1.5 m/s 6.9 to 8.1 m behind a stopped lead in the simulator, so the 1 m margin only bites on
+a stop that already overshot. The solver keeps upstream's `STOP_DISTANCE`; the 2 m moves the lead's
+obstacle back (`stop_bonus` in `long_mpc.update`), which also lowers the danger term's standstill
+margin from 4.5 to 2.5 m behind an agreed lead.
+
+The first version (c3b106c763) earned the 2 m at any speed above 0.3 m/s. On route 000001a8
+(2026-12-11, t=416) the radar matched a stopped car only at 17 m, with the car at 7.4 m/s and
+braking at 2.4 m/s2 on the camera's lead. The 2 m arrived over the last 2 s of the stop, the
+planner eased off, and the car stopped 2.5 m behind it. The dash showed the radar's emergency brake
+warning as it found the car; the only rare CAN bits in that window are CRZ_CTRL byte 6's three low
+bits with byte 5 0x18, pulsing for 2 s from the match, so they are most likely that warning. Over 97 h that
+version earned at least 1 m while braking harder than 1 m/s2 in 211 of 594 stops.
+
+Tried and rejected: 4 m for every radar-matched lead with camera-only leads offset back to 6 m
+(a547f904d8). The offset lived in the solver's `reset()`, which a failed solve calls, the low speed
+override's radar-only leads earned it, and it applied to every brand.
 
 ### Body hold and the relax
 
@@ -669,6 +803,108 @@ Honda Nidec caps accel by speed in its carcontroller the same way (`NIDEC_MAX_AC
 rate limits the PCM command, and sunnypilot's Hyundai tune runs a jerk-limited integrator in
 the carcontroller; shaping at the wire keeps the shared planner byte-identical to upstream.
 
+### What the PCM does with the command, and the brake release
+
+Read from the Denso PW8G engine firmware (2025 CX-5, same CAN interface) and checked on our own
+Mitsubishi PX2G car over 11 h of logs (427 stock MRCC segments, 240 alpha long); write-up in the
+research repo, `notes/mazda_re/reports/pcm_PW8G_cruise.md`.
+
+- The PCM clamps the request at +2.0 m/s2 and otherwise passes it straight to its torque
+  calculation: no filter, no rate limit, sampled every 50 ms. `ACCEL_MAX` is the car's own limit.
+- It feeds forward mass, road load and an estimated grade (a disturbance observer bounded to
+  -5.0 / +1.4 m/s2, slewed 2 m/s3). That is why the port runs no integrator and no pitch term.
+- The radar never talks to the brakes. The PCM asks the DSC, in CRZ_EVENTS (0x21F): a brake
+  request bit (`BRAKE_REQUEST`) and the request it forwards (`ACCEL_REQUEST`, 13 bits). The bit
+  sets once the command is 0.15 under what coasting gives (a median command of -0.33) and clears
+  once it is 0.3 over (+0.15 to +0.17 on the flat, about +0.2 at 5 to 13 m/s). The DSC answers in
+  0x21E (`BRAKE_ACTIVE`) a median 0.54 s later, 0.34 s at best: that is the brake dead time the
+  maneuver reports measured, and neither radar nor openpilot can shorten it.
+- While the DSC brakes, the forwarded request is slewed -4.0 / +7.0 m/s3. Our
+  `ACCEL_WINDDOWN_LIMIT` of -10 only shapes the first frames before the bit sets.
+- While the DSC reports active the PCM holds the engine at fuel cut. The car then cannot give
+  less than coasting: a held command of -0.05 reads -0.21 m/s2 at 13 to 20 m/s, and -0.15 reads
+  -0.38 at 6 to 13 m/s.
+
+The last point is the one the port acts on. Coming off the brakes, the car keeps coasting down
+until the command passes the release threshold. Stock's radar ramps through it; our plan often
+settles just under it. In 113 engaged minutes the plan was at zero or above with the brake bit
+still set 132 times, half of them for over 0.37 s, a tenth for over 1.45 s and the longest 6.6 s,
+the car reading -0.06 m/s2 against a plan of +0.15.
+
+So when the plan is at zero or above, the car is moving and the DSC still reports braking
+(`CS.friction_braking`: both bits), `AccelShaper` walks the command up at
+`ACCEL_BRAKE_RELEASE_RAMP` (1.5 m/s3) to at most `ACCEL_BRAKE_RELEASE_MAX` (0.45 m/s2, the p90 of
+the command at which the bit cleared at town speeds and under the 5>4 kickdown point) until the
+DSC lets go, then returns to the plan at the lift rate. One attempt lasts at most
+`ACCEL_BRAKE_RELEASE_T` (0.75 s). A plan that still asks to slow is left alone: the PCM's
+hysteresis between -0.33 and the release is what keeps the brakes from chattering.
+
+Under the race the release follows the DSC's report more closely. The PX2G firmware
+(`mazda_re/modules/pcm/brake_path_2026-12-11`) shows that while 0x21E BRAKE_ACTIVE is set the PCM
+clamps its disturbance term to -1.0, which holds the engine at fuel cut, and that BRAKE_REQUEST
+drops one frame after BRAKE_ACTIVE falls, with torque back at once (0 of 15 logged clears came from
+the PCM while the DSC braked). So the walk down at the lift rate was throttle after the brakes were
+off. Under the race:
+
+- The walk stops at `ACCEL_BRAKE_RELEASE_V` by speed: 0.45 up to 7 m/s, 0.35 at 10, 0.27 at 15 and
+  0.23 from 20. These are the p90 of the forwarded command at the moment the DSC let go, over 196
+  openpilot let-gos with the command above 0 (1,566 openpilot segments scanned; the old 0.45 cap
+  was touched 3 times). About half of all let-gos, stock and openpilot alike, come with the command
+  still below 0: the DSC often lets go by itself.
+- The frame the DSC lets go the command drops back to where the plan's own shaping would have had
+  it. The shaping runs underneath the release for that purpose.
+- With no surge to fear, an attempt lasts up to `ACCEL_BRAKE_RELEASE_T_RACE` (1.5 s), past 92 to 97%
+  of logged releases.
+
+The teardown keeps the original behaviour. On the car
+pending.
+
+### The brake dead zone
+
+The PCM asks the DSC to brake once the cruise request is 0.15 m/s2 under what the car makes
+coasting in its gear on this road (PX2G firmware, `mazda_re/modules/pcm/brake_path_2026-12-11`,
+section 1). Between that coast line and the brake start a request changes nothing: the engine is
+already at its minimum and no brake is asked for. A plan that eases down through the band at
+-0.5 m/s3 spends 0.3 s in it.
+
+The DSC then brakes only once the request is clearly under what the car is already doing, not on a
+timer after the PCM's brake request. On route 000001b1 (2026-12-11, the first drive that logs the
+coast line) it started braking 0.33 to 5.1 s after the brake request, a median 1.3 s over 10 starts,
+where the research expected 0.34 to 0.58 s. The quick ones (0.33 to 0.38 s) came with the car
+slowing 0.3 to 1.0 m/s2 less than asked; the 4.9 and 5.1 s waits came with engine braking and a
+6-to-5 downshift already giving within 0.06 of the request, so nothing more was needed. That is the
+rule the Mazda 6 DSC firmware shows (brake only when the request is under measured accel, 0.1
+deadband). The 1.9 s wait at segment 7 +6.1 s fits it too: for 1.6 s the request sat within about
+0.1 of what the car did coasting, and the brakes came on 0.3 s after the plan switched to a lead and
+the request fell away. Across 1,288 brake requests while moving (stock MRCC 618, older openpilot 626,
+race 44) the DSC answers a request that falls clearly under measured accel in a median 0.31 to 0.32 s
+(p90 0.44 to 0.49 s) in every class, and waits over 1 s on 23% of stock's requests and 29 to 34% of
+openpilot's, mostly with the request at what the car already does. Flat, shallow requests wait
+longest; requests under -0.6 m/s2 get the brakes in a median 0.32 s.
+
+The coast line is the PCM's vehicle model, not a table: fuel-cut engine drag (fitted at -30 Nm;
+-8 Nm below 1150 rpm, one event) through the gear and final drive, less road load, over the
+effective mass, faded to 0 between 20 and 2 km/h and low-passed 100 ms, less the PCM's disturbance
+term, modelled as the accelerometer (0x78) less the wheel accel, low-passed 0.5 s and held through
+DSC braking and gear shifts and the 2 s after. Replayed against 11 segments it agrees with the
+PCM's brake request on 98.5% of engaged frames, places 15 of 15 brake starts within 1 s, and puts
+the start threshold within 0.04 m/s2 at the median and 0.14 at p90 of the logged one. That fit is
+in-sample: the 12 driving starts it was tuned on are the ones it was checked on.
+
+So under the race opendbc's `coast.py` computes the line every frame and the fork logs it as
+`carStateSP.zoompilot.coastModel` (coast, brakeLine, grade, gear, fuel cut, observer held). The
+controller does not use it. On 000001b1 the logged line matched an offline replay of `coast.py`
+exactly, but missed the PCM's brake starts by a median 0.105 m/s2 (p90 0.18, 12 starts, no false
+starts): about 0.1 too low on the flat in 6th at 1500 to 1600 rpm, where the PCM behaves as if
+the engine is firing rather than in fuel cut, and about 0.17 too high downhill, where the PCM's
+disturbance observer reads less than the accelerometer grade.
+
+On hold: stepping the command across the band in one or two frames when the plan's trajectory
+stays under the brake line. With the DSC waiting for the request to fall under measured accel, a
+step only sets the PCM's brake request sooner; the brakes come on no sooner unless the step asks
+for more than the plan. A brief dip must never step either: it would start a brake episode that
+needs the release, and re-arm the PCM's 3 s window after one.
+
 ### The resume button
 
 Under openpilot longitudinal the hold is released in-protocol (stop bits drop, RESUME_UNLATCHING
@@ -824,6 +1060,11 @@ the dash lane indicators, so those two stay zeroed.
 | `ACCEL_LIFT_LIMIT` | -2.0 m/s3 | stock throttle lift <= 40 raw per frame in 99.98% of falling positive frames | 158 stock routes |
 | `ACCEL_CEILING_V` | 2.0, 2.0, 0.95, 0.85, 0.65 m/s2 at 0, 11, 14, 18, 25 m/s | `ACCEL_MAX` in town (+2 maneuver never crossed at stock's 1.45); from 14 m/s stock accelerating command p99, 14 m/s eased from 1.05 after 4>3 kickdowns near 3000 rpm (2026-10-31) | 158 stock routes |
 | `ACCEL_WINDDOWN_LIMIT` | -10.0 m/s3 | clips only p99.9+ steps | reporter's route |
+| `ACCEL_BRAKE_RELEASE_MAX` | 0.45 m/s2 | command at which the PCM's brake request cleared, p90 at 5.5 to 13 m/s (0.28 at 13 to 22) | 240 alpha-long segments |
+| `ACCEL_BRAKE_RELEASE_RAMP` | 1.5 m/s3 | reaches the flat-road threshold (0.17) from zero in 0.11 s | same |
+| `ACCEL_BRAKE_RELEASE_T` | 0.75 s | ramp to the ceiling plus the DSC's answer | same |
+| `ACCEL_BRAKE_RELEASE_V` | 0.45, 0.35, 0.27, 0.23 m/s2 at 7, 10, 15, 20 m/s | race only: p90 of the command at the DSC's let-go | 196 openpilot let-gos, 1,566 segments |
+| `ACCEL_BRAKE_RELEASE_T_RACE` | 1.5 s | race only: past 92 to 97% of releases | same |
 | `stopAccel` | -1.0 m/s2 | stock hold raw -1024 | corpus |
 | `longitudinalActuatorDelay` | 0.5 s | friction brake -0.5 m/s2 at 0.75-0.85 s after any step | 0000005f maneuvers, 4 stock steps |
 | `HOLD_PERIOD` | 0.1 s | CRZ_BTNS 10 Hz, 99 to 101 ms for 95% of 7.2k gaps | 0b |

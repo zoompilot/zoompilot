@@ -1,4 +1,4 @@
-Version 0.11.4 (2026-XX-XX)
+Version 1.0 (2026-12-15)
 ========================
 * Autospeed
   * On supported cars, openpilot will intelligently decide what speed to drive based on the scene, including:
@@ -6,12 +6,10 @@ Version 0.11.4 (2026-XX-XX)
     * slowing down for curves
     * adjusting speed based on surrounding traffic
   * This behavior was previously available with openpilot's "Experimental mode", but is now out of beta and always enabled
-  * With openpilot deciding which speed to drive, the car's cruise speed is treated as a maximum speed openpilot will not exceed
-
-Version 0.11.3 (2026-11-20)
-========================
-* New driver monitoring model
-* comma four UI updates
+  * With openpilot deciding the speed to drive, the set speed is treated as a maximum speed openpilot will not exceed
+* Driving personalities retuned to be more distinct
+* Always-on sleep detection
+* Improved comma four UI
 * Romanian translation thanks to adriantabirta!
 
 Version 0.11.2 (2026-10-14)

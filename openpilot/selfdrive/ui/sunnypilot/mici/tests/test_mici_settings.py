@@ -238,10 +238,11 @@ class TestSubPanelSelfRefresh:
 
 
 class TestSteeringLayoutBadges:
-  def test_bsm_badge_hidden_when_auto_lane_change_cannot_feed_it(self, params):
+  def test_bsm_badge_hidden_when_auto_lane_change_cannot_feed_it(self, params, monkeypatch):
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.steering import SteeringLayoutMici
     from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AutoLaneChangeMode
 
+    monkeypatch.setattr(SteeringLayoutMici, "_car_has_bsm", staticmethod(lambda: True))
     layout = SteeringLayoutMici()
     params.put_bool("AutoLaneChangeBsmDelay", True, block=True)
 
@@ -249,9 +250,62 @@ class TestSteeringLayoutBadges:
                            (AutoLaneChangeMode.OFF, False), (AutoLaneChangeMode.THREE_SECONDS, True)]:
       params.put("AutoLaneChangeTimer", mode, block=True)
       layout._update_state()
-      shown = "bsm-delay" in (layout._lane_change_btn._badge_labels or [])
+      shown = "bsm" in (layout._lane_change_btn._badge_labels or [])
       assert shown is expected, f"mode {mode}: badge shown={shown}"
       assert params.get_bool("AutoLaneChangeBsmDelay"), "badge suppression must not clear the param"
+
+    # a car without BSM never shows it, even in an auto mode
+    monkeypatch.setattr(SteeringLayoutMici, "_car_has_bsm", staticmethod(lambda: False))
+    layout._update_state()
+    assert "bsm" not in (layout._lane_change_btn._badge_labels or [])
+
+
+  def test_nudge_under_badges_and_gating(self, params, monkeypatch):
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.steering import SteeringLayoutMici
+    from openpilot.selfdrive.ui.ui_state import ui_state
+    from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AutoLaneChangeMode
+    monkeypatch.setattr(ui_state, "is_metric", False)
+
+    layout = SteeringLayoutMici()
+    params.put("AutoLaneChangeTimer", AutoLaneChangeMode.ONE_SECOND, block=True)
+    params.put("AutoLaneChangeNudgeUnderSpeed", 45, block=True)
+    params.put_bool("AutoLaneChangeNudgeUnder", True, block=True)
+    btn = layout._lc_nudgeless_btn
+
+    # only the lane change panel updates while it is open: the steering layout underneath does not
+    render(layout._lc_view)
+    assert btn.enabled and btn._badge_labels[:2] == ["1 s", "nudge <45"]
+    layout._update_state()
+    assert layout._lane_change_btn._badge_labels[:2] == ["1 s", "nudge <45"]
+
+    # tapping nudge greys the nudgeless entry in the same panel, with no parent update
+    layout._lc_mode._store(1)
+    render(layout._lc_view)
+    assert not btn.enabled and btn._disabled
+    assert params.get_bool("AutoLaneChangeNudgeUnder"), "the stored choice survives"
+
+    layout._lc_mode._store(2)
+    render(layout._lc_view)
+    assert btn.enabled and params.get("AutoLaneChangeTimer") == AutoLaneChangeMode.ONE_SECOND
+
+
+class TestAlcModeToggle:
+  def test_every_delay_reads_nudgeless(self, params):
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.steering import AlcModeToggle
+    for raw, label in [(-1, "off"), (0, "nudge"), (1, "nudgeless"), (3, "nudgeless"), (5, "nudgeless")]:
+      params.put("AutoLaneChangeTimer", raw, block=True)
+      assert AlcModeToggle("t").value == label
+
+  def test_nudgeless_restores_the_delay(self, params):
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.steering import AlcModeToggle
+    params.put("AutoLaneChangeTimer", 4, block=True)
+    w = AlcModeToggle("t")
+    w._store(1)
+    assert params.get("AutoLaneChangeTimer") == 0
+    w._store(2)
+    assert params.get("AutoLaneChangeTimer") == 4, "back to nudgeless keeps the 2 s delay"
+    w._store(0)
+    assert params.get("AutoLaneChangeTimer") == -1
 
 
 class TestBlinkerPauseMici:
@@ -523,6 +577,25 @@ class TestSubtitleAreaRenders:
     btn.set_badges([(f"badge-{i}", "on") for i in range(8)])
     render(btn)
 
+  def test_overflow_collapses_to_plus_n(self, params):
+    # rows past the subtitle area used to stack up over the title; the excess becomes a "+N" pill
+    from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import BADGE_GAP, badge_rows, fit_badge_rows
+    labels = [f"badge-{i}" for i in range(8)]
+    assert len(badge_rows(labels, 322)) > 2
+    rows = fit_badge_rows(labels, 322, 2)
+    shown = [label for row in rows for label, _, _ in row]
+    assert len(rows) == 2
+    assert shown[-1] == f"+{len(labels) - len(shown) + 1}"
+    assert shown[:-1] == labels[:len(shown) - 1], "keeps the leading labels, in order"
+    assert all(sum(w for _, w, _ in row) + BADGE_GAP * (len(row) - 1) <= 322 for row in rows)
+
+  def test_lane_change_pills_fit_two_rows(self, params):
+    # the tile's usual full set: every setting on, nothing hidden behind "+N"
+    from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import fit_badge_rows
+    labels = ["1 s", "nudge <60", "bsm", "road-edge", "medium"]
+    rows = fit_badge_rows(labels, self._button()._subtitle_width_hint(), 2)
+    assert [label for row in rows for label, _, _ in row] == labels
+
   def test_disabled_pill_renders(self, params):
     btn = self._button()
     btn.set_disabled()
@@ -785,21 +858,33 @@ class TestAcceleratorProgressRenders:
     active, header, info = self._info(stage, 0.42)
     assert active and header and info
 
+  def _task(self, stage, frac=0.0, msg='', drops=0, mode='usb'):
+    """The card's step, which replaces the provisioning line while jetlink works."""
+    from openpilot.selfdrive.ui.ui_state import ui_state
+    from openpilot.selfdrive.ui.sunnypilot.accelerator_link import big_model_task
+    saved = ui_state.jetlink
+    ui_state.jetlink = jetlink_status(present=True, mode=mode, progress={'stage': stage, 'frac': frac, 'msg': msg, 'drops': drops})
+    try:
+      return big_model_task()
+    finally:
+      ui_state.jetlink = saved
+
   def test_a_percentage_is_shown_while_working(self, params):
-    _, _, info = self._info('download', 0.42)
-    assert '42%' in info
+    task = self._task('download', 0.42)
+    assert task.frac == 0.42 and task.detail.startswith('42%')
 
   @pytest.mark.parametrize("stage, frac, msg, drops, mode, shown", [
     # a join has nothing to measure, and "getting ready" alone does not separate an
-    # unplugged Jetson from one six seconds from ready
-    ('connect', 0.0, 'waiting for jetlink', 0, 'usb', 'waiting for jetlink'),
-    ('download', 0.45, 'downloading', 0, 'usb', 'downloading 45%'),
+    # unplugged device from one six seconds from ready
+    ('connect', 0.0, 'waiting for jetlink', 0, 'usb', ('connecting', 'waiting for jetlink')),
+    ('download', 0.45, 'downloading', 0, 'usb', ('downloading', '45%')),
     # jetlink counts the drops; the card names the cable, and on iOS the phone app too
-    ('connect', 0.0, 'reconnecting', 2, 'usb', 'reconnecting, check cable (2 drops)'),
-    ('connect', 0.0, 'waiting for jetlink', 3, 'ios', 'waiting for jetlink, check cable or app (3 drops)'),
+    ('connect', 0.0, 'reconnecting', 2, 'usb', ('reconnecting', 'check cable | 2 drops')),
+    ('connect', 0.0, 'waiting for jetlink', 3, 'ios', ('reconnecting', 'check cable or app | 3 drops')),
   ])
-  def test_the_line_is_jetlinks_message(self, params, stage, frac, msg, drops, mode, shown):
-    assert self._info(stage, frac, msg, drops, mode)[2] == shown
+  def test_the_card_names_the_step(self, params, stage, frac, msg, drops, mode, shown):
+    task = self._task(stage, frac, msg, drops, mode)
+    assert (task.title, task.detail) == shown
 
   def test_the_stand_in_is_named_while_the_pick_is_not_ready(self, params):
     assert self._info(enabled=True, model='ResAction Preview', standin='Cinque Terre V3')[1:] == \
@@ -954,10 +1039,10 @@ class TestAcceleratorLinkToggle:
       button = layout.refresh_btn
 
       def shown():
-        render(layout)
+        render(layout.select_view)
         return button.get_value(), button.enabled
 
-      assert layout.link_toggle.is_visible and button in layout._scroller.items
+      assert layout.link_toggle.is_visible and button in layout.select_view._scroller.items
       assert shown() == ("", True)
       layout._refresh_models()
       deadline = time.monotonic() + 2.0
@@ -1042,7 +1127,9 @@ class TestAlphaLongitudinalPanelMici:
     cruise = CruiseLayoutMici()
     alpha = cruise._alpha_long
     assert [key for key, _ in alpha._refresh_toggles] == ["AlphaLongitudinalEnabled", "ExperimentalModeSetSpeed"]
-    assert cruise._scroller.items[:2] == alpha.items == [item for _, item in alpha._refresh_toggles]
+    # the radar mode sits right under the alpha switch it belongs to
+    assert alpha.items == [alpha._alpha_long_toggle, alpha._radar_mode_toggle, alpha._set_speed_toggle]
+    assert cruise._scroller.items[:3] == alpha.items
 
   def test_settings_opens_the_sp_panels(self, params, monkeypatch):
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.developer import DeveloperLayoutMiciSP
@@ -1079,6 +1166,82 @@ class TestAlphaLongitudinalPanelMici:
     assert cruise._alpha_long._alpha_long_toggle.is_visible == alpha_visible
     assert cruise._alpha_long._set_speed_toggle.is_visible == assist_visible
 
+  @pytest.mark.parametrize(("brand", "alpha", "race_pcm", "visible"), [
+    ("mazda", True, True, True),
+    ("mazda", True, False, True),  # unverified: offered too
+    ("mazda", False, True, False),  # no alpha long on this car
+    ("toyota", True, True, False),
+  ])
+  def test_radar_method_shows_where_the_race_is_offered(self, params, monkeypatch, brand, alpha, race_pcm, visible):
+    from opendbc.car.structs import car
+    from openpilot.cereal import custom
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici
+    from openpilot.selfdrive.ui.ui_state import ui_state
+
+    monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand=brand, alphaLongitudinalAvailable=alpha,
+                                                                  carFw=[{'ecu': 'engine', 'fwVersion': b'PX2G-188K2-H' if race_pcm else b'PYFB-188K2-A'}]))
+    monkeypatch.setattr(ui_state, "CP_SP", custom.CarParamsSP.new_message())
+    monkeypatch.setattr(ui_state, "is_release", False)
+    toggles = AlphaLongitudinalTogglesMici()
+    toggles.update_state()
+    assert toggles._radar_mode_toggle.is_visible == visible
+    # not validated on an engine part outside the verified classes, kept on the active choice's label
+    assert toggles._radar_mode_toggle._options[1] == ("active" if race_pcm else "active\n(pcm not validated)")
+
+  def test_not_validated_label_keeps_the_choice(self, params, monkeypatch):
+    from opendbc.car.structs import car
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici
+    from openpilot.selfdrive.ui.ui_state import ui_state
+
+    params.put("MazdaRadarMode", 1, block=True)
+    monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand="mazda", alphaLongitudinalAvailable=True,
+                                                                  carFw=[{'ecu': 'engine', 'fwVersion': b'PYFB-188K2-A'}]))
+    toggles = AlphaLongitudinalTogglesMici()
+    toggles.update_state()
+    assert toggles._radar_mode_toggle.value == "active\n(pcm not validated)" and params.get("MazdaRadarMode") == 1
+    params.remove("MazdaRadarMode")
+
+  def test_radar_method_follows_the_alpha_switch(self, params, monkeypatch):
+    from opendbc.car.structs import car
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici
+    from openpilot.selfdrive.ui.ui_state import ui_state
+
+    monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand="mazda", alphaLongitudinalAvailable=True,
+                                                                  carFw=[{'ecu': 'engine', 'fwVersion': b'PX2G-188K2-H'}]))
+    monkeypatch.setattr(ui_state, "started", False)
+    toggles = AlphaLongitudinalTogglesMici()
+    for on in (False, True, False):
+      ui_state.set_alpha_longitudinal(on)
+      assert toggles._radar_mode_toggle.enabled == on
+
+  def test_radar_mode_defaults_to_teardown(self, params):
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici
+
+    params.remove("MazdaRadarMode")
+    toggles = AlphaLongitudinalTogglesMici()
+    toggles.refresh()
+    assert toggles._radar_mode_toggle.value == "disabled (default)"
+
+  @pytest.mark.parametrize("engaged", [False, True])
+  def test_radar_mode_locks_while_engaged_and_cycles_onroad(self, params, monkeypatch, engaged):
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici
+    from openpilot.selfdrive.ui.ui_state import ui_state
+
+    monkeypatch.setattr(type(ui_state), "engaged", property(lambda self: engaged))
+    monkeypatch.setattr(ui_state, "started", True)
+    monkeypatch.setattr(ui_state, "has_longitudinal_control", True)
+    params.remove("MazdaRadarMode")  # the module shares one params dir
+    toggles = AlphaLongitudinalTogglesMici()
+    assert toggles._radar_mode_toggle.enabled == (not engaged)
+    if engaged:
+      return
+    toggle = toggles._radar_mode_toggle
+    toggle._handle_mouse_release(None)  # a tap
+    assert toggle.value == "active" and params.get("MazdaRadarMode") == 1
+    # card reads it at the car start: onroad the change cycles onroad
+    assert params.get_bool("OnroadCycleRequested")
+    toggle._handle_mouse_release(None)
+    assert toggle.value == "disabled (default)" and params.get("MazdaRadarMode") == 0
 
 class TestOverriddenToggles:
   """A toggle another setting overrides draws a grey pill; one only locked onroad keeps its green one."""
@@ -1217,10 +1380,13 @@ class TestModelsPanelMici:
     from openpilot.selfdrive.ui.mici.widgets.button import BigButton
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models import ModelsLayoutMici
     layout = ModelsLayoutMici()
-    items = [item for item in layout.main_items[1:] if item is not layout.cancel_download_btn]
+    items = [item for item in layout.main_items[1:]
+             if item not in (layout.cancel_download_btn, layout.cancel_install_btn)]
     assert [item.text for item in items] == ["select model", "lane center assist",
                                              "lane turn desires", "steer delay",
-                                             "camera offset", "jetlink", "smooth big model", "refresh models", "clear cache"]
+                                             "camera offset", "jetlink", "smooth big model"]
+    # the model list's upkeep sits under select model, after the two slots
+    assert [item.text for item in layout.select_view._scroller.items] == ["small models", "big models", "refresh models", "clear cache"]
     assert {item._get_label_font_size() for item in items} == {BigButton("t")._get_label_font_size()}, "a long title shrinks its font"
 
   def test_lane_center_is_a_plain_toggle(self, params):
@@ -1279,16 +1445,20 @@ class TestModelsPanelMici:
 class TestLongIndicatorWholePixels:
   def test_stack_sits_on_whole_pixels(self, params, monkeypatch):
     import raylib_nb as rl
-    from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
     from openpilot.selfdrive.ui.sunnypilot.mici.onroad import long_indicator as li
 
-    rects = []
-    monkeypatch.setattr(LongIndicator, "_render", lambda self, rect: rects.append(rect))
+    drawn = []
+    monkeypatch.setattr(li.rl, "draw_texture_ex", lambda tex, pos, *_: drawn.append(pos))
     sp = li.LongIndicatorSP()
-    for y in (0.0, 0.25, 10.5):
-      sp._render(rl.Rectangle(0, y, 72, 240))
-      top = rects[-1].y + li.STACK_TOP
-      assert top == int(top) and 0 <= top - (y + li.STACK_TOP) < 1
+    for rect_y in (0.0, 0.25, 10.5):
+      rect = rl.Rectangle(0, rect_y, 72, 240)
+      for txt, y in [*sp._icons, (sp._txt_speed_dial, 120)]:
+        sp._draw_centered(txt, rect, y, 1.0)
+        pos = drawn[-1]
+        assert pos.x == int(pos.x) and pos.y == int(pos.y)
+        # within half a pixel of where upstream centres it
+        assert abs(pos.x - (rect.x + (rect.width - txt.width) / 2)) <= 0.5
+        assert abs(pos.y - (rect.y + y - txt.height / 2)) <= 0.5
 
 
 class TestSpeedAssistGauge:
@@ -1341,7 +1511,7 @@ class TestModelPathMode:
     renderer = model_renderer.ModelRenderer()
     renderer._rect = rl.Rectangle(0, 0, 464, 240)
     renderer._path.projected_points = np.zeros((4, 2), dtype=np.float32)
-    renderer._longitudinal_control = cruise and op_long
+    monkeypatch.setattr(UIState, "long_ready", property(lambda _: cruise and op_long))
     renderer._visible = 1.0  # faded in, as _render sets it while not disengaged
     accel = Gradient(start=(0.0, 1.0), end=(0.0, 0.0), colors=[rl.WHITE, rl.WHITE], stops=[0.0, 1.0])
     renderer._path_gradient = accel
@@ -1371,7 +1541,7 @@ class TestModelPathMode:
       ui_state.sm.frame = frame
       drawn.clear()
       hud._draw_steering_wheel(rl.Rectangle(0, 0, 100, 240))
-    wheel = drawn[1]
+    wheel = drawn[0]  # then its highlight
     assert wheel.a == pytest.approx(255 * (DIMMED_ICON_ALPHA if dimmed else 1.0), abs=2)
 
   @pytest.mark.parametrize(("status", "drawn_as"), [("LAT_ONLY", "ENGAGED"), ("LONG_ONLY", "DISENGAGED")])
@@ -1382,15 +1552,16 @@ class TestModelPathMode:
     from openpilot.selfdrive.ui.ui_state import UIStatus, ui_state
 
     monkeypatch.setattr(ui_state, "status", UIStatus[status])
-    folded, raw = StatusFade(), StatusFade(fold=False)
+    fade = StatusFade(0.1)
     for frame in range(1, 200):
       ui_state.sm.frame = frame
-      folded.weight(UIStatus.ENGAGED), raw.weight(UIStatus.ENGAGED)
+      fade.weight(UIStatus.ENGAGED)
+    # a caller that names no MADS color: lateral-only takes the engaged one, longitudinal-only the disengaged one
     colors = {UIStatus.ENGAGED: rl.Color(0, 255, 64, 255), UIStatus.OVERRIDE: rl.Color(255, 255, 255, 255),
               UIStatus.DISENGAGED: rl.Color(200, 200, 200, 255)}
-    drawn = folded.color(colors)
+    drawn = fade.color(colors)
     assert (drawn.r, drawn.g, drawn.b) == pytest.approx(tuple(getattr(colors[UIStatus[drawn_as]], c) for c in "rgb"), abs=2)
-    assert raw.weight(UIStatus[status]) == pytest.approx(1.0, abs=0.01)
+    assert fade.weight(UIStatus[status]) == pytest.approx(1.0, abs=0.01)
 
 
 class TestCurveSpeed:

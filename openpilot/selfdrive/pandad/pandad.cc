@@ -500,7 +500,7 @@ void fill_panda_can_state(cereal::PandaState::PandaCanState::Builder &cs, const 
 }
 
 std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroad, bool spoofing_started,
-                                      bool always_offroad, bool startup_catcher_active) {
+                                      bool always_offroad, bool startup_catcher_active, bool eps_flash, bool eps_listen) {
   // build msg
   MessageBuilder msg;
   auto evt = msg.initEvent();
@@ -533,14 +533,24 @@ std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroa
     panda->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT);
   }
 
-  bool power_save_desired = !ignition_local;
+  // eps_flash (EpsFlashSession, offroad only): epsflashd talks to the EPS through sendcan. The CAN transceivers
+  // stay on whatever the ignition does, so the EPS boot's start-up window is caught after an ignition cycle.
+  // eps_listen (EpsFlashListen, offroad only, the EPS page open): the transceivers stay on with the ignition off and
+  // the safety mode unchanged, so epsflashd can see the car's bus go quiet before an install.
+  bool power_save_desired = !ignition_local && !eps_flash && !eps_listen;
   if (((health.flags_pkt & HEALTH_FLAG_POWER_SAVE_ENABLED) != 0U) != power_save_desired) {
     panda->set_power_saving(power_save_desired);
   }
 
   // set safety mode to NO_OUTPUT when car is off or we're not onroad. ELM327 is an alternative if we want to leverage athenad/connect
+  // eps_flash: ELM327 instead, relay closed as in NO_OUTPUT; it lets 8-byte frames out on 0x600-0x7FF only, and
+  // epsflashd narrows that to 0x730 and 0x6B0 (eps_flash/canio.py)
   bool should_close_relay = !ignition_local || !is_onroad;
-  if (!startup_catcher_active && should_close_relay && (health.safety_mode_pkt != (uint8_t)(cereal::CarParams::SafetyModel::NO_OUTPUT))) {
+  if (!startup_catcher_active && should_close_relay && eps_flash) {
+    if ((health.safety_mode_pkt != (uint8_t)(cereal::CarParams::SafetyModel::ELM327)) || (health.safety_param_pkt != 1U)) {
+      panda->set_safety_model(cereal::CarParams::SafetyModel::ELM327, 1U);
+    }
+  } else if (!startup_catcher_active && should_close_relay && (health.safety_mode_pkt != (uint8_t)(cereal::CarParams::SafetyModel::NO_OUTPUT))) {
     panda->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT);
   }
 
@@ -594,8 +604,8 @@ void send_peripheral_state(Panda *panda, PubMaster *pm) {
 }
 
 void process_panda_state(Panda *panda, PubMaster *pm, bool engaged, bool engaged_mads, bool is_onroad,
-                         bool spoofing_started, bool always_offroad, bool startup_catcher_active) {
-  auto ignition_opt = send_panda_states(pm, panda, is_onroad, spoofing_started, always_offroad, startup_catcher_active);
+                         bool spoofing_started, bool always_offroad, bool startup_catcher_active, bool eps_flash, bool eps_listen) {
+  auto ignition_opt = send_panda_states(pm, panda, is_onroad, spoofing_started, always_offroad, startup_catcher_active, eps_flash, eps_listen);
   if (!ignition_opt) {
     LOGE("Failed to get ignition_opt");
     return;
@@ -703,6 +713,9 @@ bool pandad_run(Panda *panda) {
   bool is_onroad = false;
   bool always_offroad = false;
   bool oracle_handoff = false;
+  bool eps_flash = false;
+  bool eps_listen = false;
+  Params params;
 
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
   while (!do_exit) {
@@ -732,8 +745,10 @@ bool pandad_run(Panda *panda) {
       }
       engaged_mads = process_mads_heartbeat(&sm);
       always_offroad = panda_safety.getOffroadMode();
+      eps_flash = !is_onroad && params.getBool("EpsFlashSession");
+      eps_listen = !is_onroad && params.getBool("EpsFlashListen");
       process_panda_state(panda, &pm, engaged, engaged_mads, is_onroad, spoofing_started,
-                          always_offroad, tss3_startup_catcher.active());
+                          always_offroad, tss3_startup_catcher.active(), eps_flash, eps_listen);
       if (should_configure_panda_safety(is_onroad, tss3_startup_catcher.active())) {
         panda_safety.configureSafetyMode(is_onroad);
       }

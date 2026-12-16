@@ -101,7 +101,7 @@ class LatControlTorque(LatControl):
       pid_log.error = float(error)
 
       freeze_integrator = steer_limited_by_safety or CS.steeringPressed or CS.vEgo < 5
-      if self.extension.overrides_output:  # the extension runs its own pid.update on the shared PID
+      if self.extension.overrides_output:  # the extension runs its own torque-space PID
         output_torque = 0.0
       else:
         output_lataccel = self.pid.update(pid_log.error, speed=CS.vEgo, feedforward=ff, freeze_integrator=freeze_integrator)

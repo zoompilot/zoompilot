@@ -83,12 +83,18 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LastUpdateTime", {PERSISTENT, TIME}},
     {"LastUpdateUptimeOnroad", {PERSISTENT, FLOAT, "0.0"}},
     {"LiveDelay", {PERSISTENT | BACKUP, BYTES}},
+    {"LiveDelayAngle", {PERSISTENT | BACKUP, BYTES}},  // lagd's estimate for a car not steered by torque (sunnypilot/livedelay/lag_cache.py)
+    {"LiveDelayAngleCarParams", {PERSISTENT, BYTES}},  // the CarParams LiveDelayAngle was written under
+    {"LiveDelayAngleFirmware", {PERSISTENT, STRING}},  // the EPS firmware LiveDelayAngle was learnt on (sunnypilot/livedelay/firmware_lag.py)
+    {"LiveDelayCarParams", {PERSISTENT, BYTES}},  // the CarParams LiveDelay was written under (lagd keys its restore on it)
+    {"LiveDelayFirmware", {PERSISTENT, STRING}},  // the EPS firmware LiveDelay was learnt on
     {"LiveParameters", {PERSISTENT, JSON}},
     {"LiveParametersV2", {PERSISTENT, BYTES}},
     {"LivestreamEncoderBitrate", {CLEAR_ON_MANAGER_START | DONT_LOG, INT}},
     {"LivestreamRequestKeyframe", {CLEAR_ON_MANAGER_START | DONT_LOG, BOOL}},
     {"LiveTorqueParameters", {PERSISTENT | DONT_LOG, BYTES}},
     {"LocationFilterInitialState", {PERSISTENT, BYTES}},
+    {"LateralExcitationMode", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
     {"LateralManeuverMode", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
     {"LongitudinalManeuverMode", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
     {"LongitudinalPersonality", {PERSISTENT | BACKUP, INT, std::to_string(static_cast<int>(cereal::LongitudinalPersonality::STANDARD))}},
@@ -157,9 +163,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"Version", {PERSISTENT, STRING}},
 
     // --- sunnypilot params --- //
-    {"AccelBoostSP", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"ApiCache_DriveStats", {PERSISTENT, JSON}},
     {"AutoLaneChangeBsmDelay", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"AutoLaneChangeNudgeUnder", {PERSISTENT | BACKUP, BOOL, "0"}},  // zoompilot: nudgeless drops to nudge below the speed
+    {"AutoLaneChangeNudgeUnderSpeed", {PERSISTENT | BACKUP, INT, "50"}},  // zoompilot: MPH or km/h
     {"AutoLaneChangeTimer", {PERSISTENT | BACKUP, INT, "0"}},
     {"BlinkerLateralReengageDelay", {PERSISTENT | BACKUP, INT, "0"}},  // seconds
     {"BlinkerMinLateralControlSpeed", {PERSISTENT | BACKUP, INT, "20"}},  // MPH or km/h
@@ -179,8 +186,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"DevUIInfo", {PERSISTENT | BACKUP, INT, "0"}},
     {"EnableCopyparty", {PERSISTENT | BACKUP, BOOL}},
     {"EnableGithubRunner", {PERSISTENT | BACKUP, BOOL}},
+    {"GithubRunnerSufficientVoltage", {CLEAR_ON_MANAGER_START, BOOL}},
     {"GreenLightAlert", {PERSISTENT | BACKUP, BOOL, "0"}},
-    {"GithubRunnerSufficientVoltage", {CLEAR_ON_MANAGER_START , BOOL}},
     {"HasAcceptedTermsSP", {PERSISTENT, STRING, "0"}},
     {"HideVEgoUI", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"HomeShowActiveModel", {PERSISTENT | BACKUP, BOOL, "0"}},
@@ -188,7 +195,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"InteractivityTimeout", {PERSISTENT | BACKUP, INT, "0"}},
     {"IsDevelopmentBranch", {CLEAR_ON_MANAGER_START, BOOL}},
     {"IsReleaseSpBranch", {CLEAR_ON_MANAGER_START, BOOL}},
-    {"LastGPSPositionLLK", {PERSISTENT, STRING}},
+    {"LastGPSPositionFused", {PERSISTENT, STRING}},
     {"LeadDepartAlert", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"MaxTimeOffroad", {PERSISTENT | BACKUP, INT, "1800"}},
     {"ModelRunnerTypeCache", {CLEAR_ON_ONROAD_TRANSITION, INT}},
@@ -254,6 +261,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SubaruStopAndGoManualParkingBrake", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"TeslaCoopSteering", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"TeslaMadsScreenButton", {PERSISTENT | BACKUP, INT, "0"}},
+    {"ToyotaEnhancedBsm", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"ToyotaEnforceStockLongitudinal", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"ToyotaStopAndGoHack", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"ToyotaTSS2Smooth", {PERSISTENT | BACKUP, BOOL, "0"}},
@@ -318,11 +326,23 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // --- zoompilot params --- //
     {"CurveSpeedProfile", {PERSISTENT | BACKUP, INT, "1"}},  // curve planners' lateral ceiling: 0 Gentle, 1 Normal, 2 Sporty (curve_speed_profile.py)
     {"ExperimentalModeSetSpeed", {PERSISTENT | BACKUP, BOOL, "1"}},
+    // Mazda EPS flashing from the developer page (sunnypilot/system/eps_flash): the page's command, epsflashd's
+    // status, a session running (pandad: ELM327 offroad; hardwared: no onroad), and the angle-mode lockout that
+    // stays until the EPS application reports the expected image again
+    {"EpsFlashCommand", {CLEAR_ON_MANAGER_START, JSON}},
+    {"EpsFlashListen", {CLEAR_ON_MANAGER_START, BOOL, "0"}},  // the EPS page is open: pandad keeps CAN on with the ignition off
+    {"EpsFlashLock", {PERSISTENT, BOOL, "0"}},
+    {"EpsFlashPage", {CLEAR_ON_MANAGER_START, FLOAT}},  // time.monotonic() of the EPS page's last frame: holds the device offroad while fresh
+    {"EpsFlashSession", {CLEAR_ON_MANAGER_START, BOOL, "0"}},
+    {"EpsFlashStatus", {CLEAR_ON_MANAGER_START, JSON}},
     {"LaneCenterUI", {PERSISTENT | BACKUP, BOOL, "1"}},  // lane center assist's gauge on the 3X
     {"LaneChangeSmoothing", {PERSISTENT | BACKUP, INT, "0"}},
-    {"LeadForecast", {PERSISTENT | BACKUP, BOOL, "1"}},
-    {"LeadForecastRadar", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"LiveTorqueCarParams", {PERSISTENT, BYTES}},  // the CarParams LiveTorqueParameters was written under (torqued keys its restore on it)
     {"LiveTorqueParametersSP", {PERSISTENT | DONT_LOG, BYTES}},
+    {"MazdaEpsAngleMode", {PERSISTENT | BACKUP, BOOL, "1"}},  // angle EPS: steer by angle (1) or by torque as on stock (0), read at car start
+    {"MazdaEpsAngleSpeedLead", {PERSISTENT, BOOL, "0"}},  // angle EPS trial switch: the model is told up to 0.10 s more delay, ramped in from 42 to 45 km/h (1; needs MazdaEpsAnglePlanLead), read when lagd starts; simulated only
+    {"MazdaEpsAnglePlanLead", {PERSISTENT, BOOL, "1"}},  // angle EPS trial switch: the model is told the EPS delay plus 0.15 s (1) or the EPS delay alone (0), read at car start
+    {"MazdaRadarMode", {PERSISTENT | BACKUP, INT, "0"}},  // alpha long: silence the radar over UDS (0) or race it (1), read at car start
     {"MazdaTjaButton", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"ModelManager_CarryOver", {PERSISTENT, JSON}},  // model picks waiting to be re-queued after a selector bump (models/default_bootstrap.py)
     {"OffroadModeRequested", {CLEAR_ON_MANAGER_START, BOOL}},
@@ -345,6 +365,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // an iPhone on a direct cable charges from the comma; off by default, some
     // lose the link once the comma powers them
     {"JetlinkChargePhone", {PERSISTENT, BOOL, "0"}},
+    // the comma's own download of the big-model pick, for the models panel, and
+    // the user's say that this download may use cellular (cleared when it ends)
+    {"JetlinkFetch", {CLEAR_ON_MANAGER_START, JSON}},
 
     // one-time markers
     {"ExperimentalAssistsDefaultOn", {PERSISTENT | BACKUP, BOOL}},  // Speed/Lead Follow Assist turned on once when they became default (params_migration_zp.py)

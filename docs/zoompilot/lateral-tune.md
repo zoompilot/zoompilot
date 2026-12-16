@@ -229,6 +229,14 @@ m/s^2 on the wire as a stock build:
 - NNLC's model torque (and the friction override summed with it): the models were trained on
   800. Until this change NNLC ran 1.5x torque below 32 mph on the stepped scale.
 
+**Delivered torque (2026-12-05).** The Mazda carcontroller now commands LKAS_EFFECTIVE, not the
+request (mazda-lateral.md, "STEER_MAX: the controller commands delivered torque"). The 1200
+scale stays, but a unit of torque is now 1200 delivered counts, and upstream's 800 requested
+counts are 800 x gain(v) delivered, gain(v) the EPS map's 1.41 below 40 km/h and 0.94 from 50.
+`TUNE_SCALE` converts with the highway gain, 1.596, where single-number tunes are fitted; the
+speed bins carry the rest. The slew schedule reads `EPS_SLEW` (9.33 delivered counts a frame) for
+the classifier.
+
 Behaviour on the wire is unchanged in normal driving (same counts per m/s^2). What moved, over
 3.8M highway frames of the CX-5 corpus:
 - The driver envelope is built from 1200 above 32 mph as well: at the 620-count ceiling the
@@ -296,7 +304,9 @@ centers, the values, the per-bin decays and learned flags, and the points.
 
 Restore (`_restore_ext_cache`, guards added 2026-09-02 in `fbabecf35c`): both caches
 must carry upstream's restore key (fingerprint, tuning type, offline seeds, VERSION, via
-`CarParamsPrevRoute`) and the fork cache this config's `seed_version` and bin centers. Each
+the CarParams torqued stored beside the cache in `LiveTorqueCarParams`, or `CarParamsPrevRoute`
+for a cache from before 2026-12-08; only a torque-steered car writes either cache, so an
+angle-mode drive leaves the torque learning as it was) and the fork cache this config's `seed_version` and bin centers. Each
 bin is judged on its own: its value and decay restore only when it was written learned (fit
 since its last reseed; a pre-2026-10-21 cache has no flag and uses the valid flag), so a bin
 that never learned always takes its current seed. Until 2026-10-21 the values came back only
@@ -324,6 +334,10 @@ restarts learning from the seeds, values and points both. Bump it with the seed 
 the same commit; a device picks it up on the next boot after the update.
 
 ## Seeds (2026-09-30)
+
+From 2026-12-05 the Mazda seeds are delivered torque: CX-5 2022 version 4 from that car's
+learned values of the day, CX-9 2021 version 2, each converted at its bin center (LAF / gain,
+friction x gain). The history below is on the request scale.
 
 The seeds keep the feel of the stepped scale: the CX-5 2022's are the values the test car
 drives on, the CX-9 2021's its existing seeds, both converted exactly to 1200 counts (bins

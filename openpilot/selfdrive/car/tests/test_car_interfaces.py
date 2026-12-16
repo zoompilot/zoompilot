@@ -58,6 +58,7 @@ class TestCarInterfaces(OpenpilotTestCase):
     CC = car.CarControl.new_message(**cc_msg)
     CC = CC.as_reader()
     CC_SP = custom.CarControlSP.new_message(**cc_sp_msg)
+    # card converts to the dataclass, which carries fields capnp has not (zoompilot.stockEcuHandBack)
     CC_SP = convert_carControlSP(CC_SP.as_reader())
     for _ in range(10):
       car_interface.update([])

@@ -10,9 +10,12 @@ import json
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
 from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.models.model_name import DEFAULT_BIG_MODEL
 from openpilot.sunnypilot.sunnylink.athena import sunnylinkd
+from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 
 
@@ -35,7 +38,6 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
       "GithubUsername": "attacker",
       "GithubSshKeys": "ssh-rsa attacker_key",
       "OnroadCycleRequested": "1",
-      "AlphaLongitudinalEnabled": "1",
     }
 
     sunnylinkd.saveParams(blocked_params)
@@ -55,6 +57,101 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
     keys_saved = [p[0] for p in self.saved_params]
     assert "SpeedLimitOffset" in keys_saved
     assert "MyCustomParam" in keys_saved
+
+  def test_saveParams_alpha_longitudinal(self):
+    p = Params()
+    alpha = base64.b64encode(b"1").decode()
+    try:
+      # engaged: refused
+      p.put_bool("IsEngaged", True, block=True)
+      sunnylinkd.saveParams({"AlphaLongitudinalEnabled": alpha})
+      assert self.saved_params == []
+
+      # offroad: saved, no cycle
+      p.put_bool("IsEngaged", False, block=True)
+      p.put_bool("IsOffroad", True, block=True)
+      sunnylinkd.save_param_from_base64_encoded_string = self.original_save  # ty: ignore[invalid-assignment]
+      sunnylinkd.saveParams({"AlphaLongitudinalEnabled": alpha})
+      assert p.get_bool("AlphaLongitudinalEnabled")
+      assert not p.get_bool("OnroadCycleRequested")
+
+      # onroad, disengaged: a change cycles onroad, a repeat does not
+      p.put_bool("IsOffroad", False, block=True)
+      sunnylinkd.saveParams({"AlphaLongitudinalEnabled": alpha})
+      assert not p.get_bool("OnroadCycleRequested")
+      sunnylinkd.saveParams({"AlphaLongitudinalEnabled": base64.b64encode(b"0").decode()})
+      assert not p.get_bool("AlphaLongitudinalEnabled")
+      assert p.get_bool("OnroadCycleRequested")
+    finally:
+      for k in ("IsEngaged", "IsOffroad", "AlphaLongitudinalEnabled", "OnroadCycleRequested"):
+        p.remove(k)
+
+  def test_saveParams_blocked_eps_flash_and_test_modes(self):
+    on = base64.b64encode(b"1").decode()
+    keys = ("EpsFlashCommand", "EpsFlashLock", "EpsFlashPage", "EpsFlashSession", "EpsFlashStatus",
+            "LateralExcitationMode", "LateralManeuverMode")
+    p = Params()
+    for k in keys:
+      p.check_key(k)  # a real param: a misspelt entry would block nothing
+    sunnylinkd.saveParams(dict.fromkeys(keys, on))
+    assert self.saved_params == []
+
+  def test_saveParams_angle_mode_offroad_only(self):
+    """Refused onroad, engaged or not: IsEngaged misses MADS-only lateral, and the cycle would drop it mid-drive."""
+    p = Params()
+    off, on = base64.b64encode(b"0").decode(), base64.b64encode(b"1").decode()
+    sunnylinkd.save_param_from_base64_encoded_string = self.original_save  # ty: ignore[invalid-assignment]
+    try:
+      p.put_bool("MazdaEpsAngleMode", True, block=True)
+      p.put_bool("IsOffroad", False, block=True)
+      for engaged in (True, False):  # False: MADS-only lateral reads as not engaged
+        p.put_bool("IsEngaged", engaged, block=True)
+        sunnylinkd.saveParams({"MazdaEpsAngleMode": off})
+        assert p.get_bool("MazdaEpsAngleMode") and not p.get_bool("OnroadCycleRequested")
+
+      p.put_bool("IsEngaged", False, block=True)
+      p.put_bool("IsOffroad", True, block=True)
+      sunnylinkd.saveParams({"MazdaEpsAngleMode": off})
+      assert not p.get_bool("MazdaEpsAngleMode") and not p.get_bool("OnroadCycleRequested")
+      sunnylinkd.saveParams({"MazdaEpsAngleMode": on})
+      assert p.get_bool("MazdaEpsAngleMode") and not p.get_bool("OnroadCycleRequested")
+    finally:
+      for k in ("IsEngaged", "IsOffroad", "MazdaEpsAngleMode", "OnroadCycleRequested"):
+        p.remove(k)
+
+  def test_saveParams_map_download_request(self):
+    # as sunnylink sent it: the country title is plain text, the rest base64
+    req = {"OsmLocationName": "VVM=", "OsmLocationTitle": "United States", "OsmLocal": "MQ==",
+           "OsmDbUpdatesCheck": "MQ==", "OsmStateName": "T1I=", "OsmStateTitle": "T3JlZ29u"}
+    sunnylinkd.save_param_from_base64_encoded_string = self.original_save  # ty: ignore[invalid-assignment]
+    p = Params()
+    try:
+      sunnylinkd.dispatcher["saveParams"](req, False)
+      assert p.get("OsmLocationName") == "US"
+      assert p.get("OsmLocationTitle") == "United States"
+      assert p.get("OsmStateName") == "OR"
+      assert p.get("OsmStateTitle") == "Oregon"
+      assert p.get_bool("OsmLocal") and p.get_bool("OsmDbUpdatesCheck")
+    finally:
+      for k in req:
+        p.remove(k)
+
+  def test_saveParams_plain_text_that_reads_as_base64(self):
+    sunnylinkd.save_param_from_base64_encoded_string = self.original_save  # ty: ignore[invalid-assignment]
+    p = Params()
+    try:
+      sunnylinkd.dispatcher["saveParams"]({"OsmLocationTitle": "Peru"}, False)
+      assert p.get("OsmLocationTitle") == "Peru"
+    finally:
+      p.remove("OsmLocationTitle")
+
+  def test_saveParams_rejects_control_chars(self):
+    with pytest.raises(TypeError):
+      sunnylinkd.dispatcher["saveParams"]({"SpeedLimitOffset": "5\n"}, False)
+
+  def test_saveParams_offroad_mode_redirected(self):
+    sunnylinkd.saveParams({"OffroadMode": "MQ=="})
+    assert self.saved_params == [("OffroadModeRequested", "MQ==", False)]
 
   def test_saveParams_mixed(self):
     mixed_params = {
@@ -76,3 +173,10 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
            mock.patch.object(jetlink_adapter, 'status', return_value=jetlink):
         schema = json.loads(gzip.decompress(base64.b64decode(sunnylinkd.getParamsMetadata())))
       assert schema["default_big_model"] == expected
+
+  def test_toggleLogUpload_survives_session_process(self):
+    sunnylinkd.DISALLOW_LOG_UPLOAD.clear()
+    session = sunnylinkd.fork(sunnylinkd.toggleLogUpload, False)
+    session.join()
+    assert sunnylinkd.DISALLOW_LOG_UPLOAD.is_set()
+    sunnylinkd.DISALLOW_LOG_UPLOAD.clear()

@@ -4,19 +4,23 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import time
+
 import numpy as np
 
 from opendbc.sunnypilot.car.lateral_tune import get_steer_rail_schedule
+from opendbc.sunnypilot.car.stock_ecu import OWNED, StockEcuState, takes_over_every_drive
 from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.demand import needs_icbm
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.icbm_latch import icbm_active
+from openpilot.selfdrive.ui.sunnypilot.onroad.lead_shown import LeadShown
 
 
 
 class UIStateZP:
   """zoompilot's additions to UIStateSP: jetlink's snapshot and the USB port it holds, the
   torque bar's rail scale, the ICBM start lock, the brand the settings gate on, Set Speed Assist's
-  switch and the home screens' model name."""
+  switch, the home screens' model name and the held lead."""
 
   def __init__(self):
     self.icbm_start_locked: bool = False
@@ -27,6 +31,8 @@ class UIStateZP:
     # Jetlink holds the USB port, so ADB is off and its toggle greyed out
     self.adb_blocked: bool = False
     self._accelerator_state_name: str = 'none'
+    # deviceState's chestnutPresent, copied in update() for the params thread
+    self._device_chestnut_present: bool = False
     # carOutput's applied torque on a scale where the EPS rail is +-1, for the torque bar and
     # lane lines: a torque tune saturates at the rail, below the carcontroller's full scale
     self.torque_utilization: float = 0.0
@@ -41,12 +47,18 @@ class UIStateZP:
     self.lane_center_gauge: bool = False
     # the 3X's confidence ball
     self.confidence_ball: bool = False
+    # the planner's lead, held like the dash's lead icon, for the onroad lead car
+    self.lead_shown: bool = False
+    self._lead_shown = LeadShown()
 
   def update(self) -> None:
     # read where sm is updated, so the params thread never touches a message
     self._accelerator_state_name = str(self.sm['modelDataV2SP'].zoompilot.acceleratorState)
+    self._device_chestnut_present = bool(self.sm['deviceState'].chestnutPresent)
     self._update_torque_utilization()
     self._update_icbm_start_lock()
+    lead = self.sm.alive['longitudinalPlan'] and self.sm['longitudinalPlan'].hasLead
+    self.lead_shown = self._lead_shown.update(lead, self.started, time.monotonic())
 
   def update_params(self) -> None:
     self.speed_assist = self.params.get_bool("ExperimentalModeSetSpeed")
@@ -55,7 +67,7 @@ class UIStateZP:
     self.confidence_ball = self.params.get_bool("ConfidenceBall")
     self._steer_rail_schedule = get_steer_rail_schedule(self.CP) if self.CP is not None else None
     # on the 5 Hz params pass, not per frame in a layout; a fitted chestnut owns chestnut_state
-    self.jetlink = None if self.sm['deviceState'].chestnutPresent else jetlink_adapter.status()
+    self.jetlink = None if self._device_chestnut_present else jetlink_adapter.status()
     self._enforce_usb_port()
     # the Jetson configures the gadget ~25 s after a cold boot, after the one-shot
     # usb_unknown decision; recognising it late still clears "unknown"
@@ -78,9 +90,29 @@ class UIStateZP:
 
   @property
   def long_engaged(self) -> bool:
-    """openpilot is driving longitudinal right now. Not under MADS lateral-only, and not on a car
-    whose stock radar is still in charge (Mazda alpha long before the takeover blocks engaging)."""
+    """openpilot is driving longitudinal right now. Not under MADS lateral-only."""
     return self.has_longitudinal_control and self.cruise_engaged
+
+  @property
+  def stock_ecu_owned(self) -> bool:
+    """No stock ECU that openpilot longitudinal stands in for is still in charge (before a takeover,
+    or handed back)."""
+    if self.started and self.received_since_started('carStateSP'):
+      return str(self.sm['carStateSP'].zoompilot.stockEcu) in OWNED
+    # offroad and until card's first report: a car that takes over every drive has not yet, and
+    # any other keeps its longitudinal UI through ignition as upstream does
+    return self.CP is None or not takes_over_every_drive(self.CP)
+
+  @property
+  def stock_cruise_on(self) -> bool:
+    """The car's own cruise is engaged ahead of a takeover, which holds it off."""
+    return (self.started and self.received_since_started('carStateSP') and
+            str(self.sm['carStateSP'].zoompilot.stockEcu) == StockEcuState.STOCK_CRUISE_ON)
+
+  @property
+  def long_ready(self) -> bool:
+    """openpilot longitudinal has the car. Until it does the onroad UI is the lateral-only one."""
+    return self.has_longitudinal_control and self.stock_ecu_owned
 
   @property
   def speed_assist_active(self) -> bool:
@@ -92,14 +124,26 @@ class UIStateZP:
     self.speed_assist = on
 
   def toggle_speed_assist(self) -> None:
-    """The quick toggles: mici home's long press and the tizi onroad button."""
-    if self.has_longitudinal_control:
+    """The quick toggles: mici home's long press and the tizi onroad button. Offroad it is a
+    setting like any other; onroad it waits for the takeover, as the distance button does."""
+    if self.has_longitudinal_control and (not self.started or self.stock_ecu_owned):
       self.set_speed_assist(not self.speed_assist)
 
   def set_alpha_longitudinal(self, on: bool) -> None:
-    """The setting, offroad or disengaged onroad. card reads it at fingerprint, so onroad it
-    cycles the onroad state; hardwared holds that cycle for any stock ECU hand-back first."""
-    self.params.put_bool("AlphaLongitudinalEnabled", on, block=True)
+    self.set_car_setup_param("AlphaLongitudinalEnabled", on)
+    # rows that follow the switch (Set Speed Assist, the Mazda radar method) follow it on this frame, not at
+    # the next update_params
+    if self.CP is not None and self.CP.alphaLongitudinalAvailable:
+      self.has_longitudinal_control = on
+
+  def set_car_setup_param(self, key: str, value: bool | int) -> None:
+    """A setting card reads at fingerprint, offroad or disengaged onroad. Onroad it cycles the
+    onroad state; hardwared holds that cycle for any stock ECU hand-back first."""
+    self.params.put(key, value, block=True)
+    self.request_car_setup_cycle()
+
+  def request_car_setup_cycle(self) -> None:
+    """card reads car setup at fingerprint: onroad a change cycles the onroad state."""
     if self.started:
       self.params.put_bool("OnroadCycleRequested", True, block=True)
 
@@ -126,6 +170,12 @@ class UIStateZP:
       rail = float(np.interp(self.sm['carState'].vEgo, self._steer_rail_schedule[0], self._steer_rail_schedule[1]))
       torque = min(1.0, max(-1.0, torque / rail))
     self.torque_utilization = torque
+
+  @property
+  def eps_torque_reported(self) -> bool:
+    """carOutput's torque is what the EPS delivers against a rail, whatever the steer control type: an angle EPS
+    that reports it (Mazda's) shows that on the torque bar rather than the lateral accel estimate."""
+    return self._steer_rail_schedule is not None
 
   @property
   def jetlink_view(self):

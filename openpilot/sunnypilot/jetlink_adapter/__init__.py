@@ -38,20 +38,24 @@ API = 4
 OWNER = 'jetlinkd'
 
 # the Jetlink setting, stored as an index: jetlink.openpilot.MODES,
-# written out so the panels build the setting without a jetlink checkout
-MODES = ('off', 'usb', 'ios')
+# written out so the panels build the setting without a jetlink checkout.
+# wifi (3) is set over SSH only, for testing, so the panels offer the rest
+MODES = ('off', 'usb', 'ios', 'wifi')
+PANEL_MODES = MODES[:3]
+# the modes that hold the comma's USB port, as jetlink.openpilot.interface.PORT_MODES
+PORT_MODES = ('usb', 'ios')
 
 # the params jetlink reads and writes, all declared in params_keys.h. big_model
 # and catalog are the model manager's big-model slot and catalog
 # (models.helpers.ACTIVE_BUNDLE_KEYS['chestnut'] and ModelFetcher's cache), and
 # select is where a pick is asked for by its ref, which jetlink writes for a
 # newer pick made on the server: the owner cannot import the model manager, so
-# they are written out here
-_Keys = namedtuple('_Keys', 'link offroad progress spec big_model catalog charge_phone select')
+# they are written out here. fetch is the comma's own download of the pick
+_Keys = namedtuple('_Keys', 'link offroad progress spec big_model catalog charge_phone select fetch')
 KEYS = _Keys(link='JetlinkLink', offroad='IsOffroad', progress='AcceleratorProgress', spec='JetlinkSpec',
              big_model='ModelManager_ActiveBundleChestnut',
              catalog='ModelManager_ModelsCache_Chestnut', charge_phone='JetlinkChargePhone',
-             select='ModelManager_DownloadRef')
+             select='ModelManager_DownloadRef', fetch='JetlinkFetch')
 
 _AGNOS = os.path.isfile('/AGNOS')
 
@@ -69,24 +73,36 @@ def _params_dir() -> Path:
   return Path(root) / os.environ.get('OPENPILOT_PREFIX', 'd')
 
 
-def link_on() -> bool:
-  """Is the Jetlink setting on? As jetlink reads it, a file, so that a jetlink
-  this build cannot use tells only someone who turned the link on."""
+def _link_mode() -> str:
+  """The Jetlink setting, one of MODES, as jetlink reads it: a file, so it
+  works with no jetlink at all. Unset or unreadable is 'off'."""
   try:
-    return 0 < int((_params_dir() / KEYS.link).read_bytes()) < len(MODES)
+    index = int((_params_dir() / KEYS.link).read_bytes())
   except (OSError, ValueError):
-    return False
+    return 'off'
+  return MODES[index] if 0 <= index < len(MODES) else 'off'
+
+
+def link_on() -> bool:
+  """Is the Jetlink setting on? So that a jetlink this build cannot use tells
+  only someone who turned the link on."""
+  return _link_mode() != 'off'
+
+
+def link_holds_port() -> bool:
+  """Does the Jetlink setting hold the comma's USB port? Over Wi-Fi it does not."""
+  return _link_mode() in PORT_MODES
 
 
 def chestnut_cable(connected: bool | None = None) -> bool:
   """A cable on the port, for modeld's and the UI's chestnut guess: `connected`,
   or the port read now. A Jetson or an iPhone on the port is a cable too, so it
-  counts only while Jetlink is off (jetlink docs/porting.md), and a USB host (a PC, the
-  UP in CI) never is."""
+  counts only while Jetlink holds no port (off or Wi-Fi; jetlink docs/porting.md), and a
+  USB host (a PC, the UP in CI) never is."""
   from openpilot.common.hardware.usb import cable_connected, usb_host_connected
   if connected is None:
     connected = cable_connected()
-  return connected and not link_on() and not usb_host_connected()
+  return connected and not link_holds_port() and not usb_host_connected()
 
 
 @functools.cache
@@ -108,6 +124,18 @@ def _adapter_class():
       from openpilot.selfdrive.modeld.helpers import chestnut_present
       return chestnut_present()
 
+    def small_reset(self, small):
+      # stock modeld swaps each recurrent state with its next_ output every frame (openpilot
+      # #39534), so the state the next frame reads is either buffer of the pair: zero both.
+      # Stock's reset holds only the input_queues entries it saw before the first frame
+      names = ('input_queues', 'state_pairs', 'packed_input', 'outputs')
+      if not all(hasattr(small, name) for name in names):
+        return super().small_reset(small)
+      from jetlink.openpilot.warp import reset_queues
+      queues = [q for name, next_name in small.state_pairs.items()
+                for q in (small.input_queues[name], small.outputs[next_name])]
+      return reset_queues(queues, (small.packed_input,), getattr(small, 'prev_desire', None))
+
     def model_constants(self):
       # modeld_tinygrad reads modeld_v2's off the model
       from openpilot.sunnypilot.modeld_v2.constants import ModelConstants
@@ -124,6 +152,28 @@ def _adapter_class():
       # MADS counts with its lateral paused (a stop, a blinker, the brake): it
       # steers again on its own
       return bool(sm['carControl'].enabled or sm['carControlSP'].mads.enabled)
+
+    def camera_clients(self):
+      # jetlink's own VisionIPC clients for the cameras the model reads, (main, extra)
+      # as modeld pairs them: with them it warps a frame as soon as the rows its crop
+      # reads are in the buffer, before camerad publishes it (jetlink.openpilot.ahead)
+      import time
+      from msgq.visionipc import VisionIpcClient
+      from openpilot.cereal.visionipc import VisionStreamType
+      available = VisionIpcClient.available_streams('camerad', False)
+      if not available:
+        return None
+      kinds = [VisionStreamType.VISION_STREAM_WIDE_ROAD]
+      if VisionStreamType.VISION_STREAM_NARROW_ROAD in available:
+        kinds.insert(0, VisionStreamType.VISION_STREAM_NARROW_ROAD)
+      clients = [VisionIpcClient('camerad', kind, True) for kind in kinds]
+      end = time.monotonic() + 5.0
+      for client in clients:
+        while not client.connect(False):
+          if time.monotonic() > end:
+            return None
+          time.sleep(0.05)
+      return clients[0], clients[-1]
 
   return Adapter
 

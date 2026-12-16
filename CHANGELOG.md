@@ -1,3 +1,91 @@
+zoompilot v2026.12.15
+=====================
+* Mazda alpha longitudinal
+  * Radar Active toggle indicates if your PCM is untested (let me know if it works for your car)
+  * Radar Active tested on various 2018-2025 CX5 PCMs
+  * CTS/TJA are disabled when radar active to avoid stock camera malfunction error
+  * No false BRAKE! warning when creeping up to a wall.
+* Mazda angle steering EPS firmware (experimental)
+  * Flashes angle EPS V5.1
+  * Improved flashing speeds and UX
+* openpilot 1.0
+* sunnypilot synced 2026-12-14
+  * Toyota: Enhanced Blind Spot Monitoring toggle.
+  * Settings backups in sunnylink work again.
+  * sunnylink reconnects right away after a network change.
+
+zoompilot v2026.12.13
+=====================
+* Mazda alpha longitudinal: new Radar Method setting, Radar Active
+  * Keeps radar enabled with longitudinal. Radar Disabled stays the default until better tested.
+  * Offered on every Mazda with alpha longitudinal, not just a few engine computers.
+  * Ready the moment the car starts, no wait to initialize.
+  * Four following distances, set with the dash's distance bars and tuned to match stock MRCC.
+  * 1 bar is the aggressive personality, 2 standard, 3 and 4 relaxed.
+  * Below 7 mph, creeps from openpilot's 6 m stop to MRCC's 4 m behind a stopped car.
+  * The radar's collision warning and emergency braking show on the comma screen.
+  * Emergency braking (AEB) is not validated yet, but I expect it to work.
+  * Syncs dash with openpilot's lead car detection.
+* Mazda alpha longitudinal, either radar method
+  * Smoother gas and braking, from decoding the engine computer and brake controller firmwares.
+  * Smoother into and out of Auto Hold.
+  * The camera's Smart City Brake Support (SCBS) warning shows on the comma screen.
+  * Alerts when the car drops out of cruise on its own.
+* Mazda angle steering EPS firmware (experimental)
+  * Developer settings has an EPS firmware page to back up, flash and restore the EPS.
+  * Restore puts the stock firmware back.
+* Synced with openpilot and sunnypilot of 2026-12-11.
+* openpilot
+  * Lane change no longer starts on its own when you engage with a hand already pushing the wheel.
+  * comma 4: stays on the home screen after a quick restart of the car; home and camera swipe is back to its old speed.
+  * comma 3X: driving personality descriptions fixed.
+* sunnypilot
+  * Holds a stop steadily instead of letting go on a brief blip in the plan.
+  * Torque steering options only show on cars that steer by torque.
+* jetlink
+  * Faster and more reliable model downloads, with better progress display and a cancel button.
+  * Models keep downloading while you drive, on Wi-Fi or cellular.
+
+zoompilot v2026.12.09-24
+========================
+* Synced with openpilot of 2026-12-04 and sunnypilot of 2026-12-03; updating installs AGNOS 20.8.
+* openpilot
+  * Pulls away sooner when the car ahead leaves a stop.
+  * Smoother acceleration toward your set speed.
+  * Each driving personality has its own acceleration and following distance.
+  * Standard accelerates quicker on a clear road, when Set Speed Assist is off.
+  * Sleep warning also shows while disengaged; repeated warnings lock openpilot out until the car is restarted.
+  * Slows down harder when the driver does not respond.
+  * comma 4: speed dial on stock ACC, personality changes show on screen, snappier swipe between home and camera.
+* sunnypilot
+  * MADS pause on brake: works even if you engage with the brake held.
+  * Neural network steering: no more sudden full steering at walking speed.
+  * Volkswagen MQB, PQ and MLB: Intelligent Cruise Button Management.
+* zoompilot
+  * Lane change: own settings menu, with a new option to require a nudge below a speed you choose.
+  * Lane change smoothing: slower levels no longer drift over lane lines.
+  * Speed limit prompt waits until you stop pressing + or -, so a tap can't push the set speed past what you chose.
+  * Camera offset applies from the start of a drive.
+  * comma 4: rainbow path lines up with the lane again.
+  * sunnylink: map downloads and SSH work again; Always Offroad and Alpha Longitudinal can be set remotely.
+  * jetlink: less delay from camera to big model; can connect over an iPhone hotspot, set over SSH.
+* Mazda 2022+ steering, rebuilt on the car's decoded EPS firmware
+  * Stronger steering, and sharp turns under 20 mph reach full steering 3x faster.
+  * Steering comes back about a second sooner after a stop.
+  * At parking speed the wheel stops on target instead of spinning past, and lets go smoothly when you steer against it.
+  * Fewer steering faults when pulling away, and fewer false "Steering Assist Temporarily Unavailable" alerts.
+* Mazda alpha longitudinal
+  * Until openpilot takes over gas and brake, the screen and distance button work like stock cruise.
+  * Better wording for status when longitudinal enabling.
+  * Brakes let go sooner once openpilot is done braking.
+  * Car and distance bars no longer show while parked.
+  * Hands-on-wheel message is back on the dash; no more chime with no message on cars without a head-up display.
+* Volkswagen ID.4 (MEB)
+  * Stock ACC is back and is the default; turn on Alpha Longitudinal for openpilot longitudinal.
+  * Speed limit read from the car's sign recognition; Speed Limit Assist works on stock ACC.
+  * Driver assist button turns steering on and off.
+  * openpilot stops accelerating while the car's emergency braking is active.
+
 zoompilot v2026.11.21-22
 ========================
 * comma 3X: fixed "Low Communication Rate" errors caused by openpilot's UI refactor.

@@ -34,7 +34,44 @@ def test_moved_switches_appear_once(params):
 
   alpha = AlphaLongitudinalToggles()
   assert [key for key, _ in alpha._refresh_toggles] == ["AlphaLongitudinalEnabled", "ExperimentalModeSetSpeed"]
-  assert alpha.items == [item for _, item in alpha._refresh_toggles]
+  # the Mazda radar method sits right under the alpha switch it belongs to
+  assert alpha.items == [alpha._alpha_long_toggle, alpha._radar_mode, alpha._set_speed_toggle]
+
+
+@pytest.mark.parametrize(("brand", "pcm", "visible"), [
+  ("mazda", b'PX2G-188K2-H', True),
+  ("mazda", b'PYFB-188K2-A', True),  # unverified: offered too, with the note
+  ("toyota", b'PX2G-188K2-H', False),
+])
+def test_radar_method_shows_where_the_race_is_offered(params, monkeypatch, brand, pcm, visible):
+  from opendbc.car.structs import car
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
+  from openpilot.selfdrive.ui.ui_state import ui_state
+
+  monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand=brand, alphaLongitudinalAvailable=True,
+                                                                carFw=[{'ecu': 'engine', 'fwVersion': pcm}]))
+  alpha = AlphaLongitudinalToggles()
+  alpha.update_state()
+  assert alpha._radar_mode.is_visible == visible
+  assert ("not validated" in alpha._radar_mode.description) == (pcm == b'PYFB-188K2-A')
+
+
+def test_radar_method_follows_the_alpha_switch_and_cycles_onroad(params, monkeypatch):
+  from opendbc.car.structs import car
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
+  from openpilot.selfdrive.ui.ui_state import ui_state
+
+  monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand="mazda", alphaLongitudinalAvailable=True,
+                                                                carFw=[{'ecu': 'engine', 'fwVersion': b'PX2G-188K2-H'}]))
+  monkeypatch.setattr(ui_state, "started", False)
+  alpha = AlphaLongitudinalToggles()
+  for on in (False, True):
+    ui_state.set_alpha_longitudinal(on)
+    assert alpha._radar_mode.action_item.enabled == on
+  monkeypatch.setattr(ui_state, "started", True)
+  alpha._radar_mode.action_item.callback(1)
+  assert params.get("MazdaRadarMode") == 1
+  assert params.get_bool("OnroadCycleRequested")
 
 
 def test_alpha_longitudinal_heads_cruise(params, monkeypatch):
@@ -157,15 +194,15 @@ def test_long_indicator_stacks_on_the_driver_monitor(params, monkeypatch, rhd, d
   monkeypatch.setattr(long_indicator.rl, "draw_texture_ex", lambda tex, pos, *_: drawn.append((tex, pos)))
   indicator = long_indicator.LongIndicatorTizi()
   rect = rl.Rectangle(0, 0, 2160, 1080)
-  last_bar = indicator._txt_distance[2][0]
-  indicator._draw_centered(last_bar, rect, 152, 1.0)
+  last_bar, last_bar_y = indicator._icons[3]
+  indicator._draw_centered(last_bar, rect, last_bar_y, 1.0)
   _, pos = drawn[-1]
 
   monitor = driver_monitor_rect(rect, rhd)
   assert (monitor.x < rect.width / 2) != rhd  # the driver's side
   assert pos.x + last_bar.width / 2 == pytest.approx(monitor.x + monitor.width / 2, abs=1)
   # mici's bar-to-wheel gap, doubled
-  assert monitor.y - (pos.y + last_bar.height) == pytest.approx(2 * 18.5, abs=1.5)
+  assert monitor.y - (pos.y + last_bar.height) == pytest.approx(2 * 16, abs=1.5)
 
 
 @pytest.mark.parametrize("rhd", [False, True])
@@ -177,7 +214,6 @@ def test_confidence_ball_rides_above_the_stack_on_the_drivers_side(params, monke
   from openpilot.selfdrive.ui.sunnypilot.onroad import confidence_ball
   from openpilot.selfdrive.ui.sunnypilot.onroad.driver_state import driver_monitor_rect
   from openpilot.selfdrive.ui.sunnypilot.onroad.long_indicator import STACK_GAP, long_indicator_top
-  from openpilot.selfdrive.ui.mici.onroad.status import status_fade
   from openpilot.selfdrive.ui.ui_state import UIStatus, ui_state
   from openpilot.system.ui.lib.application import gui_app
 
@@ -188,14 +224,14 @@ def test_confidence_ball_rides_above_the_stack_on_the_drivers_side(params, monke
   sm = SM(driverMonitoringState=SimpleNamespace(isRHD=rhd), modelV2=SimpleNamespace(meta=SimpleNamespace(disengagePredictions=predictions)))
   monkeypatch.setattr(ui_state, "sm", sm)
   monkeypatch.setattr(ui_state, "status", UIStatus.ENGAGED)
-  for _ in range(5 * gui_app.target_fps):  # status_fade settles on engaged
-    sm.frame += 1
-    status_fade.weight(UIStatus.ENGAGED)
   for name in ("draw_rectangle_rounded", "draw_rectangle_rounded_lines_ex"):
     monkeypatch.setattr(confidence_ball.rl, name, lambda *a: None)
   drawn = []
   monkeypatch.setattr(confidence_ball, "draw_ball", lambda cx, cy, *a: drawn.append((cx, cy)))
   ball = confidence_ball.ConfidenceBallTizi()
+  for _ in range(5 * gui_app.target_fps):  # its status fade settles on engaged
+    sm.frame += 1
+    ball._status.weight(UIStatus.ENGAGED)
   rect = rl.Rectangle(0, 0, 2160, 1080)
   monitor = driver_monitor_rect(rect, rhd)
   half = confidence_ball.RADIUS + confidence_ball.FRAME_PAD
@@ -267,9 +303,23 @@ def test_multi_button_follows_its_param(params):
 
   params.put("SpeedLimitMode", int(Mode.assist), block=True)
   buttons = MultipleButtonActionSP(["off", "info", "warn", "assist"], 100, param="SpeedLimitMode")
+  assert buttons.selected_button == Mode.assist
   params.put("SpeedLimitMode", int(Mode.information), block=True)
   buttons._update_state()
+  assert buttons.selected_button == Mode.assist  # read on a period, not every frame
+  buttons._param_read_t -= buttons.PARAM_READ_PERIOD
+  buttons._update_state()
   assert buttons.selected_button == Mode.information
+
+
+def test_multi_button_with_an_unset_param_keeps_its_selection(params, monkeypatch):
+  from openpilot.system.ui.sunnypilot.widgets.list_view import MultipleButtonActionSP
+
+  buttons = MultipleButtonActionSP(["a", "b"], 100, selected_index=1, param="SpeedLimitMode")
+  monkeypatch.setattr(buttons.params, "get", lambda key, return_default=False: None)
+  buttons._param_read_t -= buttons.PARAM_READ_PERIOD
+  buttons._update_state()
+  assert buttons.selected_button == 1
 
 
 @pytest.mark.parametrize("lane_center", [False, True])
@@ -319,6 +369,49 @@ def test_lane_center_gauge_needs_lane_center(monkeypatch, lane_center, gauge, sh
   bar._update_state()
   assert bar._active == shown
 
+
+def test_lane_center_line_follows_the_push(monkeypatch):
+  """BlendfulRendererZP colors the line by its own filtered push: blendful.py dropped the
+  readout filter it used to read (sunnypilot #2172), which crashed the onroad UI."""
+  from types import SimpleNamespace
+
+  import numpy as np
+
+  from openpilot.selfdrive.ui.sunnypilot.onroad import blendful_zp
+  from openpilot.selfdrive.ui.ui_state import ui_state
+
+  class SM(dict):
+    updated = {"modelDataV2SP": True}
+
+  blendful = SimpleNamespace(blendfulTrust=1.0, blendfulCurvature=0.002, blendfulLeftProb=0.9, blendfulRightProb=0.9,
+                             blendfulLaneWidth=3.6)
+  monkeypatch.setattr(ui_state, "sm", SM(modelDataV2SP=blendful, carState=SimpleNamespace(vEgo=25.0),
+                                         modelV2=SimpleNamespace(laneLineStds=[0.1, 0.1, 0.1, 0.1])))
+  xs = np.linspace(0, 50, 10)
+  lanes = [SimpleNamespace(raw_points=np.stack([xs, np.full_like(xs, y), np.zeros_like(xs)], axis=1)) for y in (-5.4, -1.8, 1.8, 5.4)]
+  renderer = SimpleNamespace(_lane_lines=lanes, _map_line_to_polygon=lambda line, *_: np.ones((4, 2), dtype=np.float32))
+  line = blendful_zp.BlendfulRendererZP()
+  for _ in range(100):
+    line.update(renderer, 10)
+  assert line._center_points.size
+  assert line._pull_display.x > 0.1
+  assert line._line_color.b > line._line_color.r  # blue, not the idle grey
+
+
+@pytest.mark.parametrize("sponsor", [False, True])
+def test_sunnylink_pairing_qr_is_sunnylinks(monkeypatch, sponsor):
+  """PairingDialog now draws comma connect's QR from prime_state (openpilot #39621); the
+  sunnylink dialog keeps its own."""
+  from openpilot.system.ui.sunnypilot.widgets import sunnylink_pairing_dialog as dialog
+  from openpilot.selfdrive.ui.ui_state import ui_state
+
+  urls = []
+  monkeypatch.setattr(dialog, "make_texture", lambda url: urls.append(url))
+  monkeypatch.setattr(dialog.SunnylinkApi, "get_token", lambda self: "token")
+  monkeypatch.setattr(ui_state.prime_state, "get_pairing_url", lambda: "https://connect.comma.ai/?pair=x")
+  dialog.SunnylinkPairingDialog(sponsor_pairing=sponsor)._generate_qr_code()
+  assert len(urls) == 1 and "connect.comma.ai" not in urls[0]
+  assert ("/sso?state=" in urls[0]) == sponsor
 
 @pytest.mark.parametrize(("has_long", "vision", "map_", "enabled"), [
   (True, True, False, True),

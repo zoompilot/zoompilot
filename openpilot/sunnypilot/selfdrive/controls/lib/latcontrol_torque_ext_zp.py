@@ -4,9 +4,32 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import math
 import numpy as np
 
-from opendbc.sunnypilot.car.lateral_tune import get_steer_rail_schedule, get_tune_scale
+from openpilot.common.filter_simple import FirstOrderFilter
+from opendbc.sunnypilot.car.lateral_tune import get_low_speed_kp_scale, get_steer_rail_schedule, get_tune_scale, get_wheel_stop_model
+
+
+# The request arrives in 20 Hz steps: its rate is read through this, s.
+TARGET_RATE_TAU = 0.1
+
+
+def pid_output_with_d(pid, d: float) -> float:
+  """The PIDController's output with its derivative term replaced: its own sum and clip, re-run.
+  With d unchanged this is pid.update()'s return (test_latcontrol_torque_wheel_stop.py pins it)."""
+  pid.d = d
+  pid.control = min(max(pid.p + pid.i + pid.d + pid.f, pid.neg_limit), pid.pos_limit)
+  return pid.control
+
+
+def scale_gain_schedule(schedule, scale):
+  """A PIDController gain table (speeds, gains) times a (speeds, factors) schedule. The product of
+  two piecewise-linear schedules is sampled every 0.25 m/s across the scale's span."""
+  speeds, gains = schedule
+  lo, hi = scale[0][0], scale[0][-1]
+  bp = sorted({float(x) for x in speeds} | {float(x) for x in np.arange(lo, hi + 1e-9, 0.25)})
+  return bp, [float(np.interp(x, speeds, gains) * np.interp(x, scale[0], scale[1])) for x in bp]
 
 
 class LatControlTorqueExtZP:
@@ -28,7 +51,7 @@ class LatControlTorqueExtZP:
     self._last_vego = 0.0
 
     # The manual override is typed on the scale upstream's tunes use (TUNE_STEER_MAX), which is
-    # 1.5x off the Mazda EPS envelope's STEER_MAX; 1.0 everywhere else.
+    # off the Mazda EPS envelope's STEER_MAX by its TUNE_SCALE; 1.0 everywhere else.
     self._tune_scale = get_tune_scale(CP)
 
     self._output_overrides_disabled = False
@@ -36,9 +59,21 @@ class LatControlTorqueExtZP:
     # everywhere). Applied to the host as steer_max, so every tune's own update_limits() and
     # saturation test land on the rail with no tune changes. See docs/zoompilot/lateral-tune.md.
     self.steer_rail_schedule = get_steer_rail_schedule(CP)
+    # The car's low-speed scale on every tune's proportional gain, the torque-space override PID's too.
+    # Runs inside the host's __init__ after it built its PID: a tune that sets _k_p after creating the
+    # extension would lose it (test_latcontrol_torque_low_speed_kp.py checks every tune).
+    kp_scale = get_low_speed_kp_scale(CP)
+    if kp_scale is not None:
+      for pid in (self.lac_torque.pid, self._pid):
+        pid._k_p = scale_gain_schedule(pid._k_p, kp_scale)
+    # Where the wheel will stop, for the proportional term (None: where it is, as upstream).
+    self._wheel_stop = get_wheel_stop_model(CP)
+    self._target_curvature_prev = 0.0
+    self._target_curvature_rate = FirstOrderFilter(0.0, TARGET_RATE_TAU, self.lac_torque.dt)
     # this frame's command, for controls_lateral_zp: update() only runs on active frames, so the
     # per-frame update_override_torque_params call clears the mark and update() sets it
     self._commanded = False
+    self._commanded_prev = False
 
   def rail_scale_at(self, v_ego: float) -> float:
     if self.steer_rail_schedule is None:
@@ -59,7 +94,8 @@ class LatControlTorqueExtZP:
 
   @property
   def integrator(self) -> float:
-    return float(self._pid.i)
+    """The integrator of the PID that drove this frame: an override controller's own, else the tune's."""
+    return float((self._pid if self.overrides_output else self.lac_torque.pid).i)
 
   @staticmethod
   def _write_torque_params(torque_params, prev, lat_accel_factor: float, friction: float) -> bool:
@@ -71,6 +107,7 @@ class LatControlTorqueExtZP:
     return not (lat_accel_factor == prev[0] and friction == prev[1])
 
   def update_override_torque_params(self, torque_params) -> bool:
+    self._commanded_prev = self._commanded
     self._commanded = False
     prev = (torque_params.latAccelFactor, torque_params.friction)
     # upstream's override: the frame count, the 3 s poll and its write on the poll frame,
@@ -107,7 +144,7 @@ class LatControlTorqueExtZP:
     """Permanently neutralize the override controllers (jerk-aware, NNLC) for a host that owns
     its own friction shaping and integrator policy. Speed-dependent torque is unaffected. The
     caller must re-run the host's update_limits(): an override controller may already have
-    retuned the shared PID to torque-space limits at construction."""
+    retuned its PID's limits at construction."""
     self._output_overrides_disabled = True
 
   @property
@@ -120,11 +157,55 @@ class LatControlTorqueExtZP:
       return
     super().update_limits()
 
+  def _update_target_curvature_rate(self) -> float:
+    """The request's own rate, read on every commanded frame so the first one in range, or after
+    the driver lets go, has it; it starts over after a frame that did not steer."""
+    if not self._commanded_prev:
+      self._target_curvature_prev = self._desired_curvature
+      self._target_curvature_rate.x = 0.0
+    rate = (self._desired_curvature - self._target_curvature_prev) / self.lac_torque.dt
+    self._target_curvature_prev = self._desired_curvature
+    return self._target_curvature_rate.update(rate)
+
+  def apply_wheel_stop_prediction(self, CS, VM):
+    """Re-run the tune's PID sum with the proportional term on the angle the wheel will stop at
+    (WheelStopModel). The EPS slews torque off no faster than it builds it, so a command that
+    reverses only as the wheel arrives leaves the torque that carries it past. The term is the
+    tune's own kp on the predicted travel and takes the place of the tune's derivative, which is
+    the same brake sized by hand, over the model's speed range; logged as the PID's derivative.
+    The integrator keeps the measured error. Not with the driver turning the wheel."""
+    model = self._wheel_stop
+    if model is None:
+      return
+    target_curvature_rate = self._update_target_curvature_rate()
+    v_ego = CS.vEgo
+    if v_ego >= model.speed_fade[0][-1] or CS.steeringPressed or self.overrides_output:
+      return
+    curvature_per_deg = VM.calc_curvature(math.radians(1.0), v_ego, 0.0)
+    if curvature_per_deg == 0.0:
+      return
+    deg_to_lat_accel = curvature_per_deg * v_ego ** 2
+    # torque per degree of wheel: what the tune holds a degree's lateral acceleration with, and
+    # never under the tyres' own scrub, which is all that is left of it at a crawl
+    spring = max(model.spring_min, abs(self.lac_torque.torque_from_lateral_accel(deg_to_lat_accel, self.torque_params)))
+    damping = float(np.interp(v_ego, model.damping[0], model.damping[1]))
+    # On the rate the wheel closes on its target: one keeping pace with a moving request is where
+    # it should be, and a request leaving a held wheel opens the same gap. Desired curvature is
+    # the controller's sign, the wheel's reversed.
+    travel = model.travel(CS.steeringRateDeg + target_curvature_rate / abs(curvature_per_deg), spring, damping)
+    weight = float(np.interp(v_ego, model.speed_fade[0], model.speed_fade[1]))
+    pid = self.lac_torque.pid
+    # measurement = -curvature(angle) v^2, so the travel moves it by -curvature(travel) v^2
+    lead = pid.k_p * travel * deg_to_lat_accel
+    control = pid_output_with_d(pid, (1.0 - weight) * pid.d + weight * lead)
+    self._output_torque = self.lac_torque.torque_from_lateral_accel(control, self.torque_params)
+
   def update_calculations(self, CS, VM, desired_lateral_accel):
     # the first of the extension's steps in update(), which runs on active frames only:
     # vEgo for the next frame's interp and rail, and the mark that this frame commanded
     self._last_vego = CS.vEgo
     self._commanded = True
+    self.apply_wheel_stop_prediction(CS, VM)
     if self._output_overrides_disabled:
       return
     super().update_calculations(CS, VM, desired_lateral_accel)

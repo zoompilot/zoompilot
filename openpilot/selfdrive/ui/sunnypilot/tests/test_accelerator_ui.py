@@ -52,7 +52,7 @@ class FakeSM:
   def __init__(self, board=False, big=False, alive=False, recv=0, state='none'):
     self.board = board
     self.recv_frame = {"modelV2": recv}
-    self.alive = {"modelV2": alive}
+    self.alive = {"modelV2": alive, "longitudinalPlan": False}
     self.big = big
     self.state = state
 
@@ -70,15 +70,18 @@ class TestUIStateJetlinkView(UITest):
   @staticmethod
   def _with(sm, started=False):
     from openpilot.selfdrive.ui.ui_state import ui_state
-    saved = ui_state.sm, ui_state.started, ui_state._started_frame, ui_state.jetlink, ui_state.chestnut_present
+    saved = (ui_state.sm, ui_state.started, ui_state._started_frame, ui_state.jetlink, ui_state.chestnut_present,
+             ui_state._device_chestnut_present)
     ui_state.sm, ui_state.started, ui_state._started_frame = sm, started, 0
     ui_state.chestnut_present = sm.board
+    ui_state._device_chestnut_present = sm.board  # as update() copies it off deviceState
     return saved
 
   @staticmethod
   def _restore(saved):
     from openpilot.selfdrive.ui.ui_state import ui_state
-    ui_state.sm, ui_state.started, ui_state._started_frame, ui_state.jetlink, ui_state.chestnut_present = saved
+    (ui_state.sm, ui_state.started, ui_state._started_frame, ui_state.jetlink, ui_state.chestnut_present,
+     ui_state._device_chestnut_present) = saved
 
   def test_a_fitted_chestnut_never_asks_jetlink(self):
     """A board present is upstream's path byte for byte: no view, and nothing in the
@@ -165,7 +168,7 @@ class TestUIStateJetlinkView(UITest):
     try:
       for usb, link, expected in ((True, False, True), (True, True, False), (False, False, False)):
         ui_state.usb_connected = usb
-        with mock.patch("openpilot.sunnypilot.jetlink_adapter.link_on", return_value=link):
+        with mock.patch("openpilot.sunnypilot.jetlink_adapter.link_holds_port", return_value=link):
           assert ui_state.cable_may_be_chestnut() == expected
     finally:
       ui_state.usb_connected = saved
@@ -386,6 +389,23 @@ class TestTiciModelsPanel(UITest):
         assert action.selected_button == index
         assert link_mode() == mode
 
+  def test_wifi_set_over_ssh_has_no_button_and_says_so(self):
+    from openpilot.selfdrive.ui.sunnypilot.accelerator_link import link_mode, link_status
+    with jetlink(present=False, transport='Wi-Fi (172.20.10.1:5599)'), \
+         mock.patch.object(ui_state_module().ui_state, "is_offroad", return_value=True):
+      layout = self._layout()
+      action = layout.accelerator_link_item.action_item
+      self.params.put("JetlinkLink", 3, block=True)
+      layout._refresh_accelerator_items()
+      assert link_mode() == "wifi"
+      assert len(action.buttons) == 3
+      assert not 0 <= action.selected_button < len(action.buttons)
+      assert link_status() == "Jetlink over Wi-Fi (172.20.10.1:5599), set over SSH."
+      assert layout.accelerator_link_item.description.endswith("set over SSH.")
+      action._update_state()   # following the param each frame keeps none highlighted
+      assert not 0 <= action.selected_button < len(action.buttons)
+    self.params.remove("JetlinkLink")
+
   def test_the_modes_are_inert_onroad(self):
     self.params.remove("JetlinkLink")
     with jetlink(present=True), mock.patch.object(ui_state_module().ui_state, "is_offroad", return_value=False):
@@ -423,7 +443,7 @@ class TestTiciModelsPanel(UITest):
     self.ui_state.chestnut_present = False
     with jetlink(present=True, enabled=True), mock.patch.object(jetlink_adapter, 'model_state', return_value='ready'):
       layout = self._layout()
-      assert layout._bundle_to_node(bundle, noted=True).data['display_name'] == "Cinque Terre V3 · ready on Jetson"
+      assert layout._bundle_to_node(bundle, noted=True).data['display_name'] == "Cinque Terre V3 · ready on device"
       assert layout._bundle_to_node(bundle).data['display_name'] == "Cinque Terre V3"
 
   def test_the_note_says_what_the_switch_is_waiting_for(self):
@@ -534,6 +554,22 @@ class TestTiciModelsPanel(UITest):
     action = item.action_item
     rect = action.minus_btn_rect if button == "-" else action.plus_btn_rect
     action._handle_mouse_release(rl.Vector2(rect.x + rect.width / 2, rect.y + rect.height / 2))
+
+  def test_fixed_delay_shows_the_firmware_delay(self):
+    # with Live off, the actuator delay shown is the one lagd uses: an angle EPS firmware's own once reported, CarParams'
+    # until then
+    from opendbc.car.structs import car
+    self.params.put("LagdToggleDelay", 0.1, block=True)
+    layout = self._layout()
+    saved = self.ui_state.sm, self.ui_state.CP
+    self.addCleanup(lambda: (setattr(self.ui_state, "sm", saved[0]), setattr(self.ui_state, "CP", saved[1])))
+    self.ui_state.CP = car.CarParams(steerActuatorDelay=0.33)
+    for reported, shown in ((0.2, "0.20 s + Software Delay: 0.10 s = Total Delay: 0.30 s"),
+                            (0.0, "0.33 s + Software Delay: 0.10 s = Total Delay: 0.43 s")):
+      angle_eps = SimpleNamespace(steerActuatorDelay=reported)
+      self.ui_state.sm = {"carStateSP": SimpleNamespace(zoompilot=SimpleNamespace(angleEps=angle_eps))}
+      layout._update_lagd_description(False)
+      assert layout.delay_control.description.endswith(f"Actuator Delay: {shown}"), layout.delay_control.description
 
   def test_lane_turn_and_steer_delay_fold_their_toggles_in(self):
     self.ui_state.is_metric = False
