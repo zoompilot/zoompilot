@@ -7,6 +7,8 @@ from openpilot.system.ui.lib.application import gui_app
 from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callback
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.widgets.ssh_key import SshKeyFetcher
+from openpilot.selfdrive.ui.tss3_oracle_runner import tool_available
+from openpilot.selfdrive.car.toyota_tss3_oracle_kit import oracle_ui_state
 
 
 class AlphaLongConfirmPage(NavScroller):
@@ -89,6 +91,26 @@ class DeveloperLayoutMici(NavScroller):
                                                     "Braking (AEB).")
     self._navigation_toggle = BigParamControl("navigation (alpha)", "NavigationEnabled",
                                               description="Turn-by-turn navigation with a route map. Set a destination from comma connect.")
+    self._tss3_oracle_auto_toggle = BigParamControl(
+      "auto-arm TSS3 oracle\n(temporarily disabled)", "Tss3OracleAutoArm",
+      description="Temporarily disabled because hybrid EPS sleep/wake state cannot be detected reliably. " +
+                  "Use TSS3 oracle bringup manually while the car is fully OFF and in Park."
+    )
+    self._tss3_oracle_auto_toggle.set_checked(False)
+
+    self._diagnostic_archive_toggle = BigParamControl(
+      "extended harness diagnostics", "DiagnosticArchiveEnabled",
+      description="Add a read-only CAN0/CAN2 topology, 0x081/0x08A, signer timing, bus-dropout, and Panda health trace. Existing " +
+                  "logs are retained with hard links, normally not a second physical copy. While enabled, use " +
+                  "http://<comma-ip>:8089 from the same private network. Logs and video may contain sensitive data."
+    )
+
+    self._panda_auto_recovery_toggle = BigParamControl(
+      "panda communication\nauto-recovery", "PandaAutoRecoveryEnabled",
+      description="Experimental passive 1 Hz health watchdog. After repeated failure it waits until openpilot is disengaged " +
+                  "and car/GPS speed confirms a stop, then resets Panda communications without rebooting or automatically re-engaging."
+    )
+
     self._debug_mode_toggle = BigParamControl("ui debug mode", "ShowDebugInfo",
                                               toggle_callback=lambda checked: (gui_app.set_show_touches(checked), gui_app.set_show_fps(checked)),
                                               description="Show touch locations and the UI frame rate.")
@@ -102,6 +124,9 @@ class DeveloperLayoutMici(NavScroller):
       self._lat_maneuver_toggle,
       self._lat_excitation_toggle,
       self._alpha_long_toggle,
+      self._tss3_oracle_auto_toggle,
+      self._diagnostic_archive_toggle,
+      self._panda_auto_recovery_toggle,
       self._debug_mode_toggle,
       self._navigation_toggle,
     ])
@@ -115,12 +140,14 @@ class DeveloperLayoutMici(NavScroller):
       ("LateralManeuverMode", self._lat_maneuver_toggle),
       ("LateralExcitationMode", self._lat_excitation_toggle),
       ("AlphaLongitudinalEnabled", self._alpha_long_toggle),
+      ("DiagnosticArchiveEnabled", self._diagnostic_archive_toggle),
+      ("PandaAutoRecoveryEnabled", self._panda_auto_recovery_toggle),
       ("ShowDebugInfo", self._debug_mode_toggle),
       ("NavigationEnabled", self._navigation_toggle),
     )
-    onroad_blocked_toggles = (self._adb_toggle, self._joystick_toggle)
+    onroad_blocked_toggles = (self._adb_toggle, self._joystick_toggle, self._tss3_oracle_auto_toggle)
     release_blocked_toggles = (self._joystick_toggle, self._long_maneuver_toggle, self._lat_maneuver_toggle, self._lat_excitation_toggle,
-                               self._alpha_long_toggle, self._navigation_toggle)
+                               self._alpha_long_toggle, self._navigation_toggle, self._tss3_oracle_auto_toggle)
     engaged_blocked_toggles = (self._long_maneuver_toggle, self._lat_maneuver_toggle, self._lat_excitation_toggle, self._alpha_long_toggle)
 
     # Hide non-release toggles on release builds
@@ -171,6 +198,14 @@ class DeveloperLayoutMici(NavScroller):
       self._lat_maneuver_toggle.set_enabled(False)
       self._lat_excitation_toggle.set_enabled(False)
       self._alpha_long_toggle.set_visible(False)
+
+    fingerprint = ui_state.CP.carFingerprint if ui_state.CP is not None else None
+    _, tss3, _ = oracle_ui_state(
+      fingerprint, is_release=ui_state.is_release, tool_available=tool_available(),
+    )
+    self._tss3_oracle_auto_toggle.set_visible(not ui_state.is_release and tss3)
+    self._tss3_oracle_auto_toggle.set_enabled(False)
+    self._tss3_oracle_auto_toggle.set_checked(False)
 
     # Refresh toggles from params to mirror external changes
     for key, item in self._refresh_toggles:

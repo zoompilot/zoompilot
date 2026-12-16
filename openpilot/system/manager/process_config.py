@@ -107,11 +107,25 @@ def uploader_ready(started: bool, params: Params, CP: car.CarParams) -> bool:
 
   return always_run(started, params, CP)
 
+def tss3_oracle_auto(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # Automatic bringup is temporarily disabled: hybrid EPS sleep/wake state is
+  # not reliable enough to guarantee the EPS returns to application mode.
+  return False
+
+def diagnostic_archive(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return params.get_bool("DiagnosticArchiveEnabled")
+
 def or_(*fns):
   return lambda *args: operator.or_(*(fn(*args) for fn in fns))
 
 def and_(*fns):
   return lambda *args: operator.and_(*(fn(*args) for fn in fns))
+
+def tss3_postdrive_reboot(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return params.get_bool("Tss3PostDriveReboot")
+
+def panda_auto_recovery(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return params.get_bool("PandaAutoRecoveryEnabled")
 
 procs = [
   DaemonProcess("manage_athenad", "openpilot.system.athena.manage_athenad", "AthenadPid", always_run),
@@ -120,6 +134,7 @@ procs = [
   NativeProcess("encoderd", "openpilot/system/loggerd", ["./encoderd"], only_onroad),
   NativeProcess("stream_encoderd", "openpilot/system/loggerd", ["./encoderd", "--stream"], or_(livestream, notcar)),
   PythonProcess("logmessaged", "openpilot.system.logmessaged", always_run),
+  PythonProcess("diagnosticd", "openpilot.system.diagnostics.diagnosticd", diagnostic_archive),
 
   NativeProcess("camerad", "openpilot/system/camerad", ["./camerad"], or_(driverview, livestream), enabled=not WEBCAM),
   PythonProcess("webcamerad", "openpilot.system.camerad.webcam.camerad", driverview, enabled=WEBCAM),
@@ -148,6 +163,9 @@ procs = [
   PythonProcess("dmonitoringd", "openpilot.selfdrive.monitoring.dmonitoringd", driverview, enabled=(WEBCAM or not PC)),
   PythonProcess("qcomgpsd", "openpilot.system.qcomgpsd.qcomgpsd", qcomgps, enabled=COMMA_HARDWARE),
   PythonProcess("pandad", "openpilot.selfdrive.pandad.pandad", always_run),
+  PythonProcess("pandarecoveryd", "openpilot.system.diagnostics.panda_recoveryd", panda_auto_recovery),
+  PythonProcess("postdriverebootd", "openpilot.system.postdrive_rebootd", tss3_postdrive_reboot),
+  PythonProcess("tss3oracled", "openpilot.selfdrive.car.toyota_tss3_oracle_auto", tss3_oracle_auto),
   PythonProcess("paramsd", "openpilot.selfdrive.locationd.paramsd", only_onroad),
   PythonProcess("lagd", "openpilot.selfdrive.locationd.lagd", only_onroad),
   PythonProcess("ubloxd", "openpilot.system.ubloxd.ubloxd", ublox, enabled=COMMA_HARDWARE),

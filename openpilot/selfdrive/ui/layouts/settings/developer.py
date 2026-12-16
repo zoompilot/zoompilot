@@ -8,6 +8,8 @@ from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.system.ui.widgets import DialogResult
+from openpilot.selfdrive.car.toyota_tss3_oracle_kit import oracle_ui_state
+from openpilot.selfdrive.ui.tss3_oracle_runner import tool_available
 
 if gui_app.sunnypilot_ui():
   from openpilot.system.ui.sunnypilot.widgets.list_view import toggle_item_sp as toggle_item
@@ -28,6 +30,21 @@ DESCRIPTIONS = {
     "Enable this to switch to sunnypilot longitudinal control. " +
     "Enabling Experimental mode is recommended when enabling sunnypilot longitudinal control alpha. " +
     "Changing this setting will restart sunnypilot if the car is powered on."
+  ),
+  'tss3_oracle_auto': tr_noop(
+    "Temporarily disabled because hybrid EPS sleep/wake state cannot be detected reliably. " +
+    "Use TSS3 Oracle Bringup manually while the car is fully off and in Park."
+  ),
+  'diagnostic_archive': tr_noop(
+    "Adds a read-only harness trace with CAN0/CAN2 topology, 0x081/0x08A and signer timing, bus dropouts, and Panda CAN/relay " +
+    "health. It also retains the existing loggerd files using hard links (normally not a second physical copy). " +
+    "Archiving pauses before storage becomes unsafe. While enabled, a read-only download page is available to private-network " +
+    "devices at http://&lt;comma-ip&gt;:8089. Logs and video may contain sensitive data."
+  ),
+  'panda_auto_recovery': tr_noop(
+    "Experimental passive 1 Hz watchdog for Panda/CAN communication failures. It never sends diagnostic CAN traffic. " +
+    "After repeated failure it waits until openpilot is disengaged and car/GPS speed confirms a stop, then resets the Panda " +
+    "communication stack without rebooting the comma. It never re-engages openpilot automatically."
   ),
 }
 
@@ -85,6 +102,28 @@ class DeveloperLayout(Widget):
       callback=self._on_alpha_long_enabled,
       enabled=lambda: not ui_state.engaged,
     )
+    self._tss3_oracle_auto_toggle = toggle_item(
+      lambda: tr("Auto-arm TSS3 Oracle (Temporarily Disabled)"),
+      description=lambda: tr(DESCRIPTIONS["tss3_oracle_auto"]),
+      initial_state=False,
+      callback=self._on_tss3_oracle_auto_arm,
+      enabled=False,
+    )
+
+    self._diagnostic_archive_toggle = toggle_item(
+      lambda: tr("Extended Harness Diagnostics"),
+      description=lambda: tr(self._params.get("DiagnosticArchiveStatus") or DESCRIPTIONS["diagnostic_archive"]),
+      initial_state=self._params.get_bool("DiagnosticArchiveEnabled"),
+      callback=self._on_diagnostic_archive,
+    )
+
+    self._panda_auto_recovery_toggle = toggle_item(
+      lambda: tr("Panda Communication Auto-Recovery (Experimental)"),
+      description=lambda: tr(self._params.get("PandaAutoRecoveryStatus") or DESCRIPTIONS["panda_auto_recovery"]),
+      initial_state=self._params.get_bool("PandaAutoRecoveryEnabled"),
+      callback=self._on_panda_auto_recovery,
+    )
+
 
     self._ui_debug_toggle = toggle_item(
       lambda: tr("UI Debug Mode"),
@@ -102,6 +141,9 @@ class DeveloperLayout(Widget):
       self._long_maneuver_toggle,
       self._lat_maneuver_toggle,
       self._alpha_long_toggle,
+      self._tss3_oracle_auto_toggle,
+      self._diagnostic_archive_toggle,
+      self._panda_auto_recovery_toggle,
       self._ui_debug_toggle,
     ], line_separator=True, spacing=0)
 
@@ -140,6 +182,13 @@ class DeveloperLayout(Widget):
       self._long_maneuver_toggle.action_item.set_enabled(False)
       self._lat_maneuver_toggle.action_item.set_enabled(False)
       self._alpha_long_toggle.set_visible(False)
+    fingerprint = ui_state.CP.carFingerprint if ui_state.CP is not None else None
+    _, tss3, _ = oracle_ui_state(
+      fingerprint, is_release=self._is_release, tool_available=tool_available(),
+    )
+    self._tss3_oracle_auto_toggle.set_visible(not self._is_release and tss3)
+    self._tss3_oracle_auto_toggle.action_item.set_state(False)
+
 
     # TODO: make a param control list item so we don't need to manage internal state as much here
     # refresh toggles from params to mirror external changes
@@ -150,9 +199,26 @@ class DeveloperLayout(Widget):
       ("LongitudinalManeuverMode", self._long_maneuver_toggle),
       ("LateralManeuverMode", self._lat_maneuver_toggle),
       ("AlphaLongitudinalEnabled", self._alpha_long_toggle),
+      ("DiagnosticArchiveEnabled", self._diagnostic_archive_toggle),
+      ("PandaAutoRecoveryEnabled", self._panda_auto_recovery_toggle),
       ("ShowDebugInfo", self._ui_debug_toggle),
     ):
       item.action_item.set_state(self._params.get_bool(key))
+
+  def _on_tss3_oracle_auto_arm(self, state: bool):
+    # Keep legacy saved state from re-arming automatic bringup.
+    self._params.put_bool("Tss3OracleAutoArm", False, block=True)
+
+  def _on_diagnostic_archive(self, state: bool):
+    self._params.put_bool("DiagnosticArchiveEnabled", state, block=True)
+    if not state:
+      self._params.remove("DiagnosticArchiveStatus")
+      self._params.remove("DiagnosticArchiveUrl")
+
+  def _on_panda_auto_recovery(self, state: bool):
+    self._params.put_bool("PandaAutoRecoveryEnabled", state, block=True)
+    if not state:
+      self._params.remove("PandaAutoRecoveryStatus")
 
   def _on_enable_ui_debug(self, state: bool):
     self._params.put_bool("ShowDebugInfo", state, block=True)
