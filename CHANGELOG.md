@@ -1,6 +1,22 @@
+zoompilot v2026.12.15
+=====================
+* Mazda alpha longitudinal
+  * Radar Active toggle indicates if your PCM is untested (let me know if it works for your car)
+  * Radar Active tested on various 2018-2025 CX5 PCMs
+  * CTS/TJA are disabled when radar active to avoid stock camera malfunction error
+  * No false BRAKE! warning when creeping up to a wall.
+* Mazda angle steering EPS firmware (experimental)
+  * Flashes angle EPS V5.1
+  * Improved flashing speeds and UX
+* openpilot 1.0
+* sunnypilot synced 2026-12-14
+  * Toyota: Enhanced Blind Spot Monitoring toggle.
+  * Settings backups in sunnylink work again.
+  * sunnylink reconnects right away after a network change.
+
 zoompilot v2026.12.13
 =====================
-* Mazda alpha longitudinal: new Radar Method setting, Radar Active (BETA)
+* Mazda alpha longitudinal: new Radar Method setting, Radar Active
   * Keeps radar enabled with longitudinal. Radar Disabled stays the default until better tested.
   * Offered on every Mazda with alpha longitudinal, not just a few engine computers.
   * Ready the moment the car starts, no wait to initialize.
@@ -17,7 +33,7 @@ zoompilot v2026.12.13
   * Alerts when the car drops out of cruise on its own.
 * Mazda angle steering EPS firmware (experimental)
   * Developer settings has an EPS firmware page to back up, flash and restore the EPS.
-  * Flashes angle EPS V4 on supported EPS units; restore puts the stock firmware back.
+  * Restore puts the stock firmware back.
 * Synced with openpilot and sunnypilot of 2026-12-11.
 * openpilot
   * Lane change no longer starts on its own when you engage with a hand already pushing the wheel.
