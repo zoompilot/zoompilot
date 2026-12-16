@@ -11,7 +11,7 @@ import datetime
 import time
 from dataclasses import dataclass
 
-from openpilot.sunnypilot.zoomlink import drives, outbox
+from openpilot.sunnypilot.zoomlink import drive_summary, drives, outbox
 
 MAX_ROWS = 60
 REFRESH_S = 1.0
@@ -24,6 +24,7 @@ class Row:
   minutes: int
   state: str        # "new", "sending" or "sent"
   pct: int          # of segments sent, while sending
+  issues: str = ""  # "2 faults, 5 alerts", empty when clean or not read yet
 
   def day(self, today: datetime.date) -> str:
     d = self.start.date()
@@ -48,7 +49,8 @@ def rows(log_root: str | None = None) -> list[Row]:
       pct = int(100 * len(item.get("done", [])) / max(1, item.get("total") or len(d.segments)))
     elif d.route in sent:
       state = "sent"
-    out.append(Row(d.route, datetime.datetime.fromtimestamp(d.start), len(d.segments), state, pct))
+    out.append(Row(d.route, datetime.datetime.fromtimestamp(d.start), len(d.segments), state, pct,
+                   drive_summary.text(drive_summary.load(d.route))))
   return out
 
 
@@ -86,12 +88,12 @@ def mici_subtitle(r: Row, today: datetime.date) -> str:
     return f"sending {r.pct}%"
   if r.state == "sent":
     return f"{r.day(today)}, sent"
-  return f"{r.day(today)}, {r.minutes} min"
+  return f"{r.day(today)}, {r.minutes} min" + (f"\n{r.issues}" if r.issues else "")
 
 
 # tizi: the row's title and button
 def tizi_title(r: Row, today: datetime.date) -> str:
-  return f"{r.day(today).capitalize()} {r.start.strftime('%-I:%M %p')}, {r.minutes} min"
+  return f"{r.day(today).capitalize()} {r.start.strftime('%-I:%M %p')}, {r.minutes} min" + (f", {r.issues}" if r.issues else "")
 
 
 def tizi_button(r: Row) -> str:

@@ -24,8 +24,9 @@ from openpilot.common.hardware import HARDWARE
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.version import get_build_metadata
-from openpilot.sunnypilot.zoomlink import drives, fingerprint, identity, outbox
+from openpilot.sunnypilot.zoomlink import drive_summary, drives, fingerprint, identity, outbox
 from openpilot.sunnypilot.zoomlink.api import ZoomlinkApi
+from openpilot.sunnypilot.zoomlink.view import MAX_ROWS
 
 IDLE_S = 5            # outbox poll when there is nothing to send
 RETRY_MAX_S = 60      # longest wait after a failed request: a new pick goes out within a minute of a connection
@@ -74,6 +75,8 @@ def send_drive_segment(api: ZoomlinkApi, path: str) -> bool:
       # the deleter can take a drive before it goes; with nothing sent it is dropped, not shown as sent
       if done:
         outbox.write(outbox.sent_path(route), {**item, "sent": time.time()})  # noqa: TID251
+        # what the drive had, so its faults are known before anyone opens the logs
+        outbox.report("drive", {"route": route, "segments_sent": len(done), **(drive_summary.load(route) or {})})
       else:
         cloudlog.warning(f"zoomlink: {route} was deleted before it was sent")
       os.unlink(path)
@@ -111,6 +114,12 @@ def main() -> None:
 
   while True:
     now = time.monotonic()
+    summarized = False
+    if not params.get_bool("IsOnroad"):   # a drive's faults, for the send list: a few seconds of CPU, so offroad
+      try:
+        summarized = drive_summary.step(MAX_ROWS)
+      except Exception:
+        cloudlog.exception("zoomlink: drive summary")
     try:
       mtime: float | None = os.path.getmtime(cp_path)
     except OSError:
@@ -130,7 +139,7 @@ def main() -> None:
         send = {True: send_report, False: send_drive_segment}
         busy = any(send[outbox.is_report(p)](api, p) for p in outbox.items())
       failures = 0
-      time.sleep(0 if busy else IDLE_S)
+      time.sleep(0 if busy or summarized else IDLE_S)
     except (requests.RequestException, OSError) as e:
       failures += 1
       wait = min(RETRY_MAX_S, 5 * 2 ** min(failures, 6)) * random.uniform(0.5, 1.0)

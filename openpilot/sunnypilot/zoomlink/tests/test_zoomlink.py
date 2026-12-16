@@ -121,7 +121,8 @@ def test_drive_uploads_segment_by_segment_then_moves_to_sent(roots):
   while zoomlinkd.send_drive_segment(api, path):
     pass
   assert api.uploads == [(route, 0), (route, 1), (route, 2)]
-  assert outbox.items() == [] and outbox.drive_state(route)["state"] == "sent"
+  # left in the outbox: the drive's report only
+  assert [outbox.is_report(p) for p in outbox.items()] == [True] and outbox.drive_state(route)["state"] == "sent"
   assert view.rows()[0].state == "sent"
 
 
@@ -167,3 +168,61 @@ def test_send_twice_is_one_item(roots):
   outbox.send_drive("0000000a--aaaaaaaaaa")
   assert len(outbox.items()) == 1 and view.sending() == 1
   assert outbox.picked() == ({"0000000a--aaaaaaaaaa"}, set())
+
+
+def qlog(seg_dir, alerts):
+  """A qlog of selfdriveState messages with these alertTypes, in order."""
+  import zstandard
+  from openpilot.cereal import messaging
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  dat = b""
+  for a in alerts:
+    m = messaging.new_message("selfdriveState")
+    m.selfdriveState.alertType = a
+    dat += m.to_bytes()
+  (seg_dir / drive_summary.QLOG).write_bytes(zstandard.ZstdCompressor().compress(dat))
+
+
+def test_drive_summary_counts_each_alert_as_it_comes_on(roots):
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "0000002a--abcdef0123"
+  segment(roots, route, 0)
+  segment(roots, route, 1)
+  qlog(roots / f"{route}--0", ["", "steerFault/immediateDisable", "steerFault/immediateDisable", "",
+                                "steerSaturated/warning", "steerSaturated/warning", "dashcamMode/permanent"])
+  # an alert still on across the segment boundary is one alert
+  qlog(roots / f"{route}--1", ["dashcamMode/permanent", "steerSaturated/warning", "commIssue/softDisable", ""])
+  (roots / f"{route}--1" / "bad").mkdir()
+  assert drive_summary.step(10)
+  s = drive_summary.load(route)
+  assert s["faults"] == {"steerFault": 1, "commIssue": 1} and s["alerts"] == {"steerSaturated": 2}
+  assert drive_summary.text(s) == "2 faults, 2 alerts"
+  assert not drive_summary.step(10)     # read once
+  [row] = view.rows()
+  assert row.issues == "2 faults, 2 alerts" and "2 faults" in view.tizi_title(row, row.start.date())
+
+
+def test_drive_summary_waits_for_a_finished_drive_and_a_clean_one_says_nothing(roots):
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "0000002b--abcdef0123"
+  segment(roots, route, 0, recording=True)
+  qlog(roots / f"{route}--0", ["steerSaturated/warning"])
+  assert not drive_summary.step(10)
+  os.unlink(roots / f"{route}--0" / "rlog.lock")
+  qlog(roots / f"{route}--0", ["", ""])
+  assert drive_summary.step(10) and drive_summary.text(drive_summary.load(route)) == ""
+
+
+def test_a_sent_drive_reports_its_faults(roots):
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "0000002c--abcdef0123"
+  segment(roots, route, 0)
+  qlog(roots / f"{route}--0", ["", "steerFault/immediateDisable"])
+  drive_summary.step(10)
+  outbox.send_drive(route)
+  api = FakeApi()
+  while zoomlinkd.send_drive_segment(api, outbox.drive_path(route)):
+    pass
+  [rep] = [p for p in outbox.items() if outbox.is_report(p)]
+  body = outbox.read(rep)["body"]
+  assert body["route"] == route and body["faults"] == {"steerFault": 1}
