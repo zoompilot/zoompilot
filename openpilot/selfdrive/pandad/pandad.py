@@ -13,6 +13,7 @@ from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.common.hardware import HARDWARE
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.pandad.signals import PANDA_RECOVERY_SIGNAL
 
 from openpilot.sunnypilot.selfdrive.pandad.rivian_long_flasher import flash_rivian_long
 
@@ -122,6 +123,7 @@ def main() -> None:
   process = None
   do_exit = False
   direct_lease_requested = False
+  recovery_requested = False
 
   # Normal manager shutdown still terminates the native child and exits this
   # wrapper. A direct-Panda lease is different: keep this managed wrapper alive,
@@ -145,6 +147,13 @@ def main() -> None:
     if process is not None and process.poll() is None:
       process.send_signal(signal.SIGINT)
 
+  def recovery_signal_handler(signum, frame):
+    nonlocal recovery_requested
+    recovery_requested = True
+    cloudlog.warning("Passive Panda health watchdog requested a communication-stack recovery")
+    if process is not None and process.poll() is None:
+      process.send_signal(signal.SIGINT)
+
   def hold_direct_panda_lease(lease: str) -> None:
     cloudlog.info(f"Direct-Panda lease ready: {lease}")
     _publish_direct_panda_lease_ready(lease)
@@ -162,6 +171,7 @@ def main() -> None:
   signal.signal(signal.SIGINT, signal_handler)
   signal.signal(signal.SIGTERM, signal_handler)
   signal.signal(DIRECT_PANDA_LEASE_SIGNAL, direct_lease_signal_handler)
+  signal.signal(PANDA_RECOVERY_SIGNAL, recovery_signal_handler)
 
   # check health for lost heartbeat
   try:
@@ -205,6 +215,13 @@ def main() -> None:
         flash_panda(panda_serials[0])
       restart_without_recovery = False
 
+      # A request can arrive while the wrapper is between native-child runs or
+      # performing setup. Repeat the normal recovery path rather than starting
+      # a child with a request that has not been serviced.
+      if recovery_requested:
+        recovery_requested = False
+        continue
+
       lease = _active_direct_panda_lease()
       if direct_lease_requested or lease is not None:
         direct_lease_requested = False
@@ -222,6 +239,13 @@ def main() -> None:
       process = None
       if do_exit:
         break
+
+      if recovery_requested:
+        recovery_requested = False
+        # Deliberately take the normal reset/recover path. This is the same
+        # path used after a real Panda failure, without rebooting AGNOS.
+        restart_without_recovery = False
+        continue
 
       lease = _active_direct_panda_lease()
       if returncode == TSS3_ORACLE_HANDOFF_EXIT_CODE and lease is None:
