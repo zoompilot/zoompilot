@@ -454,28 +454,24 @@ class TestEpsFlashLock:
     assert not events_sp.zp.has(EventNameZP.angleEpsFlashLocked)
 
 
-def test_the_car_setup_reads_the_trial_switches():
-  # the angle EPS's A/B param goes to the car code at fingerprint (opendbc: MazdaFlagsSP.ANGLE_NO_PLAN_LEAD), declared on,
-  # changed offroad only. The older firmwares' switches (MazdaEpsAngleLowSpeedHold, MazdaEpsAngleRollBoost) are gone
+def test_no_angle_trial_switches_left():
+  # v5.1 only (owner, 2026-12-16): the plan-lead and speed-band switches went with the older firmwares, as the low-speed
+  # hold and roll boost did before them. Neither the car setup nor sunnylink reads them, and the key table has none.
+  # The key table is read as text: the params library is not built in every checkout this runs in
   import os
   from openpilot.common.basedir import BASEDIR
   from openpilot.sunnypilot.selfdrive.car.interfaces import initialize_params
   from openpilot.sunnypilot.sunnylink.athena.sunnylinkd import OFFROAD_ONLY_PARAMS
 
+  gone = ("MazdaEpsAnglePlanLead", "MazdaEpsAngleSpeedLead", "MazdaEpsAngleLowSpeedHold", "MazdaEpsAngleRollBoost")
+
   class P:
     def get(self, k, return_default=False):
-      return {"MazdaEpsAnglePlanLead": False, "MazdaEpsAngleLowSpeedHold": True, "MazdaEpsAngleRollBoost": True}.get(k)
+      return True if k in gone else None
   got = initialize_params(P())
-  assert {"MazdaEpsAnglePlanLead": False} in got
-  assert not any("MazdaEpsAngleLowSpeedHold" in d or "MazdaEpsAngleRollBoost" in d for d in got)
+  assert not any(k in d for d in got for k in gone)
   with open(os.path.join(BASEDIR, "openpilot", "common", "params_keys.h")) as f:
     keys = f.read()
-  # (the speed band's lead is lagd's, read there, not by the car code). Trial switches are not in the sunnylink backup
-  # set (no BACKUP flag: backups/manager.py saves and restores only keys that carry it), so a trial setting cannot come
-  # back with a restore. The key table is read as text: the params
-  # library is not built in every checkout this runs in
-  for k, default in (("MazdaEpsAnglePlanLead", "1"), ("MazdaEpsAngleSpeedLead", "0")):
-    assert f'{{"{k}", {{PERSISTENT, BOOL, "{default}"}}}}' in keys and k in OFFROAD_ONLY_PARAMS
-  for k in ("MazdaEpsAngleLowSpeedHold", "MazdaEpsAngleRollBoost"):
+  for k in gone:
     assert f'"{k}"' not in keys and k not in OFFROAD_ONLY_PARAMS
   assert '{"MazdaEpsAngleMode", {PERSISTENT | BACKUP, BOOL, "1"}}' in keys
