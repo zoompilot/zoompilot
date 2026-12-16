@@ -19,6 +19,7 @@ It opens offroad only (the mici also opens it parked onroad): the hand-back to o
 layout home (MainLayout._set_mode_for_state), which would close the page and end the hold it just took.
 """
 import html
+import math
 import time
 from collections.abc import Callable
 
@@ -64,6 +65,12 @@ def cap(text: str) -> str:
   return text[:1].upper() + text[1:]
 
 
+def pulse(color: rl.Color, period: float = 2.5) -> rl.Color:
+  """color fading up to full white and back, the mici shimmer's pace: a line that is still under way."""
+  k = 0.5 - 0.5 * math.cos(2 * math.pi * rl.get_time() / period)
+  return rl.Color(color.r, color.g, color.b, round(color.a + (255 - color.a) * k))
+
+
 def detail_lines(font: rl.Font, c: view.Card, width: float) -> list[str]:
   return wrap_text(font, c.detail, TEXT_FONT, width) if c.detail else []
 
@@ -103,26 +110,23 @@ def button_width(n: int, w: float) -> float:
   return min(BUTTON_W, (w - BUTTON_GAP * (n - 1)) / n) if n else 0.0
 
 
-class EpsFlashLayout(Widget):
-  def __init__(self, back_callback: Callable[[], None], status_source: Callable[[], dict | None] | None = None,
-               send: Callable[[dict], None] | None = None):
+class SubPanelPage(Widget):
+  """A Developer sub-panel that holds the device offroad while it is open (see the module docstring): the open
+  tracking the hold asks, the back button and the card. A page sets _ctl (an EpsFlashController, given _in_view)
+  and _card, and starts its _render with _begin."""
+
+  _ctl: EpsFlashController
+
+  def __init__(self, back_callback: Callable[[], None]):
     super().__init__()
     self._open = False
     self._drawn = 0.0
     self._base: object = None
-    self._ctl = EpsFlashController(self._in_view, status_source, send)
     self._back = NavButton(tr("Back"))
     self._back.set_click_callback(back_callback)
-    self._buttons: dict[str, Button] = {}
-    for a in view.ACTIONS:
-      self._buttons[a] = Button(cap(view.TITLES[a]), lambda a=a: self._on_action(a), font_size=BUTTON_FONT)
-    self._shown: list[tuple[str, bool]] = []
-    self._card = self._ctl.card()
-    self.content_bottom = 0.0       # where the text ended in the last frame; the buttons start below it
+    self._card = view.Card("")
     self._head_font = gui_app.font(FontWeight.BOLD)
     self._text_font = gui_app.font(FontWeight.NORMAL)
-    self._step_bold = gui_app.font(FontWeight.SEMI_BOLD)
-    self._apply()
 
   # ---- open between show_event and hide_event; the controller's tick asks
   def show_event(self):
@@ -146,6 +150,54 @@ class EpsFlashLayout(Widget):
       # tick (which runs before the frame's render) would find the page lost on the frame the dialog pops
       self._drawn = now
     return now - self._drawn <= LOST_S
+
+  # ---- drawing
+  def _text(self, font: rl.Font, text: str, x: float, y: float, size: int, color: rl.Color):
+    rl.draw_text_ex(font, text, rl.Vector2(x, y), size, 0, color)
+
+  def _begin(self, rect: rl.Rectangle) -> float:
+    """The start of a frame: the hold, the back button; returns where the card starts."""
+    self._drawn = time.monotonic()
+    if self._open and not self._ctl.holding:
+      self._ctl.hold(True)        # drawn again after the fallback ended the hold
+    self._back.set_position(rect.x, rect.y + 20)
+    self._back.render()
+    return rect.y + self._back.rect.height + 60
+
+  def _draw_card(self, x: float, y: float, w: float) -> float:
+    c = self._card
+    self._text(self._head_font, cap(c.title), x, y, HEADER_FONT, TONE_COLORS.get(c.tone or "", HEADER_COLOR))
+    y += HEADER_LINE
+    if c.sub:
+      self._text(self._text_font, c.sub, x, y, TEXT_FONT, pulse(SUB_COLOR) if c.sub_tone == "busy" else SUB_COLOR)
+      y += TEXT_LINE
+    if c.bar is not None:
+      track = rl.Rectangle(x, y + 8, w, BAR_H)
+      rl.draw_rectangle_rounded(track, 1.0, 8, BAR_TRACK)
+      frac = min(max(c.bar, 0.0), 1.0)
+      if frac > 0:
+        fill = rl.Rectangle(x, track.y, max(BAR_H, w * frac), BAR_H)
+        rl.draw_rectangle_rounded(fill, 1.0, 8, TONE_COLORS.get(c.tone or "", BAR_FILL))
+      y += BAR_H + 30
+    for line in detail_lines(self._text_font, c, w)[:DETAIL_LINES]:
+      self._text(self._text_font, line, x, y, TEXT_FONT, SUB_COLOR)
+      y += TEXT_LINE
+    return y
+
+
+class EpsFlashLayout(SubPanelPage):
+  def __init__(self, back_callback: Callable[[], None], status_source: Callable[[], dict | None] | None = None,
+               send: Callable[[dict], None] | None = None):
+    super().__init__(back_callback)
+    self._ctl = EpsFlashController(self._in_view, status_source, send)
+    self._buttons: dict[str, Button] = {}
+    for a in view.ACTIONS:
+      self._buttons[a] = Button(cap(view.TITLES[a]), lambda a=a: self._on_action(a), font_size=BUTTON_FONT)
+    self._shown: list[tuple[str, bool]] = []
+    self._card = self._ctl.card()
+    self.content_bottom = 0.0       # where the text ended in the last frame; the buttons start below it
+    self._step_bold = gui_app.font(FontWeight.SEMI_BOLD)
+    self._apply()
 
   # ---- actions
   def _on_action(self, a: str):
@@ -177,29 +229,6 @@ class EpsFlashLayout(Widget):
       self._apply()
 
   # ---- drawing
-  def _text(self, font: rl.Font, text: str, x: float, y: float, size: int, color: rl.Color):
-    rl.draw_text_ex(font, text, rl.Vector2(x, y), size, 0, color)
-
-  def _draw_card(self, x: float, y: float, w: float) -> float:
-    c = self._card
-    self._text(self._head_font, cap(c.title), x, y, HEADER_FONT, TONE_COLORS.get(c.tone or "", HEADER_COLOR))
-    y += HEADER_LINE
-    if c.sub:
-      self._text(self._text_font, c.sub, x, y, TEXT_FONT, SUB_COLOR)
-      y += TEXT_LINE
-    if c.bar is not None:
-      track = rl.Rectangle(x, y + 8, w, BAR_H)
-      rl.draw_rectangle_rounded(track, 1.0, 8, BAR_TRACK)
-      frac = min(max(c.bar, 0.0), 1.0)
-      if frac > 0:
-        fill = rl.Rectangle(x, track.y, max(BAR_H, w * frac), BAR_H)
-        rl.draw_rectangle_rounded(fill, 1.0, 8, TONE_COLORS.get(c.tone or "", BAR_FILL))
-      y += BAR_H + 30
-    for line in detail_lines(self._text_font, c, w)[:DETAIL_LINES]:
-      self._text(self._text_font, line, x, y, TEXT_FONT, SUB_COLOR)
-      y += TEXT_LINE
-    return y
-
   def _draw_steps(self, rows: list[tuple[str, str, str]], x: float, y: float, w: float) -> float:
     box = rl.Rectangle(x, y, w, STEPS_PAD * 2 + STEP_LINE * len(rows))
     rl.draw_rectangle_rounded(box, 0.1, 10, STEPS_BG)
@@ -216,14 +245,8 @@ class EpsFlashLayout(Widget):
     return box.y + box.height
 
   def _render(self, rect: rl.Rectangle):
-    self._drawn = time.monotonic()
-    if self._open and not self._ctl.holding:
-      self._ctl.hold(True)        # drawn again after the fallback ended the hold
-
-    self._back.set_position(rect.x, rect.y + 20)
-    self._back.render()
     x, w = rect.x, rect.width
-    y = self._draw_card(x, rect.y + self._back.rect.height + 60, w)
+    y = self._draw_card(x, self._begin(rect), w)
 
     rows = view.steps(self._ctl.status)
     if rows:

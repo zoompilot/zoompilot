@@ -371,6 +371,7 @@ class Card(NamedTuple):
   bar: float | None = None        # 0..1, None for no bar
   detail: str = ""
   tone: str | None = None         # "busy" (shimmer), "warn", "error" or None
+  sub_tone: str | None = None     # "busy": the small line shimmers, something is under way
 
 
 def _step(n: int) -> str:

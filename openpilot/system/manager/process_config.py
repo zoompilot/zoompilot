@@ -178,6 +178,7 @@ procs += [
   # Models
   PythonProcess("models_manager", "openpilot.sunnypilot.models.manager", only_offroad),
   PythonProcess("epsflashd", "openpilot.sunnypilot.system.eps_flash.epsflashd", only_offroad, enabled=not PC),
+  PythonProcess("raceprobed", "openpilot.sunnypilot.system.race_probe.raceprobed", only_offroad, enabled=not PC),
   NativeProcess("modeld_tinygrad", "openpilot/sunnypilot/modeld_v2", ["./modeld"], and_(only_onroad, is_tinygrad_model)),
   PythonProcess("modeld_warmup", "openpilot.sunnypilot.modeld_v2.warmup", only_offroad),
 

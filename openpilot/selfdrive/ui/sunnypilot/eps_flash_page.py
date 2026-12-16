@@ -44,11 +44,16 @@ def page_allowed() -> bool:
 
 
 class EpsFlashController:
+  # what a page of another kind changes (race_probe_page.py): its params, its timeout and its view model
+  COMMAND, STATUS, PAGE = COMMAND, STATUS, PAGE
+  SCREEN_TIMEOUT_S = SCREEN_TIMEOUT_S
+  view = view
+
   def __init__(self, in_view: Callable[[], bool], status_source: Callable[[], dict | None] | None = None,
                send: Callable[[dict], None] | None = None):
     self._in_view = in_view
-    self._status_source = status_source or (lambda: ui_state.params.get(STATUS))
-    self._send = send or (lambda cmd: ui_state.params.put(COMMAND, cmd))
+    self._status_source = status_source or (lambda: ui_state.params.get(self.STATUS))
+    self._send = send or (lambda cmd: ui_state.params.put(self.COMMAND, cmd))
     self.status: dict | None = None
     self.last = 0.0
     self.opened = time.monotonic()
@@ -64,14 +69,14 @@ class EpsFlashController:
   def hold(self, on: bool):
     if on and not self.holding:
       self.holding = True
-      device.set_override_interactive_timeout(SCREEN_TIMEOUT_S)
+      device.set_override_interactive_timeout(self.SCREEN_TIMEOUT_S)
       gui_app.add_nav_stack_tick(self.tick)
       self.tick()
     elif not on and self.holding:
       self.holding = False
       device.set_override_interactive_timeout(None)
       gui_app.remove_nav_stack_tick(self.tick)
-      ui_state.params.remove(PAGE)
+      ui_state.params.remove(self.PAGE)
 
   def tick(self):
     if not self._in_view():
@@ -80,10 +85,10 @@ class EpsFlashController:
     now = time.monotonic()
     if now - self.beat >= HEARTBEAT_S:
       self.beat = now
-      ui_state.params.put(PAGE, now)
-      if view.busy(self.status):
+      ui_state.params.put(self.PAGE, now)
+      if self.view.busy(self.status):
         # a backup can outlast the timeout: count it from the end of the job, not the opening of the page
-        device.set_override_interactive_timeout(SCREEN_TIMEOUT_S)
+        device.set_override_interactive_timeout(self.SCREEN_TIMEOUT_S)
 
   def command(self, cmd: str):
     self._send({"cmd": cmd, "id": next(_ids)})
@@ -97,5 +102,8 @@ class EpsFlashController:
     self.status = self._status_source()
     return True
 
-  def card(self) -> view.Card:
-    return view.card(self.status, view.stale(self.status, time.monotonic(), self.opened))
+  def stale(self) -> bool:
+    return self.view.stale(self.status, time.monotonic(), self.opened)
+
+  def card(self):
+    return self.view.card(self.status, self.stale())

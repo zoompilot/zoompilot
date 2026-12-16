@@ -75,6 +75,10 @@ class GuideCard(Widget):
     self.header.set_text_color(TONE_COLORS.get(c.tone or "", HEADER_COLOR))
     self.header._shimmer = c.tone == "busy"
     self.sub.set_text(c.sub)
+    shimmer = c.sub_tone == "busy"
+    if shimmer and not self.sub._shimmer:
+      self.sub.reset_shimmer()
+    self.sub._shimmer = shimmer
     self.detail.set_text(c.detail)
 
   def _draw(self, label: UnifiedLabel, x: float, y: float, size: int, lines: int = 1):

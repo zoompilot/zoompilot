@@ -337,6 +337,14 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"MazdaTjaButton", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"ModelManager_CarryOver", {PERSISTENT, JSON}},  // model picks waiting to be re-queued after a selector bump (models/default_bootstrap.py)
     {"OffroadModeRequested", {CLEAR_ON_MANAGER_START, BOOL}},
+    // Mazda's parked radar race test from the developer page (sunnypilot/system/race_probe): the page's command and
+    // heartbeat, raceprobed's status, a run in progress (pandad: Mazda's probe mode offroad; hardwared: no onroad),
+    // and the last result
+    {"RaceProbeCommand", {CLEAR_ON_MANAGER_START, JSON}},
+    {"RaceProbePage", {CLEAR_ON_MANAGER_START, FLOAT}},  // time.monotonic() of the page's last frame: holds the device offroad while fresh
+    {"RaceProbeResult", {PERSISTENT, JSON}},
+    {"RaceProbeSession", {CLEAR_ON_MANAGER_START, BOOL, "0"}},
+    {"RaceProbeStatus", {CLEAR_ON_MANAGER_START, JSON}},
     {"StockEcuHandBackRequest", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, JSON}},
     {"StockEcuHandBackResult", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, JSON}},
     {"StockEcuHandBackFailed", {CLEAR_ON_IGNITION_ON, BOOL}},  // an onroad cycle went ahead on a failed hand-back: stock cruise is down until ignition

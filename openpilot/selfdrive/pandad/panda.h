@@ -64,6 +64,8 @@ public:
   std::string serial_read(int port_number = 0);
   void set_fan_speed(uint16_t fan_speed);
   uint16_t get_fan_speed();
+  std::string get_race_telemetry();
+  void set_race_probe(uint16_t delay_us, bool hold_off);
   void set_ir_pwr(uint16_t ir_pwr);
   std::optional<health_t> get_state();
   std::optional<can_health_t> get_can_state(uint16_t can_number);
