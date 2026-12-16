@@ -210,7 +210,7 @@ def test_card_fills_the_firmware():
 
 class TestSpeedLead:
   """The swing study's speed band, off by default: switched on, up to 0.10 s more told delay, ramped in from 42 to 45 km/h,
-  for the firmwares the car side lists."""
+  for the firmwares the car side lists with a plan lead (v4)."""
   CUR = (0x11, 0x13B7, 0.40)   # the listed pair, told with its plan lead
   ON = {"MazdaEpsAngleSpeedLead": True}
 
@@ -243,9 +243,10 @@ class TestSpeedLead:
   def test_every_listed_firmware_and_no_other(self):
     from opendbc.car.mazda import angle
     high = firmware_lag.PLAN_LEAD_HIGH_FIRMWARES
-    assert high == angle.PLAN_LEAD_FIRMWARES == frozenset(angle.FIRMWARES) == {(angle.BUILD_ID, angle.CAL_ID), (angle.BUILD_V4, angle.CAL_ID_V4)}
+    # v4 only: v5.1 is told its measured delay whole, and is no slower at speed
+    assert high == angle.PLAN_LEAD_FIRMWARES == {(angle.BUILD_V4, angle.CAL_ID_V4)}
     for fw in angle.FIRMWARES:
-      lag, _ = self._lag((*fw, 0.40), self.ON)
+      lag, _ = self._lag((*fw, angle.FIRMWARE_DELAYS[fw]), self.ON)
       assert lag.speed_lead(30.) == pytest.approx(0.10 if fw in high else 0.)
     for fw in (R5, R8N, FD_R5, R8Q_LEAD, (0x10, 0x13B7, 0.40), (0x12, 0x13B7, 0.40)):   # the older firmwares, v3 and v5 included: not listed
       assert self._lag(fw, self.ON)[0].speed_lead(30.) == 0.
