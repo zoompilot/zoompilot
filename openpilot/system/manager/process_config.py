@@ -118,6 +118,12 @@ def or_(*fns):
 def and_(*fns):
   return lambda *args: operator.and_(*(fn(*args) for fn in fns))
 
+def tss3_postdrive_reboot(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return params.get_bool("Tss3PostDriveReboot")
+
+def panda_auto_recovery(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return params.get_bool("PandaAutoRecoveryEnabled")
+
 procs = [
   DaemonProcess("manage_athenad", "openpilot.system.athena.manage_athenad", "AthenadPid"),
 
@@ -154,6 +160,8 @@ procs = [
   PythonProcess("dmonitoringd", "openpilot.selfdrive.monitoring.dmonitoringd", driverview, enabled=(WEBCAM or not PC)),
   PythonProcess("qcomgpsd", "openpilot.system.qcomgpsd.qcomgpsd", qcomgps, enabled=COMMA_HARDWARE),
   PythonProcess("pandad", "openpilot.selfdrive.pandad.pandad", always_run),
+  PythonProcess("pandarecoveryd", "openpilot.system.diagnostics.panda_recoveryd", panda_auto_recovery),
+  PythonProcess("postdriverebootd", "openpilot.system.postdrive_rebootd", tss3_postdrive_reboot),
   PythonProcess("tss3oracled", "openpilot.selfdrive.car.toyota_tss3_oracle_auto", tss3_oracle_auto),
   PythonProcess("paramsd", "openpilot.selfdrive.locationd.paramsd", only_onroad),
   PythonProcess("lagd", "openpilot.selfdrive.locationd.lagd", only_onroad),
