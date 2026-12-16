@@ -128,3 +128,24 @@ def test_the_page_opens_only_offroad(stack, params, monkeypatch):
   assert not dev.race_probe_btn.action_item.enabled
   dev._open_race_probe()
   assert dev._eps_flash is None
+
+
+def test_the_page_closes_itself_when_the_car_leaves_park(stack):
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.race_probe import RaceProbeLayout
+  closed = []
+  st = {"t": time.monotonic(), "state": "idle", "drive": True}
+  layout = RaceProbeLayout(lambda: closed.append(1), status_source=lambda: st, send=lambda _: None)
+  layout._ctl.open()
+  layout._ctl.last = -1e9
+  layout._ctl.poll()
+  layout._ctl.last = -1e9
+  layout._ctl.poll()
+  assert closed == [1], "once"
+  layout._ctl.hold(False)
+  st = {"t": time.monotonic(), "state": "running", "drive": True}
+  closed.clear()
+  layout._ctl.open()
+  layout._ctl.last = -1e9
+  layout._ctl.poll()
+  assert closed == [], "a run ends itself first"
+  layout._ctl.hold(False)

@@ -1239,6 +1239,20 @@ class TestEngine:
     assert d.engine() is None
     assert d.gates(S.VOLTAGE_ERASE_MV) == ["no engine signal yet"]
 
+  def test_out_of_park_or_rolling_reads_as_driving(self, tmp_path, monkeypatch):
+    import time as _time
+    d, _ = daemon(tmp_path, monkeypatch, rpm=720.0)
+    now = _time.monotonic()
+    assert not d.driving(now) and d.snapshot()["drive"] is False
+    d.gear = (now, epsflashd.GEAR_PARK)
+    assert not d.driving(now)
+    d.gear = (now, 4)
+    assert d.driving(now)
+    d.gear, d.speed = (now - epsflashd.DRIVE_FRESH_S - 1, 4), (now, 2.5)
+    assert d.driving(now), "a stale gear, but rolling"
+    d.speed = (now, 0.0)
+    assert not d.driving(now)
+
   def test_the_session_erase_check_asks_for_the_engine_off(self, tmp_path, monkeypatch):
     # session.py re-checks with ctx.gates(VOLTAGE_ERASE_MV) right before the erase: that is the engine-off check
     d, _ = daemon(tmp_path, monkeypatch, rpm=900.0)
@@ -1738,3 +1752,10 @@ def test_a_write_drops_the_fingerprint_cache_so_the_new_eps_is_read(tmp_path, mo
   d.handle({"cmd": "install"})
   wait(d)
   assert d.result["ok"] and params.get("CarParamsCache") is None
+
+
+def test_the_page_closes_when_the_car_leaves_park_but_never_under_a_job():
+  from openpilot.sunnypilot.system.eps_flash import view as v
+  assert v.closes({"drive": True, "busy": False}) and not v.closes({"drive": False})
+  running = {"drive": True, "busy": True}
+  assert v.busy(running) == (not v.closes(running))

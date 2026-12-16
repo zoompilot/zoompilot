@@ -134,6 +134,10 @@ class Car:
   def live(self, addr: int, now: float) -> bool:
     return now - self.seen.get(addr, -1e9) < LIVE_S
 
+  def driving(self, now: float) -> bool:
+    """Out of park or rolling: the page closes, so the device goes onroad."""
+    return (self.live(GEAR, now) and self.gear != GEAR_PARK) or (self.live(ENGINE_DATA, now) and self.speed > 0.0)
+
   def blocker(self, now: float) -> str | None:
     """Why the race may not run, or None. The order is the order the driver fixes them in."""
     if not (self.live(PCM_BEACON, now) and self.live(ENGINE_DATA, now)):
@@ -251,6 +255,14 @@ class Daemon:
     self.status_sent: dict = {}
     stored = params.get(RESULT)
     self.result = stored if isinstance(stored, dict) else None
+    self.begin_t = 0.0
+    # going onroad stops this process: the page says how the last run ended, after a restart too
+    st = params.get(STATUS)
+    if isinstance(st, dict):
+      if st.get("state") in ("waiting", "running"):
+        self.last = {"end": "error", "why": "crash"}   # the process died in a run
+      elif st.get("end"):
+        self.last = {"end": st["end"], "why": st.get("why") or ""}
 
   # ---- session
   def begin(self) -> None:
@@ -259,12 +271,21 @@ class Daemon:
     self.state = "waiting"
     self.ready_since = self.lost_since = None
     self.last = {}
+    self.begin_t = self.now()
 
   def end(self, how: str, why: str = "") -> None:
     cloudlog.warning(f"race probe: session end ({how} {why})")
     self.params.put_bool(SESSION, False)
     self.last = {"end": how, "why": why}
     run, self.run = self.run, None
+    now = self.now()
+    # where the run got to, for the report: a run that never finishes still says how far it went and what held it
+    where = {"state": self.state, "session_s": round(now - self.begin_t)}
+    if self.state == "waiting":
+      where["blocker"] = self.blocker
+    if run is not None:
+      where |= {"run_s": round(now - run.t0), "turns": round(run.turns, 3), "cycles": len(run.tel_t),
+                "ours_pct": round(100.0 * run.ours / run.judged) if run.judged else None}
     self.state = "idle"
     if how == "done" and run is not None:
       try:
@@ -280,7 +301,7 @@ class Daemon:
         self.last = {"end": "error", "why": "analysis"}
     # every run goes to zoompilot, finished or not: a run that never reads tells us about that PCM too
     done = self.last.get("end") == "done"
-    report = zoomlink.report("race_probe", {**self.last, **(self.result if done else {})})
+    report = zoomlink.report("race_probe", {**self.last, **(self.result if done else where)})
     if done and report and self.result is not None:
       # the card says whether the result has gone, from whether this file is still in the outbox
       self.result = self.result | {"report": report}
@@ -382,6 +403,8 @@ class Daemon:
       st |= self.last
     if self.result is not None:
       st["result"] = self.result
+    if self.car.driving(now):
+      st["drive"] = True
     return st
 
 

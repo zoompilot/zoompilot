@@ -189,7 +189,7 @@ class EpsFlashLayout(SubPanelPage):
   def __init__(self, back_callback: Callable[[], None], status_source: Callable[[], dict | None] | None = None,
                send: Callable[[dict], None] | None = None):
     super().__init__(back_callback)
-    self._ctl = EpsFlashController(self._in_view, status_source, send)
+    self._ctl = EpsFlashController(self._in_view, status_source, send, close=back_callback)
     self._buttons: dict[str, Button] = {}
     for a in view.ACTIONS:
       self._buttons[a] = Button(cap(view.TITLES[a]), lambda a=a: self._on_action(a), font_size=BUTTON_FONT)

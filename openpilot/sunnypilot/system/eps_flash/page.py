@@ -11,7 +11,9 @@ and epsflashd keeps the CAN transceivers listening while it is fresh. The Mazda 
 PAGE = "EpsFlashPage"
 # every page whose heartbeat holds the device offroad
 HOLD_PAGES = (PAGE, "RaceProbePage")
-FRESH_S = 3.0
+# the UI writes the heartbeat through params' writer thread: under heavy disk writes (an updater finalize) a write
+# lands seconds late, so a page is gone only after this long
+FRESH_S = 10.0
 
 
 def page_holds(heartbeat, now: float, fresh_s: float = FRESH_S) -> bool:

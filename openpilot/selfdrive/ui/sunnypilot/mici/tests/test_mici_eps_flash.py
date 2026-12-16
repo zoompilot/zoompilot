@@ -139,8 +139,9 @@ def test_the_page_holds_offroad_and_the_screen_while_on_the_stack(gui, params):
 
 def test_the_hold_needs_a_fresh_heartbeat():
   from openpilot.system.hardware.hardwared import eps_page_holds
-  assert eps_page_holds(100.0, 101.0)
-  assert not eps_page_holds(100.0, 103.5) and not eps_page_holds(None, 1.0) and not eps_page_holds(105.0, 100.0)
+  from openpilot.sunnypilot.system.eps_flash.page import FRESH_S
+  assert eps_page_holds(100.0, 101.0) and eps_page_holds(100.0, 100.0 + FRESH_S - 0.5)
+  assert not eps_page_holds(100.0, 100.0 + FRESH_S + 0.5) and not eps_page_holds(None, 1.0) and not eps_page_holds(105.0, 100.0)
 
 
 @pytest.mark.parametrize("st,want", [(None, ("Flasher not running", "Restart the comma.")),

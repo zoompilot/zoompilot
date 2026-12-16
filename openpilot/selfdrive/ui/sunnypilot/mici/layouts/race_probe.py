@@ -23,7 +23,7 @@ class RaceProbeLayoutMici(NavScroller):
   def __init__(self, status_source: Callable[[], dict | None] | None = None,
                send: Callable[[dict], None] | None = None):
     super().__init__()
-    self._ctl = RaceProbeController(lambda: gui_app.widget_in_stack(self), status_source, send)
+    self._ctl = RaceProbeController(lambda: gui_app.widget_in_stack(self), status_source, send, close=lambda: self.dismiss())
     self._card = GuideCard()
     self._buttons: dict[str, BigButton] = {}
     self._shown: dict[str, bool] = {}

@@ -176,7 +176,7 @@ class EpsFlashLayoutMici(NavScroller):
                send: Callable[[dict], None] | None = None):
     super().__init__()
     # open while the page is on the navigation stack, a slider or the log page over it included
-    self._ctl = EpsFlashController(lambda: gui_app.widget_in_stack(self), status_source, send)
+    self._ctl = EpsFlashController(lambda: gui_app.widget_in_stack(self), status_source, send, close=lambda: self.dismiss())
     self._card = GuideCard()
     self._note = GreyBigButton(*view.NOTE_BACKUP)
     self._note.set_visible(lambda: view.note(self._ctl.status) is not None)

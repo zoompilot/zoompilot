@@ -26,7 +26,7 @@ class RaceProbeLayout(SubPanelPage):
   def __init__(self, back_callback: Callable[[], None], status_source: Callable[[], dict | None] | None = None,
                send: Callable[[dict], None] | None = None):
     super().__init__(back_callback)
-    self._ctl = RaceProbeController(self._in_view, status_source, send)
+    self._ctl = RaceProbeController(self._in_view, status_source, send, close=back_callback)
     self._buttons = {a: Button(cap(view.TITLES[a]), lambda a=a: self._ctl.command(a), font_size=BUTTON_FONT)
                      for a in view.ACTIONS}
     self._buttons["start"].set_button_style(ButtonStyle.PRIMARY)

@@ -188,6 +188,11 @@ def busy(st: dict | None) -> bool:
   return _running(st or {})
 
 
+def closes(st: dict | None) -> bool:
+  """The car left park: the page closes, so the device goes onroad; never under a job."""
+  return bool((st or {}).get("drive")) and not busy(st)
+
+
 def stale(st: dict | None, now: float, opened: float) -> bool:
   """The flasher is not running: no status since the page opened (after a grace), or its last one is old."""
   if not st:

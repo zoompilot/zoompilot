@@ -58,6 +58,9 @@ KEY_REFUSAL_MAX_AGE_S = 12 * 3600.0
 # ENGINE_DATA on bus 0 at 100 Hz, RPM big-endian 16 bit at 0.25 rpm/bit. 40 route starts of this car (2026-12-07):
 # engine off reads 0.75 rpm, a running engine 500 rpm and up within 1.2 s of cranking.
 ENGINE_ID, ENGINE_BUS = 0x202, 0
+# GEAR 0x228 byte 0 bits 0-2, park = 1; ENGINE_DATA bytes 2-3 speed at 0.01 km/h. The can socket keeps 1 batch in
+# 10, so a gear frame is seen about once a second
+GEAR_ID, GEAR_PARK, DRIVE_FRESH_S = 0x228, 1, 3.0
 ENGINE_RUNNING_RPM = 300.0
 ENGINE_FRESH_S = 1.0
 LISTEN = "EpsFlashListen"
@@ -429,6 +432,8 @@ class Daemon:
     self.action: str | None = None
     self.error: str | None = None
     self.rpm: tuple[float, float] | None = None     # (monotonic, rpm) of the last ENGINE_DATA
+    self.speed: tuple[float, float] | None = None   # (monotonic, km/h) of the last ENGINE_DATA
+    self.gear: tuple[float, int] | None = None      # (monotonic, gear) of the last GEAR
     self.rx0: int | None = None                     # the panda's bus 0 receive count, for the frames since
     self.watch = CarWatch(self._car_log, path=os.path.join(store_root, WATCH_FILE))
     self.listening = False
@@ -478,6 +483,12 @@ class Daemon:
     if self.rpm is None or time.monotonic() - self.rpm[0] > ENGINE_FRESH_S:
       return None
     return self.rpm[1] > ENGINE_RUNNING_RPM
+
+  def driving(self, now: float) -> bool:
+    """Out of park or rolling: the page closes, so the device goes onroad."""
+    gear = self.gear if self.gear is not None and now - self.gear[0] <= DRIVE_FRESH_S else None
+    speed = self.speed if self.speed is not None and now - self.speed[0] <= DRIVE_FRESH_S else None
+    return (gear is not None and gear[1] != GEAR_PARK) or (speed is not None and speed[1] > 0.0)
 
   def running(self) -> set[str]:
     if self.sm.recv_frame.get("managerState", 0) == 0:
@@ -530,8 +541,11 @@ class Daemon:
       self.volts.popleft()
     if self.sm.updated.get("can", False):
       for c in self.sm["can"]:
-        if c.address == ENGINE_ID and c.src == ENGINE_BUS and len(c.dat) >= 2:
+        if c.address == ENGINE_ID and c.src == ENGINE_BUS and len(c.dat) >= 4:
           self.rpm = (now, ((c.dat[0] << 8) | c.dat[1]) * 0.25)
+          self.speed = (now, ((c.dat[2] << 8) | c.dat[3]) * 0.01)
+        elif c.address == GEAR_ID and c.src == ENGINE_BUS and len(c.dat) >= 1:
+          self.gear = (now, c.dat[0] & 0x07)
     # bus 0 frames from the panda's own count: the can socket here keeps only its latest batch (1 in 10)
     rx0 = p["rx0"] if p is not None else None
     frames = (rx0 - self.rx0) & 0xFFFFFFFF if rx0 is not None and self.rx0 is not None else 0
@@ -723,6 +737,7 @@ class Daemon:
     d["battery_v"] = round(min(v) / 1000, 2) if v else None
     d["engine"] = self.engine()
     now = time.monotonic()
+    d["drive"] = self.driving(now)
     w = self.watch
     d["car"] = {"ignition": w.ign, "off_s": w.off_s(now), "bus": w.bus(), "rested": w.rested(now),
                 "rest": w.rest_problem(now), "engine_off_s": w.engine_off_s(now), "engine_ran": w.engine_ran,

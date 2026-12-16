@@ -73,6 +73,11 @@ def busy(st: dict | None) -> bool:
   return (st or {}).get("state") in ("waiting", "running")
 
 
+def closes(st: dict | None) -> bool:
+  """The car left park: the page closes, so the device goes onroad. A run ends on its own first (park, moving)."""
+  return bool((st or {}).get("drive")) and (st or {}).get("state") != "running"
+
+
 def _ms(us) -> str:
   return f"{float(us) / 1000:.2f} ms"
 
@@ -131,6 +136,8 @@ def card(st: dict | None, is_stale: bool = False, sent: str = "") -> Card:
   end, why = st.get("end"), st.get("why") or ""
   if end == "interrupted":
     return Card("stopped", "", None, INTERRUPTED.get(why, "The car was not ready."), "warn")
+  if end == "stopped" and why == "page":
+    return Card("stopped", "", None, "The page closed. The test runs while this page is open.", "warn")
   if end == "error":
     return Card("failed", "", None, ERRORS.get(why, ERRORS["crash"]), "error")
   r = st.get("result")

@@ -50,8 +50,10 @@ class EpsFlashController:
   view = view
 
   def __init__(self, in_view: Callable[[], bool], status_source: Callable[[], dict | None] | None = None,
-               send: Callable[[dict], None] | None = None):
+               send: Callable[[dict], None] | None = None, close: Callable[[], None] | None = None):
     self._in_view = in_view
+    self._close = close
+    self.closing = False
     self._status_source = status_source or (lambda: ui_state.params.get(self.STATUS))
     self._send = send or (lambda cmd: ui_state.params.put(self.COMMAND, cmd))
     self.status: dict | None = None
@@ -63,6 +65,7 @@ class EpsFlashController:
   def open(self):
     """The page came on screen: hold, and read the EPS (there is no read button)."""
     self.opened = time.monotonic()
+    self.closing = False
     self.hold(True)
     self.command("identify")
 
@@ -100,6 +103,10 @@ class EpsFlashController:
       return False
     self.last = now
     self.status = self._status_source()
+    # the car left park: leave the page, which ends the hold
+    if self._close is not None and not self.closing and self.view.closes(self.status) and not self.stale():
+      self.closing = True
+      self._close()
     return True
 
   def stale(self) -> bool:

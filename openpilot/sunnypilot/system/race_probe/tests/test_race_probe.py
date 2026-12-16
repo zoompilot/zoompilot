@@ -13,6 +13,7 @@ import os
 import numpy as np
 import pytest
 
+from openpilot.sunnypilot.system.eps_flash import page
 from openpilot.sunnypilot.system.race_probe import analysis, raceprobed as rp, view
 
 PERIOD = 20000
@@ -303,10 +304,49 @@ def test_stop_and_a_closed_page_end_the_run(tmp_path):
   assert rig.d.state == "running"
   rig.page = False
   sent = None
-  rig.run(3.5)                 # the heartbeat goes stale (page.FRESH_S)
+  rig.run(page.FRESH_S + 0.5)  # the heartbeat goes stale
   sent = len(rig.sent)
   rig.run(1.0)
   assert rig.d.state == "idle" and not rig.params.get_bool(rp.SESSION) and len(rig.sent) == sent
+
+
+
+def test_a_closed_page_reports_how_far_the_run_got_and_the_page_says_so_after_a_restart(tmp_path):
+  from openpilot.sunnypilot.zoomlink import outbox
+  rig = Rig(tmp_path)
+  rig.command("start")
+  rig.run(rp.READY_S + 30.0)
+  assert rig.d.state == "running"
+  rig.page = False
+  rig.run(page.FRESH_S + 1.0)
+  assert (rig.status["end"], rig.status["why"]) == ("stopped", "page")
+  [name] = os.listdir(outbox.outbox_dir())
+  body = outbox.read(os.path.join(outbox.outbox_dir(), name))["body"]
+  assert body["state"] == "running" and body["run_s"] >= 30 and body["cycles"] > 0 and "turns" in body
+  # going onroad stops raceprobed; the next one still says how the run ended
+  d = rp.Daemon(rig.params, now=lambda: rig.t, root=str(tmp_path))
+  rig.d, rig.page = d, True
+  rig.run(1.0)
+  assert (rig.status["end"], rig.status["why"]) == ("stopped", "page")
+  assert view.card(rig.status).title == "stopped"
+
+
+def test_a_process_that_died_in_a_run_says_so(tmp_path):
+  rig = Rig(tmp_path)
+  rig.command("start")
+  rig.run(rp.COMMAND_FRESH_S + 1.0)    # the start command is old by the restart
+  assert rig.status["state"] == "running"
+  rig.d = rp.Daemon(rig.params, now=lambda: rig.t, root=str(tmp_path))
+  rig.run(1.0)
+  assert (rig.status["end"], rig.status["why"]) == ("error", "crash")
+
+
+def test_a_page_hold_keeps_the_updater_off():
+  from openpilot.system.manager.process_config import updater
+  params = FakeParams()
+  assert updater(False, params, None)
+  params.put(rp.PAGE, __import__("time").monotonic())
+  assert not updater(False, params, None) and not updater(True, params, None)
 
 
 def test_a_panda_that_does_not_race_is_an_error(tmp_path):
@@ -422,3 +462,20 @@ def test_the_result_card_says_whether_it_reached_zoompilot():
   assert view.card(st).sub == ""
   c = view.card({"state": "idle", "result": {"outcome": "takes_all", "cycles": 5, "time": "t0"}}, sent=view.SUBMITTED)
   assert (c.sub, c.detail) == (view.SUBMITTED, "Every frame taken over 5 cycles. t0")
+
+
+def test_leaving_park_ends_the_run_then_the_page_closes(tmp_path):
+  rig = Rig(tmp_path)
+  rig.run(1.0)
+  assert "drive" not in rig.status and not view.closes(rig.status)
+  rig.command("start")
+  rig.run(rp.READY_S + 5.0)
+  assert rig.status["state"] == "running"
+  rig.bench.gear = 4                        # drive
+  rig.run(0.3)
+  assert rig.status["drive"] and not view.closes(rig.status), "the run ends first, as interrupted"
+  rig.run(rp.LOST_S + 1.0)
+  assert (rig.status["end"], rig.status["why"]) == ("interrupted", "park") and view.closes(rig.status)
+  rig.bench.gear, rig.bench.speed = rp.GEAR_PARK, 3.0     # rolling in park reads as driving too
+  rig.run(1.0)
+  assert view.closes(rig.status)
