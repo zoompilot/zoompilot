@@ -39,6 +39,11 @@ ACTIONS = tuple(TITLES)
 # the one confirmation of an erasing action: the mici slider
 SLIDER = {"install": "slide to install", "update": "slide to update", "restore_stock": "slide to restore",
           "finish": "slide to install"}
+# the same confirmation on the tizi, which has no slider: a dialog with the action as its red button
+_ERASE = "The EPS is erased and rewritten. Keep the ignition on until it is done."
+CONFIRM = {"install": f"Install the angle firmware? {_ERASE}", "update": f"Update the angle firmware? {_ERASE}",
+           "restore_stock": f"Restore the stock firmware? {_ERASE}",
+           "finish": "Finish the install? The EPS is written again. Keep the ignition on until it is done."}
 
 LINE_MAX = 26      # characters on one line of a mici card at its font; longer text drops words, never shrinks
 

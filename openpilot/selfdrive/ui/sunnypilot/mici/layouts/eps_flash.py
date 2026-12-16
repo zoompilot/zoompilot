@@ -9,11 +9,9 @@ EpsFlashCommand and shows EpsFlashStatus; the session runs in epsflashd, never h
 which buttons appear is eps_flash/view.py. The first card is laid out as the models page's download card (header,
 small line, bar, one detail line), so the install reads as the model download does. How openpilot steers the angle firmware is a Steering setting.
 
-While the page (or a dialog over it) is on the navigation stack it holds the device offroad (EpsFlashPage, a
-heartbeat hardwared honours while fresh) and keeps the screen from timing out back to home.
+While the page (or a dialog over it) is on the navigation stack it holds the device offroad and keeps the screen
+from timing out back to home (eps_flash_page.py, shared with the tizi page).
 """
-import itertools
-import time
 from collections.abc import Callable
 
 import raylib_nb as rl
@@ -22,20 +20,13 @@ from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog
 # the models page's download card: one palette and one bar for both pages
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models import BAR_FILL, HEADER_COLOR, SUB_COLOR, TONE_COLORS, draw_bar
-from openpilot.selfdrive.ui.ui_state import device, ui_state
+from openpilot.selfdrive.ui.sunnypilot.eps_flash_page import EpsFlashController
 from openpilot.sunnypilot.system.eps_flash import view
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets.scroller import NavScroller
-
-COMMAND, STATUS = "EpsFlashCommand", "EpsFlashStatus"
-PAGE = "EpsFlashPage"
-HEARTBEAT_S = 0.5
-SCREEN_TIMEOUT_S = 30 * 60     # no kick back to home while the page is open; restarted while a job runs
-REFRESH_S = 0.5
-_ids = itertools.count(int(time.monotonic() * 1000))
 
 STEP_FONT = 36          # the grey cards' size; a long label is cut, the font never shrinks
 STEP_LINE = 46
@@ -180,15 +171,13 @@ class EpsFlashLayoutMici(NavScroller):
   def __init__(self, status_source: Callable[[], dict | None] | None = None,
                send: Callable[[dict], None] | None = None):
     super().__init__()
-    self._status_source = status_source or (lambda: ui_state.params.get(STATUS))
-    self._send = send or (lambda cmd: ui_state.params.put(COMMAND, cmd))
-    self._status: dict | None = None
-    self._last = 0.0
+    # open while the page is on the navigation stack, a slider or the log page over it included
+    self._ctl = EpsFlashController(lambda: gui_app.widget_in_stack(self), status_source, send)
     self._card = GuideCard()
     self._note = GreyBigButton(*view.NOTE_BACKUP)
-    self._note.set_visible(lambda: view.note(self._status) is not None)
-    self._steps = StepsCard(lambda: view.steps(self._status))
-    self._steps.set_visible(lambda: view.steps(self._status) is not None)
+    self._note.set_visible(lambda: view.note(self._ctl.status) is not None)
+    self._steps = StepsCard(lambda: view.steps(self._ctl.status))
+    self._steps.set_visible(lambda: view.steps(self._ctl.status) is not None)
     self._buttons: dict[str, BigButton] = {}
     self._shown: dict[str, bool] = {}
     for a in view.ACTIONS:
@@ -198,56 +187,24 @@ class EpsFlashLayoutMici(NavScroller):
       b.set_enabled(lambda a=a: self._shown.get(a, False))
       self._buttons[a] = b
     self._scroller.add_widgets([self._card, self._steps, *self._buttons.values(), self._note])
-    self._opened = time.monotonic()
-    self._beat = 0.0
-    self._holding = False
-    self._apply(None)
+    self._apply()
 
   def show_event(self):
     super().show_event()
-    self._opened = time.monotonic()
-    self._hold(True)
-    self._command("identify")         # the page reads the EPS by itself; there is no read button
-
-  # ---- offroad hold and screen timeout, for as long as the page is on the stack (a slider over it included)
-  def _hold(self, on: bool):
-    if on and not self._holding:
-      self._holding = True
-      device.set_override_interactive_timeout(SCREEN_TIMEOUT_S)
-      gui_app.add_nav_stack_tick(self._tick)
-      self._tick()
-    elif not on and self._holding:
-      self._holding = False
-      device.set_override_interactive_timeout(None)
-      gui_app.remove_nav_stack_tick(self._tick)
-      ui_state.params.remove(PAGE)
-
-  def _tick(self):
-    if not gui_app.widget_in_stack(self):
-      self._hold(False)
-      return
-    now = time.monotonic()
-    if now - self._beat >= HEARTBEAT_S:
-      self._beat = now
-      ui_state.params.put(PAGE, now)
-      if view.busy(self._status):
-        # a backup can outlast the timeout: count it from the end of the job, not the opening of the page
-        device.set_override_interactive_timeout(SCREEN_TIMEOUT_S)
-
-  def _command(self, cmd: str):
-    self._send({"cmd": cmd, "id": next(_ids)})
+    self._ctl.open()
 
   def _on_action(self, a: str):
     if a in view.SLIDER:
       # the one confirmation of an erase: the red slider
-      gui_app.push_widget(BigConfirmationDialog(view.SLIDER[a], _warning_icon(), lambda: self._command(a), red=True))
+      gui_app.push_widget(BigConfirmationDialog(view.SLIDER[a], _warning_icon(), lambda: self._ctl.command(a), red=True))
     elif a == "log":
-      gui_app.push_widget(LogPage(self._status))
+      gui_app.push_widget(LogPage(self._ctl.status))
     else:
-      self._command(a)
+      self._ctl.command(a)
 
-  def _apply(self, st: dict | None):
-    self._card.set_card(view.card(st, view.stale(st, time.monotonic(), self._opened)))
+  def _apply(self):
+    st = self._ctl.status
+    self._card.set_card(self._ctl.card())
     self._shown = dict(view.buttons(st))
     title = view.log_title(st)
     if self._buttons["log"].text != title:
@@ -255,8 +212,5 @@ class EpsFlashLayoutMici(NavScroller):
 
   def _update_state(self):
     super()._update_state()
-    now = time.monotonic()
-    if now - self._last >= REFRESH_S:
-      self._last = now
-      self._status = self._status_source()
-      self._apply(self._status)
+    if self._ctl.poll():
+      self._apply()
