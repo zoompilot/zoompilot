@@ -44,7 +44,7 @@ class DeveloperLayoutMici(NavScroller):
           if error is None:
             self._ssh_keys_btn.set_value(username)
           else:
-            self._ssh_keys_btn.set_value("not set")
+            self._ssh_keys_btn.set_value(ui_state.params.get("GithubUsername") or "not set")
             gui_app.push_widget(BigDialog("", error))
 
         self._ssh_fetcher.fetch(username, on_response)
@@ -81,6 +81,10 @@ class DeveloperLayoutMici(NavScroller):
     self._lat_maneuver_toggle = BigToggle("lateral maneuver mode", initial_state=ui_state.params.get_bool("LateralManeuverMode"),
                                           toggle_callback=self._on_lat_maneuver_mode,
                                           description="Run lateral maneuvers for testing steering control.")
+    self._lat_excitation_toggle = BigToggle("steering excitation", initial_state=ui_state.params.get_bool("LateralExcitationMode"),
+                                            toggle_callback=self._on_lat_excitation_mode,
+                                            description="Run open-loop steering torque steps and sweeps to measure the steering. " +
+                                                        "Empty, straight road only. Needs Steer by Angle off.")
     self._alpha_long_toggle = BigToggle("alpha longitudinal", initial_state=ui_state.params.get_bool("AlphaLongitudinalEnabled"),
                                         toggle_callback=self._on_alpha_long_enabled,
                                         description="Use alpha openpilot longitudinal control instead of stock ACC. This may disable Automatic Emergency " +
@@ -118,6 +122,7 @@ class DeveloperLayoutMici(NavScroller):
       self._joystick_toggle,
       self._long_maneuver_toggle,
       self._lat_maneuver_toggle,
+      self._lat_excitation_toggle,
       self._alpha_long_toggle,
       self._tss3_oracle_auto_toggle,
       self._diagnostic_archive_toggle,
@@ -133,6 +138,7 @@ class DeveloperLayoutMici(NavScroller):
       ("JoystickDebugMode", self._joystick_toggle),
       ("LongitudinalManeuverMode", self._long_maneuver_toggle),
       ("LateralManeuverMode", self._lat_maneuver_toggle),
+      ("LateralExcitationMode", self._lat_excitation_toggle),
       ("AlphaLongitudinalEnabled", self._alpha_long_toggle),
       ("DiagnosticArchiveEnabled", self._diagnostic_archive_toggle),
       ("PandaAutoRecoveryEnabled", self._panda_auto_recovery_toggle),
@@ -140,9 +146,9 @@ class DeveloperLayoutMici(NavScroller):
       ("NavigationEnabled", self._navigation_toggle),
     )
     onroad_blocked_toggles = (self._adb_toggle, self._joystick_toggle, self._tss3_oracle_auto_toggle)
-    release_blocked_toggles = (self._joystick_toggle, self._long_maneuver_toggle, self._lat_maneuver_toggle,
+    release_blocked_toggles = (self._joystick_toggle, self._long_maneuver_toggle, self._lat_maneuver_toggle, self._lat_excitation_toggle,
                                self._alpha_long_toggle, self._navigation_toggle, self._tss3_oracle_auto_toggle)
-    engaged_blocked_toggles = (self._long_maneuver_toggle, self._lat_maneuver_toggle, self._alpha_long_toggle)
+    engaged_blocked_toggles = (self._long_maneuver_toggle, self._lat_maneuver_toggle, self._lat_excitation_toggle, self._alpha_long_toggle)
 
     # Hide non-release toggles on release builds
     for item in release_blocked_toggles:
@@ -186,9 +192,11 @@ class DeveloperLayoutMici(NavScroller):
       long_man_enabled = ui_state.has_longitudinal_control and ui_state.is_offroad()
       self._long_maneuver_toggle.set_enabled(long_man_enabled)
       self._lat_maneuver_toggle.set_enabled(ui_state.is_offroad())
+      self._lat_excitation_toggle.set_enabled(ui_state.is_offroad())
     else:
       self._long_maneuver_toggle.set_enabled(False)
       self._lat_maneuver_toggle.set_enabled(False)
+      self._lat_excitation_toggle.set_enabled(False)
       self._alpha_long_toggle.set_visible(False)
 
     fingerprint = ui_state.CP.carFingerprint if ui_state.CP is not None else None
@@ -224,6 +232,14 @@ class DeveloperLayoutMici(NavScroller):
     self._joystick_toggle.set_checked(False)
     ui_state.params.put_bool("LongitudinalManeuverMode", False, block=True)
     self._long_maneuver_toggle.set_checked(False)
+    restart_needed_callback()
+
+  def _on_lat_excitation_mode(self, state: bool):
+    ui_state.params.put_bool("LateralExcitationMode", state, block=True)
+    for key, toggle in (("JoystickDebugMode", self._joystick_toggle), ("LongitudinalManeuverMode", self._long_maneuver_toggle),
+                        ("LateralManeuverMode", self._lat_maneuver_toggle)):
+      ui_state.params.put_bool(key, False, block=True)
+      toggle.set_checked(False)
     restart_needed_callback()
 
   def _on_alpha_long_enabled(self, state: bool):

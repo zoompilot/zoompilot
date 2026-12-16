@@ -27,8 +27,21 @@ class TestCameraOffset(OpenpilotTestCase):
     self.camera_offset = CameraOffsetHelper()
     self.dc = DEVICE_CAMERAS[('mici', 'os04c10')]
 
+  def test_load_offset_resets_out_of_range(self):
+    class Params:
+      def __init__(self, v): self.v = v
+      def get(self, key, return_default=False): return self.v
+      def put(self, key, v): self.v = v
+
+    for stored, used in ((0.2, 0.2), (-0.35, -0.35), (4.0, 0.0), (-35.0, 0.0), (float('nan'), 0.0), (None, 0.0)):
+      params = Params(stored)
+      self.camera_offset.load_offset(params)
+      assert self.camera_offset.camera_offset == used
+      assert params.v == (stored if used == stored else 0.0)
+
   def test_smoothing(self):
-    self.camera_offset.set_offset(0.2)
+    self.camera_offset.set_offset(0.0)
+    self.camera_offset.set_offset(0.2)  # a setting changed on the road is moved to, not jumped to
 
     sm = MockStruct(
       deviceState=MockStruct(deviceType='mici'),
@@ -46,6 +59,32 @@ class TestCameraOffset(OpenpilotTestCase):
     np.testing.assert_almost_equal(self.camera_offset.actual_camera_offset, 0.02)
     self.camera_offset.update(main_transform, extra_transform, sm, False)
     np.testing.assert_almost_equal(self.camera_offset.actual_camera_offset, 0.038)
+
+    # and it arrives: the transform is then the same, bit for bit, on every calibration message after
+    seen = [self.camera_offset.update(main_transform, extra_transform, sm, False) for _ in range(80)]
+    assert self.camera_offset.actual_camera_offset == 0.2
+    changed = [i for i in range(1, len(seen)) if not all(np.array_equal(a, b) for a, b in zip(seen[i], seen[i - 1], strict=True))]
+    assert changed and changed[-1] < 60, changed   # within 15 s of the change at 4 Hz
+
+  def test_a_start_is_at_the_setting(self):
+    # no ramp from zero after modeld starts: 33 s of a transform that changed on every calibration message
+    self.camera_offset.set_offset(0.08)
+    assert self.camera_offset.actual_camera_offset == 0.08
+    sm = MockStruct(
+      deviceState=MockStruct(deviceType='mici'),
+      narrowRoadCameraState=MockStruct(sensor='os04c10'),
+      extrinsicsCalibration=MockStruct(rpyCalib=[0.0, 0.05, 0.01], height=[1.22])
+    )
+    device_from_calib_euler = np.array(sm['extrinsicsCalibration'].rpyCalib, dtype=np.float32)
+    main_transform = get_warp_matrix(device_from_calib_euler, self.dc.narrow_road.intrinsics, False).astype(np.float32)
+    extra_transform = get_warp_matrix(device_from_calib_euler, self.dc.wide_road.intrinsics, True).astype(np.float32)
+    first = self.camera_offset.update(main_transform, extra_transform, sm, False)
+    for _ in range(8):
+      self.camera_offset.set_offset(0.08)   # the params are read again every few frames
+      again = self.camera_offset.update(main_transform, extra_transform, sm, False)
+      np.testing.assert_array_equal(again[0], first[0])
+      np.testing.assert_array_equal(again[1], first[1])
+    assert not np.array_equal(first[0], main_transform)
 
   def test_apply_camera_offset(self):
     intrinsics = self.dc.narrow_road.intrinsics

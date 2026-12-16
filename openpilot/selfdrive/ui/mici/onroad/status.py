@@ -1,8 +1,7 @@
 """
 Engaged and override can flap every frame (gas taps, steer override on driver torque near the threshold),
-so anything that looks different between them must go through status_fade instead of switching on
-ui_state.status. Override shows instantly and holds until engaged for OVERRIDE_HOLD, so flapping shows
-a steady override. Everything else fades.
+so anything that looks different between them fades with a StatusFade instead of switching on ui_state.status.
+Override holds until engaged for OVERRIDE_HOLD, so flapping shows a steady override.
 """
 import numpy as np
 import raylib_nb as rl
@@ -10,12 +9,8 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.ui.lib.application import gui_app
 
-STATUS_FADE_RC = 0.25
 OVERRIDE_HOLD = 0.3
 STATUSES = tuple(UIStatus)
-# sunnypilot: MADS lateral-only steers, so it draws as engaged. Longitudinal-only draws as disengaged
-# wherever a caller doesn't name it
-MADS_FOLD = {UIStatus.LAT_ONLY: UIStatus.ENGAGED}
 
 
 def lerp_color(a: rl.Color, b: rl.Color, t: float) -> rl.Color:
@@ -23,42 +18,28 @@ def lerp_color(a: rl.Color, b: rl.Color, t: float) -> rl.Color:
 
 
 class StatusFade:
-  """ui_state.status as weights, stepped once per frame"""
-  def __init__(self, fold: bool = True):
-    self._fold = fold
-    self._weights: FirstOrderFilter | None = None
+  """ui_state.status as weights, faded with rc and stepped once per frame"""
+  def __init__(self, rc: float):
+    self._weights = FirstOrderFilter(np.zeros(len(STATUSES)), rc, 1 / gui_app.target_fps, initialized=False)
     self._frame = -1
     self._override_time = float('-inf')
 
   def _update(self) -> np.ndarray:
-    if self._weights is None or ui_state.sm.frame != self._frame:
+    if ui_state.sm.frame != self._frame:
       self._frame = ui_state.sm.frame
       now = rl.get_time()
-      current = MADS_FOLD.get(ui_state.status, ui_state.status) if self._fold else ui_state.status
-      if current == UIStatus.OVERRIDE:
+      if ui_state.status == UIStatus.OVERRIDE:
         self._override_time = now
-      held = current == UIStatus.ENGAGED and now - self._override_time < OVERRIDE_HOLD
-      status = UIStatus.OVERRIDE if held else current
-      target = np.array([status == s for s in STATUSES], dtype=float)
-      if self._weights is None:
-        self._weights = FirstOrderFilter(target, STATUS_FADE_RC, 1 / gui_app.target_fps)
-      elif status == UIStatus.OVERRIDE:
-        self._weights.x = target
-      else:
-        self._weights.update(target)
+      held = ui_state.status == UIStatus.ENGAGED and now - self._override_time < OVERRIDE_HOLD
+      status = UIStatus.OVERRIDE if held else ui_state.status
+      self._weights.update(np.array([status == s for s in STATUSES], dtype=float))
     return self._weights.x
 
-  def weight(self, *statuses: UIStatus) -> float:
-    # sunnypilot: several statuses sum, e.g. disengaged and longitudinal-only both don't steer
-    weights = self._update()
-    return float(sum(weights[STATUSES.index(s)] for s in statuses))
+  def weight(self, status: UIStatus) -> float:
+    return float(self._update()[STATUSES.index(status)])
 
   def color(self, colors: dict[UIStatus, rl.Color]) -> rl.Color:
-    # sunnypilot: a MADS status the caller doesn't name draws as disengaged
-    fallback = colors[UIStatus.DISENGAGED]
-    rgba = sum(w * np.array([c.r, c.g, c.b, c.a], dtype=float) for w, c in zip(self._update(), (colors.get(s, fallback) for s in STATUSES), strict=True))
+    # sunnypilot: MADS statuses a caller leaves out take the engaged (lateral only) or disengaged (longitudinal only) color
+    colors = {UIStatus.LAT_ONLY: colors[UIStatus.ENGAGED], UIStatus.LONG_ONLY: colors[UIStatus.DISENGAGED], **colors}
+    rgba = sum(w * np.array([c.r, c.g, c.b, c.a], dtype=float) for w, c in zip(self._update(), (colors[s] for s in STATUSES), strict=True))
     return rl.Color(*np.round(rgba).astype(int).tolist())
-
-
-status_fade = StatusFade()
-status_fade_mads = StatusFade(fold=False)  # sunnypilot: the confidence ball's own lateral-only and longitudinal-only colors

@@ -315,13 +315,17 @@ class TestOneLanePerBlinker(OpenpilotTestCase):
     assert self.DH.lane_change_state == LaneChangeState.laneChangeStarting
     self._step(FakeCarState(left_blinker=True), lane_change_prob=1.0, n=int(3.0 / DT_MDL))
     self._step(FakeCarState(left_blinker=True), lane_change_prob=0.0)
-    assert self.DH.lane_change_state == LaneChangeState.preLaneChange
+    # auto modes end the lane change (no nudge prompt); nudge mode waits for the next nudge
+    expected = LaneChangeState.preLaneChange if mode == AutoLaneChangeMode.NUDGE else LaneChangeState.off
+    assert self.DH.lane_change_state == expected
 
   @parameterized.expand(AUTO_LANE_CHANGE_TIMER_COMBOS)
   def test_auto_mode_ignores_torque_after_a_change(self, timer_state, timer_delay):
     self._run_first_change(timer_state, torque=0.0)
-    self._step(FakeCarState(left_blinker=True, steering_torque=30.0), n=int(5.0 / DT_MDL))
-    assert self.DH.lane_change_state == LaneChangeState.preLaneChange
+    for _ in range(int(5.0 / DT_MDL)):
+      self._step(FakeCarState(left_blinker=True, steering_torque=30.0))
+      # no preLaneChange either: selfdrived would prompt for a nudge this mode ignores
+      assert self.DH.lane_change_state == LaneChangeState.off
 
     # cycling the blinker arms the next change
     self._step(FakeCarState())

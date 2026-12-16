@@ -83,7 +83,8 @@ class TestV0Parity:
 
     v0 = make_lac(LatControlTorqueV0)
     assert v0.extension.overrides_output
-    assert v0.pid.pos_limit == pytest.approx(v0.steer_max)
+    # the override runs its own torque-space PID; v0's lat-accel PID is not the one that steers
+    assert v0.extension._pid.pos_limit == pytest.approx(v0.steer_max)
 
   def test_pid_limits_follow_steer_max(self, params):
     """The rail arrives from the extension as steer_max; v0's update_limits (not overridden)

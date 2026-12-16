@@ -46,7 +46,8 @@ class TestSetpointReconcile:
     self.v_cruise_helper = VCruiseHelper(self.CP, self.CP_SP)
     self.is_metric = False  # the dash unit; kph-valued fixtures below scale by MPH or 1
 
-  def set_regime(self, source='cruise', icbm_state='inactive', sla_state='disabled', limit_kph=0.):
+  def limit_plan(self, limit_kph, source='cruise', icbm_state='inactive', sla_state='disabled'):
+    # the resolver's limit and the plan regime, leaving the arbiter's session to run itself
     LP_SP = custom.LongitudinalPlanSP()
     LP_SP.longitudinalPlanSource = source
     LP_SP.speedLimit.assist.state = sla_state
@@ -57,6 +58,9 @@ class TestSetpointReconcile:
     CC_SP.intelligentCruiseButtonManagement.state = icbm_state
     self.v_cruise_helper.update_speed_limit_assist(self.is_metric, LP_SP)
     self.v_cruise_helper.update_plan_regime(LP_SP, CC_SP)
+
+  def set_regime(self, source='cruise', icbm_state='inactive', sla_state='disabled', limit_kph=0.):
+    self.limit_plan(limit_kph, source, icbm_state, sla_state)
     # the arbiter owns the session now: an "SLA active" regime is arbiter state, not
     # a longitudinalPlanSP echo
     arb = self.v_cruise_helper.cruise_arbiter
@@ -76,10 +80,10 @@ class TestSetpointReconcile:
     self.run_frames(make_car_state(dash_kph=dash_kph), n=5, enabled=True)
     assert abs(self.v_cruise_helper.v_cruise_kph - dash_kph) < 0.1
 
-  def press(self, button_type, dash_kph):
-    CS = make_car_state(dash_kph=dash_kph, button_events=[ButtonEvent(type=button_type, pressed=True)])
-    self.run_frames(CS, n=2)
-    CS = make_car_state(dash_kph=dash_kph, button_events=[ButtonEvent(type=button_type, pressed=False)])
+  def press(self, button_type, dash_kph, gas=False, hold=2):
+    CS = make_car_state(dash_kph=dash_kph, gas_pressed=gas, button_events=[ButtonEvent(type=button_type, pressed=True)])
+    self.run_frames(CS, n=hold)
+    CS = make_car_state(dash_kph=dash_kph, gas_pressed=gas, button_events=[ButtonEvent(type=button_type, pressed=False)])
     self.run_frames(CS, n=1)
 
   def test_adopts_trailing_ecu_increment(self):
@@ -254,3 +258,72 @@ class TestSetpointReconcile:
     self.press(ButtonType.decelCruise, dash_kph=20 * MPH)
     self.run_frames(make_car_state(dash_kph=dash_kph), n=20)
     assert self.v_cruise_helper.v_cruise_kph == pytest.approx(expected_kph, abs=0.1)
+
+  # an upward SLA confirm on an ICBM car (route 0000011c--161281e6cf seg 27, t=1676-1684)
+
+  def tap(self, button_type, dash_mph, step, gap_frames, gas=True):
+    # one wheel tap with the dash at dash_mph; the ECU's own step lands right after it
+    self.press(button_type, dash_mph * MPH, gas=gas, hold=3)
+    self.run_frames(make_car_state(dash_kph=(dash_mph + step) * MPH, gas_pressed=gas), n=gap_frames)
+    return dash_mph + step
+
+  def confirm_up(self, baseline_mph, limit_mph):
+    # engaged and settled at the baseline under a higher limit: the prompt opens after the
+    # engage guard; the driver reads it, then confirms with +, and the ECU steps once
+    self.limit_plan(limit_mph * MPH)
+    self.v_cruise_helper.cruise_arbiter.enabled = True
+    self.engage_at(baseline_mph * MPH)
+    self.run_frames(make_car_state(dash_kph=baseline_mph * MPH, gas_pressed=True), n=200)
+    arb = self.v_cruise_helper.cruise_arbiter
+    assert arb.prompting
+    dash = self.tap(ButtonType.accelCruise, baseline_mph, 1, 5)
+    assert arb.session_active
+    assert self.v_cruise_helper.v_cruise_kph == pytest.approx(limit_mph * MPH, abs=0.5)
+    return dash
+
+  def test_dialing_up_under_a_limit_ends_where_the_dash_does(self):
+    """Engaged on the gas at 35 and tapping + up to 40 under a 44 limit. A prompt opened in
+    the 0.5 s pause between taps and the next tap confirmed it, writing 44 into the setpoint
+    while the ECU only stepped once; the tap after dismissed the session and left 44 there,
+    taps stacked to 46, and on gas release the servo walked the dash 40 -> 46."""
+    self.limit_plan(44 * MPH)
+    self.v_cruise_helper.cruise_arbiter.enabled = True
+    self.engage_at(35 * MPH)
+    dash = 35
+    for gap in (30, 80, 30, 110, 30):  # the route's pauses, in frames
+      dash = self.tap(ButtonType.accelCruise, dash, 1, gap)
+    assert dash == 40
+    self.run_frames(make_car_state(dash_kph=40 * MPH, gas_pressed=True), n=50)
+    assert self.v_cruise_helper.v_cruise_kph == pytest.approx(40 * MPH, abs=0.5)
+    # once the driver stops, the prompt opens and nothing has been confirmed for them
+    self.run_frames(make_car_state(dash_kph=40 * MPH), n=100)
+    assert self.v_cruise_helper.cruise_arbiter.prompting
+    assert self.v_cruise_helper.v_cruise_kph == pytest.approx(40 * MPH, abs=0.5)
+
+  def test_dismiss_before_the_dash_arrives_gives_the_confirm_back(self):
+    """Confirmed 36 -> 44 on the gas, where the servo cannot walk the dash; a + tap then
+    dismisses. The setpoint must follow the ECU's step from the dash, not keep the limit."""
+    dash = self.confirm_up(36, 44)
+    dash = self.tap(ButtonType.accelCruise, dash, 1, 120)
+    assert dash == 38
+    assert not self.v_cruise_helper.cruise_arbiter.session_active
+    assert self.v_cruise_helper.v_cruise_kph == pytest.approx(38 * MPH, abs=0.5)
+    # and the next taps step from there
+    dash = self.tap(ButtonType.accelCruise, dash, 1, 120)
+    assert self.v_cruise_helper.v_cruise_kph == pytest.approx(39 * MPH, abs=0.5)
+
+  def test_dismiss_after_the_dash_arrives_steps_from_the_limit(self):
+    """A confirm the servo carried out is the driver's: dismissing it steps from the limit."""
+    self.confirm_up(36, 44)
+    self.run_frames(make_car_state(dash_kph=44 * MPH), n=20)
+    assert self.v_cruise_helper.adoption_baseline_kph is None
+    self.tap(ButtonType.accelCruise, 44, 1, 120, gas=False)
+    assert self.v_cruise_helper.v_cruise_kph == pytest.approx(45 * MPH, abs=0.5)
+
+  def test_dismiss_never_drops_below_the_pre_confirm_setpoint(self):
+    """A dash held under the old setpoint (a curve, a lower limit) is not a setpoint: the
+    give-back stops at the pre-confirm value and the servo restores to it."""
+    self.confirm_up(36, 44)
+    self.run_frames(make_car_state(dash_kph=30 * MPH, gas_pressed=True), n=20)
+    self.tap(ButtonType.accelCruise, 30, 1, 120)
+    assert self.v_cruise_helper.v_cruise_kph == pytest.approx(36 * MPH, abs=0.1)

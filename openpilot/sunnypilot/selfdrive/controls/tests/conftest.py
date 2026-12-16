@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from openpilot.common.pid import PIDController
 from opendbc.sunnypilot.car import lateral_tune
 from openpilot.sunnypilot.selfdrive.controls.lib import latcontrol_torque_ext_override as override_module
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_ext_override import LatControlTorqueExtOverride
@@ -18,13 +19,14 @@ from openpilot.sunnypilot.selfdrive.locationd.tests.speed_dep_helpers import mak
 
 class TorqueParamsOverride(LatControlTorqueExtZP, LatControlTorqueExtOverride):
   """The torque-params half of LatControlTorqueExt: upstream's manual override under the fork's
-  layer, without NNLC and jerk-aware, which these tests do not reach. The host only carries
-  steer_max."""
+  layer, without NNLC and jerk-aware, which these tests do not reach. The host carries steer_max
+  and its PID; like LatControlTorqueExtBase, both PIDs exist before the fork's layer runs."""
 
   def __init__(self, CP):
     LatControlTorqueExtOverride.__init__(self, CP)
+    self.lac_torque = SimpleNamespace(steer_max=1.0, pid=PIDController(1.0, 0.1), dt=0.01)
+    self._pid = PIDController(1.0, 0.1)
     LatControlTorqueExtZP.__init__(self, CP)
-    self.lac_torque = SimpleNamespace(steer_max=1.0)
 
 
 @pytest.fixture

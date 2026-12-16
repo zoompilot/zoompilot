@@ -56,7 +56,6 @@ class TestRailFromPlatform:
       assert lac.steer_max == pytest.approx(expected)
       assert lac.pid.pos_limit == pytest.approx(expected * LAF)
       assert lac.pid.neg_limit == pytest.approx(-expected * LAF)
-    assert lac.steer_max == pytest.approx(620.0 / 1200.0)  # the 20 m/s rail
 
   def test_update_limits_reruns_as_the_rail_moves_and_not_at_steady_speed(self, params):
     lac = make_rail_lac(mazda=True)
@@ -66,15 +65,16 @@ class TestRailFromPlatform:
     for _ in range(5):
       step(lac, make_cs(20.0), 0.0)
     assert calls == []
-    step(lac, make_cs(14.2), 0.0)  # this frame still reads 20 m/s
+    step(lac, make_cs(13.0), 0.0)  # this frame still reads 20 m/s
     assert calls == []
-    step(lac, make_cs(14.2), 0.0)  # now the 14.2 rail (648/1200)
+    step(lac, make_cs(13.0), 0.0)  # now the 13 m/s rail, inside the 40-50 km/h blend
+    bp, rail = get_steer_rail_schedule(make_cp(mazda=True))
     assert len(calls) == 1
-    assert lac.steer_max == pytest.approx(648.0 / 1200.0)
-    step(lac, make_cs(10.3), 0.0)
-    step(lac, make_cs(10.3), 0.0)
+    assert lac.steer_max == pytest.approx(float(np.interp(13.0, bp, rail)))
+    step(lac, make_cs(10.0), 0.0)
+    step(lac, make_cs(10.0), 0.0)
     assert len(calls) == 2
-    assert lac.steer_max == pytest.approx(1048.0 / 1200.0)
+    assert lac.steer_max == pytest.approx(float(np.interp(10.0, bp, rail)))
 
   def test_platform_without_a_schedule_keeps_full_scale(self, params):
     lac = make_rail_lac(mazda=False)

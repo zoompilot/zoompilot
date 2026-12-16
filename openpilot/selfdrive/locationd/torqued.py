@@ -105,7 +105,7 @@ class TorqueEstimator(ParameterEstimator, TorqueEstimatorExt):
     # try to restore cached params
     params = Params()
     self.params = params
-    params_cache = params.get("CarParamsPrevRoute")
+    params_cache = cache_car_params(params)
     torque_cache = params.get("LiveTorqueParameters")
     if params_cache is not None and torque_cache is not None:
       try:
@@ -255,6 +255,20 @@ class TorqueEstimator(ParameterEstimator, TorqueEstimatorExt):
     return msg
 
 
+def cache_car_params(params: Params) -> bytes | None:
+  """The CarParams the cache was written under: stored beside it, else (a cache from before that) the previous route's"""
+  return params.get("LiveTorqueCarParams") or params.get("CarParamsPrevRoute")
+
+
+def write_cache(params: Params, estimator: TorqueEstimator, cp_bytes: bytes, valid: bool) -> None:
+  # a car not steered by torque (an angle EPS image in angle mode) neither writes nor invalidates the torque cache
+  if estimator.CP.steerControlType != car.CarParams.SteerControlType.torque:
+    return
+  msg = estimator.get_msg(valid=valid, with_points=True)
+  params.put("LiveTorqueParameters", msg.to_bytes())
+  params.put("LiveTorqueCarParams", cp_bytes)
+
+
 def main():
   config_realtime_process([0, 1, 2, 3], 5)
 
@@ -264,7 +278,8 @@ def main():
   sm = messaging.SubMaster(['carControl', 'carOutput', 'carState', 'extrinsicsCalibration', 'deviceMotion', 'lateralDelay'], poll='deviceMotion')
 
   params = Params()
-  estimator = TorqueEstimator(messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams))
+  cp_bytes = params.get("CarParams", block=True)
+  estimator = TorqueEstimator(messaging.log_from_bytes(cp_bytes, car.CarParams))
 
   while True:
     sm.update()
@@ -282,8 +297,7 @@ def main():
 
     # Cache points every 60 seconds while onroad
     if sm.frame % 240 == 0:
-      msg = estimator.get_msg(valid=sm.all_checks(), with_points=True)
-      params.put("LiveTorqueParameters", msg.to_bytes())
+      write_cache(params, estimator, cp_bytes, sm.all_checks())
 
 
 if __name__ == "__main__":

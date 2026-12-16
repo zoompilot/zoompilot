@@ -145,6 +145,7 @@ def manager_thread() -> None:
   ignition_prev = False
   # a stop with no cancel: proceeds on any hand-back answer, or after the bound with none
   stop_gate = StockEcuHandBackGate(params)
+  eps_flash_hold_logged = False
 
   while True:
     sm.update(1000)
@@ -194,6 +195,13 @@ def manager_thread() -> None:
         shutdown = True
         params.put("LastManagerExitReason", f"{param} {datetime.datetime.now()}", block=True)
         cloudlog.warning(f"Shutting down manager - {param} set")
+
+    # an EPS flash session must not be cut by a reboot or power-off: the EPS could be left without its application
+    if shutdown and params.get_bool("EpsFlashSession"):
+      if not eps_flash_hold_logged:
+        cloudlog.warning("EPS flash session running: shutdown waits for it to end")
+        eps_flash_hold_logged = True
+      continue
 
     # a stop taken while onroad waits for the stock ECU hand-back, bounded
     if shutdown and stop_gate.ready(started):

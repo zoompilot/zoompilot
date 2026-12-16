@@ -15,7 +15,11 @@ from openpilot.system.ui.widgets.network import NavButton
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.widgets import Widget
 
-from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AutoLaneChangeMode
+from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import is_auto_mode
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_change_speed_split import (
+  NUDGE_UNDER_PARAM, NUDGE_UNDER_SPEED_MAX, NUDGE_UNDER_SPEED_MIN, NUDGE_UNDER_SPEED_PARAM, NUDGE_UNDER_SPEED_STEP,
+)
+from openpilot.system.ui.sunnypilot.lib.switch import Switch
 
 
 class LaneChangeSettingsLayout(Widget):
@@ -45,6 +49,18 @@ class LaneChangeSettingsLayout(Widget):
                       f"1 {tr('s')}" if x == 3 else
                       f"2 {tr('s')}" if x == 4 else
                       f"3 {tr('s')}")
+    )
+    # zoompilot: an auto setting drops back to nudge below this speed; the step below the slowest is off
+    self._nudge_under = option_item_sp(
+      param=NUDGE_UNDER_SPEED_PARAM,
+      title=lambda: tr("Nudge Under"),
+      description=lambda: tr("Below this speed, push the wheel to change lanes. Above it, the car changes lanes " +
+                             "by itself. Off: no push needed at any speed."),
+      min_value=NUDGE_UNDER_SPEED_MIN,
+      max_value=NUDGE_UNDER_SPEED_MAX,
+      value_change_step=NUDGE_UNDER_SPEED_STEP,
+      label_callback=lambda speed: f'{speed} {"km/h" if ui_state.is_metric else "mph"}',
+      switch=Switch(NUDGE_UNDER_PARAM, False, tr("Off")),
     )
     self._bsm_delay = toggle_item_sp(
       param="AutoLaneChangeBsmDelay",
@@ -76,6 +92,7 @@ class LaneChangeSettingsLayout(Widget):
 
     items = [
       self._lane_change_timer,
+      self._nudge_under,
       LineSeparatorSP(40),
       self._bsm_delay,
       LineSeparatorSP(40),
@@ -104,4 +121,7 @@ class LaneChangeSettingsLayout(Widget):
     enable_bsm = ui_state.CP is not None and has_bsm(ui_state.CP, ui_state.CP_SP)
     if not enable_bsm and ui_state.params.get_bool("AutoLaneChangeBsmDelay"):
       ui_state.params.remove("AutoLaneChangeBsmDelay")
-    self._bsm_delay.action_item.set_enabled(enable_bsm and ui_state.params.get("AutoLaneChangeTimer", return_default=True) > AutoLaneChangeMode.NUDGE)
+    alc_timer = ui_state.params.get("AutoLaneChangeTimer", return_default=True)
+    self._bsm_delay.action_item.set_enabled(enable_bsm and is_auto_mode(alc_timer))
+    # only an auto mode has anything to drop back to nudge
+    self._nudge_under.set_visible(is_auto_mode(alc_timer))

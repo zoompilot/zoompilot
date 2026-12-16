@@ -23,15 +23,17 @@ AudibleAlert = structs.CarControl.HUDControl.AudibleAlert
 AlertSize = log.SelfdriveState.AlertSize
 
 
-def cs_sp(farther: bool = False):
+def cs_sp(farther: bool = False, stock_ecu: str = "notNeeded", gap_bars: int = 0):
   msg = messaging.new_message('carStateSP').carStateSP
   msg.zoompilot.distanceFarther = farther
+  msg.zoompilot.stockGapBars = gap_bars
+  msg.zoompilot.stockEcu = stock_ecu
   return msg
 
 
-def car_state(gap: bool | None = None):
+def car_state(gap: bool | None = None, available: bool = True):
   CS = messaging.new_message('carState').carState
-  CS.cruiseState.available = True
+  CS.cruiseState.available = available
   CS.buttonEvents = [] if gap is None else [{'type': ButtonType.gapAdjustCruise, 'pressed': gap}]
   return CS
 
@@ -48,18 +50,20 @@ class Selfdrived:
   """The helper as selfdrived drives it: the update, then upstream's personality step on a
   gapAdjustCruise release, behind the helper's guard."""
 
-  def __init__(self, op_long: bool = True, speed_assist: bool = True):
+  def __init__(self, op_long: bool = True, speed_assist: bool = True, stock_ecu: str = "notNeeded"):
+    self.stock_ecu = stock_ecu
     self.params = FakeParams(ExperimentalModeSetSpeed=speed_assist)
     self.zp = SelfdrivedZP(structs.CarParams(openpilotLongitudinalControl=op_long), self.params)
     self.personality = 1
     self.icbm = FakeICBM()
     self.events, self.events_sp = Events(), EventsSP()
 
-  def step(self, CS=None, farther: bool = False) -> None:
+  def step(self, CS=None, farther: bool = False, gap_bars: int = 0) -> None:
     CS = CS or car_state()
     self.events.clear()
     self.events_sp.clear()
-    self.personality = self.zp.update(CS, cs_sp(farther), self.events, self.events_sp, self.icbm, self.personality)
+    self.personality = self.zp.update(CS, cs_sp(farther, self.stock_ecu, gap_bars), self.events, self.events_sp, self.icbm,
+                                      self.personality)
     if self.zp.CP.openpilotLongitudinalControl:
       if any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents) and self.zp.gap_release_steps:
         self.personality = (self.personality - 1) % 3
@@ -89,6 +93,26 @@ class TestSpeedAssistSwitch:
       raised += sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
     assert raised == 1
 
+  def test_a_release_while_cruise_is_unavailable_ends_the_hold(self):
+    sd = Selfdrived()
+    sd.step(car_state(True))
+    sd.step(car_state(available=False))
+    sd.step(car_state(False, available=False))
+    for _ in range(DISTANCE_LONG_PRESS * 2):
+      sd.step()
+      assert not sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
+    assert sd.zp.speed_assist is True
+
+  def test_a_release_before_the_takeover_ends_the_hold(self):
+    sd = Selfdrived()
+    sd.step(car_state(True))
+    sd.stock_ecu = "starting"
+    sd.step(car_state(False))
+    sd.stock_ecu = "notNeeded"
+    for _ in range(DISTANCE_LONG_PRESS * 2):
+      sd.step()
+    assert sd.zp.speed_assist is True
+
   def test_short_press_steps_personality_only(self):
     sd = Selfdrived()
     sd.hold_gap(DISTANCE_LONG_PRESS // 2)
@@ -105,6 +129,28 @@ class TestSpeedAssistSwitch:
     sd = Selfdrived(op_long=False)
     sd.hold_gap(DISTANCE_LONG_PRESS + 5)
     assert sd.params.values["ExperimentalModeSetSpeed"] is True
+
+  def test_a_long_press_survives_a_poll_before_its_write_lands(self):
+    # put_bool writes on a background thread; a poll before it lands must not switch back
+    sd = Selfdrived()
+    pending = {}
+    put_bool = sd.params.put_bool
+    sd.params.put_bool = lambda key, val, block=False: pending.__setitem__(key, val) if key == "ExperimentalModeSetSpeed" else put_bool(key, val)
+    raised = 0
+    sd.step(car_state(True))
+    for _ in range(DISTANCE_LONG_PRESS + 5):
+      sd.step()
+      raised += sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
+    sd.step(car_state(False))
+    for _ in range(PARAMS_READ_FRAMES):
+      sd.step()
+      raised += sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
+    assert sd.zp.speed_assist is False
+    put_bool("ExperimentalModeSetSpeed", pending["ExperimentalModeSetSpeed"])
+    for _ in range(PARAMS_READ_FRAMES * 2):
+      sd.step()
+      raised += sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
+    assert sd.zp.speed_assist is False and raised == 1
 
   def test_a_switch_from_the_ui_is_announced_once(self):
     sd = Selfdrived()
@@ -138,6 +184,83 @@ class TestSpeedAssistSwitch:
     for text in ("Speed Assist Off", "Speed Assist On"):
       sd.hold_gap(DISTANCE_LONG_PRESS + 5)
       assert alert(None, None, None, False, 0, None).alert_text_1 == text
+
+
+class TestStockGapBars:
+  """Where the stock cruise keeps hearing the wheel's distance buttons (Mazda's live radar under
+  the radar race), its bars on the dash are the one setting: the personality follows them and the
+  buttons step nothing here."""
+
+  @pytest.mark.parametrize("bars, personality", [(1, 0), (2, 1), (3, 2), (4, 2)])
+  def test_the_personality_follows_the_bars(self, bars, personality):
+    sd = Selfdrived()
+    sd.personality = (personality + 1) % 3
+    sd.step(gap_bars=bars)
+    assert sd.personality == personality
+    assert sd.params.values['LongitudinalPersonality'] == personality
+
+  def test_the_first_bars_are_not_announced(self):
+    sd = Selfdrived()
+    sd.step(gap_bars=1)
+    assert sd.personality == 0
+    assert not sd.events.has(EventName.personalityChanged)
+
+  def test_a_press_is_announced_once(self):
+    sd = Selfdrived()
+    sd.step(gap_bars=2)
+    sd.step(gap_bars=1)
+    assert sd.personality == 0
+    assert sd.events.has(EventName.personalityChanged)
+    sd.step(gap_bars=1)
+    assert not sd.events.has(EventName.personalityChanged)
+
+  def test_the_two_longest_share_a_personality_quietly(self):
+    sd = Selfdrived()
+    sd.step(gap_bars=4)
+    sd.step(gap_bars=3)
+    assert sd.personality == 2
+    assert not sd.events.has(EventName.personalityChanged)
+
+  def test_the_buttons_step_nothing(self):
+    sd = Selfdrived()
+    sd.step(gap_bars=2)
+    sd.step(car_state(True), gap_bars=2)
+    sd.step(car_state(False), gap_bars=2)
+    assert sd.personality == 1
+    sd.step(farther=True, gap_bars=2)
+    sd.step(farther=False, gap_bars=2)
+    assert sd.personality == 1
+    assert not sd.events.has(EventName.personalityChanged)
+
+  def test_the_buttons_stay_the_dashs_while_its_bars_are_hidden(self):
+    sd = Selfdrived()
+    sd.step(gap_bars=2)
+    sd.step(car_state(True))
+    sd.step(car_state(False))
+    assert sd.personality == 1
+
+  def test_a_setting_made_elsewhere_goes_back_to_the_bars_quietly(self):
+    sd = Selfdrived()
+    sd.step(gap_bars=2)
+    sd.personality = 2
+    sd.step(gap_bars=2)
+    assert sd.personality == 1
+    assert not sd.events.has(EventName.personalityChanged)
+
+  def test_a_long_press_still_switches_speed_assist(self):
+    sd = Selfdrived()
+    sd.step(gap_bars=2)
+    sd.step(car_state(True), gap_bars=2)
+    for _ in range(DISTANCE_LONG_PRESS):
+      sd.step(gap_bars=2)
+    assert sd.params.values['ExperimentalModeSetSpeed'] is False
+    sd.step(car_state(False), gap_bars=2)
+    assert sd.personality == 1
+
+  def test_not_without_openpilot_longitudinal(self):
+    sd = Selfdrived(op_long=False)
+    sd.step(gap_bars=1)
+    assert sd.personality == 1
 
 
 class TestDistanceFarther:
@@ -178,6 +301,42 @@ class TestDistanceFarther:
     for farther in (True, False, True):
       sd.step(farther=farther)
     assert sd.icbm.activations == [True, False, True]
+
+
+# before the takeover, and after the hand-back (which engages normally but is not ours)
+NOT_OWNED = ["starting", "restored"]
+
+
+class TestStockEcuNotOwned:
+  """Before the takeover (and after a hand-back) the car is lateral-only to the driver: the
+  distance buttons change nothing and nothing is announced."""
+
+  @pytest.mark.parametrize("state", NOT_OWNED)
+  def test_buttons_change_nothing(self, state):
+    sd = Selfdrived(stock_ecu=state)
+    sd.hold_gap(1)
+    assert sd.personality == 1 and not sd.events.has(EventName.personalityChanged)
+    sd.step(farther=True)
+    sd.step()
+    assert sd.personality == 1 and not sd.events.has(EventName.personalityChanged)
+    sd.hold_gap(DISTANCE_LONG_PRESS)
+    assert sd.params.get_bool("ExperimentalModeSetSpeed") and not sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
+    assert sd.params.get("LongitudinalPersonality") is None
+
+  @pytest.mark.parametrize("state", NOT_OWNED)
+  def test_a_switch_from_the_ui_is_not_announced(self, state):
+    sd = Selfdrived(stock_ecu=state)
+    sd.params.put_bool("ExperimentalModeSetSpeed", False)
+    for _ in range(PARAMS_READ_FRAMES):
+      sd.step()
+      assert not sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
+
+  def test_buttons_work_from_ready(self):
+    sd = Selfdrived(stock_ecu="starting")
+    sd.hold_gap(1)
+    sd.stock_ecu = "ready"
+    sd.hold_gap(1)
+    assert sd.personality == 0 and sd.events.has(EventName.personalityChanged)
 
 
 class TestRoadEdgeAlert:

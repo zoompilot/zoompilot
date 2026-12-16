@@ -10,8 +10,9 @@ import numpy as np
 import pytest
 
 from openpilot.cereal import messaging
+from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
-from openpilot.selfdrive.controls.lib.longitudinal_planner import AGGRESSIVE_ACCEL_BOOST, LongitudinalPlanner, LongitudinalPlanSource
+from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner, LongitudinalPlanSource
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeParams
 from openpilot.sunnypilot.selfdrive.controls.lib.tests.test_experimental_gate import build_planner, build_sm
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.approach import approach_accel
@@ -22,7 +23,7 @@ MODEL_ACCEL = 0.
 
 def lead_mpc(mpc, accel: float) -> None:
   """The MPC holding a lead's gap at a steady accel, below the cruise candidate."""
-  def update(radarstate, personality=None):
+  def update(model, radarstate, personality=None, t_follow=None, stop_bonus=(0.0, 0.0)):
     mpc.v_solution = mpc.x0[1] + accel * T_IDXS_MPC
     mpc.a_solution = np.full(len(T_IDXS_MPC), accel)
     mpc.j_solution = np.zeros(len(T_IDXS_MPC) - 1)
@@ -33,7 +34,7 @@ def lead_mpc(mpc, accel: float) -> None:
 def no_lead_mpc(mpc) -> None:
   """The MPC with no lead chases its synthetic fast lead: the logged candidate sits near +2 m/s^2
   (p50 1.98), far above anything the floor asks for. Stub that rather than depend on the solver."""
-  def update(radarstate, personality=None):
+  def update(model, radarstate, personality=None, t_follow=None, stop_bonus=(0.0, 0.0)):
     mpc.v_solution = mpc.x0[1] + 2. * T_IDXS_MPC
     mpc.a_solution = np.full(len(T_IDXS_MPC), 2.)
     mpc.j_solution = np.zeros(len(T_IDXS_MPC) - 1)
@@ -50,8 +51,22 @@ def planner_sm():
   return sm
 
 
-def run_planner(enabled: bool, frames: int = 200) -> LongitudinalPlanner:
+class FixedBoost(AccelBoost):
+  """upstream's boost as a constant on the model's accel"""
+  def __init__(self, boost: float):
+    super().__init__()
+    self.boost = boost
+
+  def reset(self):
+    pass
+
+  def update(self, sm, output_a_target_e2e, curve_offset):
+    return output_a_target_e2e + self.boost
+
+
+def run_planner(enabled: bool, frames: int = 200, boost: float = 0.1) -> LongitudinalPlanner:
   planner = build_planner()
+  planner.accel_boost = FixedBoost(boost)
   no_lead_mpc(planner.mpc)
   planner.e2e_set_speed = E2ESetSpeedController(params=FakeParams(ExperimentalModeSetSpeed=enabled))
   sm = planner_sm()
@@ -63,8 +78,8 @@ def run_planner(enabled: bool, frames: int = 200) -> LongitudinalPlanner:
 def test_off_is_upstream():
   planner = run_planner(False)
   assert planner.mpc.source == LongitudinalPlanSource.e2e
-  # the fixture's personality is the default, Aggressive, so upstream's boost is on the model's accel
-  assert planner.output_a_target == pytest.approx(MODEL_ACCEL + AGGRESSIVE_ACCEL_BOOST)
+  # upstream's boost is on the model's accel
+  assert planner.output_a_target == pytest.approx(MODEL_ACCEL + 0.1)
   assert planner.e2e_set_speed.inhibit == Inhibit.disabled
 
 
@@ -101,28 +116,25 @@ def test_plan_reports_the_floor():
   assert (report.gain, report.fade) == (1., 1.)
 
 
-def run_aggressive(enabled: bool, boost: float, monkeypatch, frames: int = 200) -> LongitudinalPlanner:
-  from openpilot.cereal import log
-  from openpilot.selfdrive.controls.lib import longitudinal_planner
-  monkeypatch.setattr(longitudinal_planner, 'AGGRESSIVE_ACCEL_BOOST', boost)
-  planner = build_planner()
-  no_lead_mpc(planner.mpc)
-  planner.e2e_set_speed = E2ESetSpeedController(params=FakeParams(ExperimentalModeSetSpeed=enabled))
-  sm = planner_sm()
-  ss = sm['selfdriveState'].as_builder()
-  ss.personality = log.LongitudinalPersonality.aggressive
-  sm['selfdriveState'] = ss.as_reader()
-  for _ in range(frames):
-    planner.update(sm)
-  return planner
-
-
-def test_aggressive_boost_only_with_assist_off(monkeypatch):
-  # upstream's Aggressive boost: on the model's accel with Set Speed Assist off, none of it with it on
-  off = run_aggressive(False, 0.1, monkeypatch)
+def test_boost_only_with_assist_off():
+  # upstream's boost: on the model's accel with Set Speed Assist off, none of it with it on
+  off = run_planner(False, boost=0.1)
   assert off.output_a_target == pytest.approx(MODEL_ACCEL + 0.1)
-  on = run_aggressive(True, 0.1, monkeypatch)
-  unboosted = run_aggressive(True, 0., monkeypatch)
+  on = run_planner(True, boost=0.1)
+  unboosted = run_planner(True, boost=0.)
   assert on.e2e_set_speed.inhibit == Inhibit.none
   assert on.output_a_target == pytest.approx(unboosted.output_a_target)
   assert on.e2e_set_speed.lift == pytest.approx(unboosted.e2e_set_speed.lift)
+
+
+def test_no_boost_on_the_frame_the_assist_switches_on():
+  # the toggle is read on the planner's first frame: the boost gate must already see it on
+  on = run_planner(True, frames=1, boost=0.5)
+  unboosted = run_planner(True, frames=1, boost=0.)
+  assert on.e2e_set_speed.enabled
+  assert on.output_a_target == pytest.approx(unboosted.output_a_target)
+
+
+def test_one_planner_frame_is_one_controller_frame():
+  planner = run_planner(True, frames=3)
+  assert planner.e2e_set_speed.frame == 2

@@ -24,8 +24,7 @@ class TestBigModelReady(OpenpilotTestCase):
 
   def step(self, loading, active=None, big=False, alive=True):
     sd = self.sd
-    sd.params.get_bool.return_value = loading
-    sd.params.get.return_value = active
+    sd.chestnut_loading, sd.chestnut_active = loading, active  # as params_thread reads them
     sd.sm.alive['modelV2'] = alive
     sd.sm['modelV2'].big = big
     sd.update_events(SimpleNamespace(standstill=False, canValid=False))

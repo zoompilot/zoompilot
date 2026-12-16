@@ -271,7 +271,8 @@ def main() -> None:
       # An unrequested native-child exit remains a real Panda failure and goes
       # through the reset/re-flash path on the next loop.
     # TODO: wrap all panda exceptions in a base panda exception
-    except (usb1.USBErrorNoDevice, usb1.USBErrorPipe):
+    except usb1.USBError:
+      # a panda was disconnected while setting up (or NoDevice/Pipe); drop the child and retry
       process = None
       cloudlog.exception("Panda USB exception while setting up")
     except PandaProtocolMismatch:

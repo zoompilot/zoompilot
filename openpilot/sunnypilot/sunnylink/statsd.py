@@ -51,6 +51,8 @@ def sp_stats(end_event):
   param_keys = [
     'SunnylinkEnabled',
     'AutoLaneChangeBsmDelay',
+    'AutoLaneChangeNudgeUnder',
+    'AutoLaneChangeNudgeUnderSpeed',
     'AutoLaneChangeTimer',
     'CarPlatformBundle',
     'CurrentRoute',
@@ -111,7 +113,7 @@ def stats_main(end_event):
       res += f",{k}={str(v)}"
     res += " "
 
-    if isinstance(value, float):
+    if not isinstance(value, dict):
       value = {'value': value}
 
     for k, v in value.items():
