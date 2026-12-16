@@ -1,7 +1,6 @@
 import os
 import operator
 import platform
-import time
 
 from opendbc.car.structs import car
 from openpilot.cereal import custom
@@ -14,7 +13,6 @@ from openpilot.sunnypilot.mapd.mapd_manager import MAPD_PATH
 
 from openpilot.sunnypilot.models.helpers import get_active_model_runner
 from openpilot.sunnypilot.sunnylink.utils import sunnylink_need_register, sunnylink_ready, use_sunnylink_uploader
-from openpilot.sunnypilot.system.eps_flash.page import offroad_page_holds
 from openpilot.sunnypilot.system.manager.processes import extend_procs
 
 WEBCAM = os.getenv("USE_WEBCAM") is not None
@@ -73,11 +71,6 @@ def navigation(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
-
-def updater(started: bool, params: Params, CP: car.CarParams) -> bool:
-  # not under the EPS firmware or radar race page: a finalize copies the whole checkout, and that load stalled the
-  # page's heartbeat long enough to drop the hold mid-run
-  return not started and not offroad_page_holds(params, time.monotonic())
 
 def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("IsLiveStreaming")
@@ -166,7 +159,7 @@ procs = [
   PythonProcess("radard", "openpilot.selfdrive.controls.radard", only_onroad),
   PythonProcess("hardwared", "openpilot.system.hardware.hardwared", always_run),
   PythonProcess("tombstoned", "openpilot.system.tombstoned", always_run, enabled=not PC),
-  PythonProcess("updated", "openpilot.system.updated.updated", updater, enabled=not PC),
+  PythonProcess("updated", "openpilot.system.updated.updated", only_offroad, enabled=not PC),
   PythonProcess("uploader", "openpilot.system.loggerd.uploader", uploader_ready),
   PythonProcess("statsd", "openpilot.sunnypilot.system.statsd", always_run),
 

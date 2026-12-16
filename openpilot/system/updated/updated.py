@@ -8,6 +8,7 @@ import shutil
 import signal
 import fcntl
 import threading
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -36,6 +37,7 @@ ROUTES_NO_CONNECTIVITY_MAX = 84
 # send an offroad prompt after this many hours onroad and this many routes
 HOURS_NO_CONNECTIVITY_PROMPT = 23
 ROUTES_NO_CONNECTIVITY_PROMPT = 80
+from openpilot.sunnypilot.system.eps_flash.page import offroad_page_holds
 from openpilot.sunnypilot.system.updated.connectivity import HOURS_NO_CONNECTIVITY_MAX, ROUTES_NO_CONNECTIVITY_MAX  # noqa: F811
 from openpilot.sunnypilot.system.updated.connectivity import HOURS_NO_CONNECTIVITY_PROMPT, ROUTES_NO_CONNECTIVITY_PROMPT  # noqa: F811
 
@@ -397,7 +399,10 @@ class Updater:
     if AGNOS:
       handle_agnos_update()
 
-    # Create the finalized, ready-to-swap update
+    # Create the finalized, ready-to-swap update; not under a page that holds the device offroad (EPS firmware,
+    # radar race): the copy's disk load delays the page's heartbeat past its timeout
+    while offroad_page_holds(self.params, time.monotonic()):
+      time.sleep(5)
     self.params.put("UpdaterState", "finalizing update...", block=True)
     finalize_update()
     cloudlog.info("finalize success!")
@@ -453,6 +458,10 @@ def main() -> None:
         if not system_time_valid() or first_run:
           first_run = False
           wait_helper.sleep(60)
+          continue
+
+        if offroad_page_holds(params, time.monotonic()):   # see fetch_update
+          wait_helper.sleep(10)
           continue
 
         update_failed_count += 1

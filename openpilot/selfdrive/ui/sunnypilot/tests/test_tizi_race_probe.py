@@ -135,17 +135,19 @@ def test_the_page_closes_itself_when_the_car_leaves_park(stack):
   closed = []
   st = {"t": time.monotonic(), "state": "idle", "drive": True}
   layout = RaceProbeLayout(lambda: closed.append(1), status_source=lambda: st, send=lambda _: None)
+
+  def poll(times=1):
+    for _ in range(times):
+      layout._ctl.last = -1e9
+      layout._ctl.poll()
+
   layout._ctl.open()
-  layout._ctl.last = -1e9
-  layout._ctl.poll()
-  layout._ctl.last = -1e9
-  layout._ctl.poll()
+  poll(2)
   assert closed == [1], "once"
   layout._ctl.hold(False)
   st = {"t": time.monotonic(), "state": "running", "drive": True}
   closed.clear()
   layout._ctl.open()
-  layout._ctl.last = -1e9
-  layout._ctl.poll()
+  poll()
   assert closed == [], "a run ends itself first"
   layout._ctl.hold(False)

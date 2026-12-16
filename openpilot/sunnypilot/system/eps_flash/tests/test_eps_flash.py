@@ -1242,16 +1242,19 @@ class TestEngine:
   def test_out_of_park_or_rolling_reads_as_driving(self, tmp_path, monkeypatch):
     import time as _time
     d, _ = daemon(tmp_path, monkeypatch, rpm=720.0)
+    from openpilot.sunnypilot.system.race_probe.car import ENGINE_DATA, GEAR, GEAR_PARK
     now = _time.monotonic()
-    assert not d.driving(now) and d.snapshot()["drive"] is False
-    d.gear = (now, epsflashd.GEAR_PARK)
-    assert not d.driving(now)
-    d.gear = (now, 4)
-    assert d.driving(now)
-    d.gear, d.speed = (now - epsflashd.DRIVE_FRESH_S - 1, 4), (now, 2.5)
-    assert d.driving(now), "a stale gear, but rolling"
-    d.speed = (now, 0.0)
-    assert not d.driving(now)
+    car = d.car
+    assert not car.driving(now) and d.snapshot()["drive"] is False
+    car.update(now, GEAR, bytes([GEAR_PARK]) + bytes(7))
+    assert not car.driving(now)
+    car.update(now, GEAR, bytes([4]) + bytes(7))
+    assert car.driving(now)
+    car.update(now - epsflashd.DRIVE_FRESH_S - 1, GEAR, bytes([4]) + bytes(7))
+    car.update(now, ENGINE_DATA, bytes([0x0B, 0xB8, 0x00, 0xFA]) + bytes(4))   # 750 rpm, 2.5 km/h
+    assert car.driving(now), "a stale gear, but rolling"
+    car.update(now, ENGINE_DATA, bytes([0x0B, 0xB8, 0, 0]) + bytes(4))
+    assert not car.driving(now)
 
   def test_the_session_erase_check_asks_for_the_engine_off(self, tmp_path, monkeypatch):
     # session.py re-checks with ctx.gates(VOLTAGE_ERASE_MV) right before the erase: that is the engine-off check
@@ -1756,6 +1759,4 @@ def test_a_write_drops_the_fingerprint_cache_so_the_new_eps_is_read(tmp_path, mo
 
 def test_the_page_closes_when_the_car_leaves_park_but_never_under_a_job():
   from openpilot.sunnypilot.system.eps_flash import view as v
-  assert v.closes({"drive": True, "busy": False}) and not v.closes({"drive": False})
-  running = {"drive": True, "busy": True}
-  assert v.busy(running) == (not v.closes(running))
+  assert v.running({"busy": True}) and not v.running({"busy": False})

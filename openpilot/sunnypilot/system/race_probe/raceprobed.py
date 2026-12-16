@@ -34,6 +34,8 @@ from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.system.eps_flash.page import page_holds
 from openpilot.sunnypilot.system.race_probe import analysis
+from openpilot.sunnypilot.system.race_probe.car import (CRZ_INFO, ENGINE_DATA, GEAR, GEAR_PARK, LIVE_S, PCM_BEACON,  # noqa: F401
+                                                        Car)
 from openpilot.sunnypilot.zoomlink import outbox as zoomlink
 
 SESSION, COMMAND, STATUS, RESULT, PAGE = ("RaceProbeSession", "RaceProbeCommand", "RaceProbeStatus",
@@ -41,10 +43,8 @@ SESSION, COMMAND, STATUS, RESULT, PAGE = ("RaceProbeSession", "RaceProbeCommand"
 ROOT = "/data/race_probe"
 
 BUS = 0
-CRZ_INFO, CRZ_EVENTS, ENGINE_DATA, GEAR, PCM_BEACON = 0x21B, 0x21F, 0x202, 0x228, 0xFD
+CRZ_EVENTS = 0x21F
 WANTED = frozenset((CRZ_INFO, CRZ_EVENTS, ENGINE_DATA, GEAR, PCM_BEACON))   # all the test reads off the bus
-GEAR_PARK = 1
-ENGINE_RUNNING_RPM = 300.0
 SAFETY_MODEL_MAZDA = "mazda"            # car.CarParams.SafetyModel
 PROBE_PARAM = 8 | 32                    # MazdaSafetyFlags.RADAR_RACE | RACE_PROBE, as pandad sets it
 
@@ -56,7 +56,6 @@ WAVE_STEP = 0.04                        # m/s2 per request: about a 2.5 s period
 ECHO_SCALE = 0.0315
 OURS_WINDOW_S = 0.15
 COMMAND_FRESH_S = 10.0
-LIVE_S = 0.5                            # a frame older than this is gone
 READY_S = 1.0                           # the car must be ready this long before the race starts
 LOST_S = 1.0                            # and a run ends when it has not been for this long
 MIN_RUN_S = 60.0
@@ -107,52 +106,6 @@ class Wave:
       self.step = -self.step
     self.value += self.step
     return self.value
-
-
-class Car:
-  """What the test needs of the car, from raw frames on the main bus."""
-
-  def __init__(self):
-    self.seen: dict[int, float] = {}
-    self.rpm = 0.0
-    self.speed = 0.0
-    self.gear = 0
-    self.acc_active = False
-
-  def update(self, t: float, addr: int, dat: bytes) -> None:
-    if len(dat) != 8:
-      return
-    self.seen[addr] = t
-    if addr == ENGINE_DATA:
-      self.rpm = ((dat[0] << 8) | dat[1]) * 0.25
-      self.speed = ((dat[2] << 8) | dat[3]) * 0.01
-    elif addr == GEAR:
-      self.gear = dat[0] & 0x07
-    elif addr == CRZ_INFO:
-      self.acc_active = bool((dat[4] >> 1) & 1)
-
-  def live(self, addr: int, now: float) -> bool:
-    return now - self.seen.get(addr, -1e9) < LIVE_S
-
-  def driving(self, now: float) -> bool:
-    """Out of park or rolling: the page closes, so the device goes onroad."""
-    return (self.live(GEAR, now) and self.gear != GEAR_PARK) or (self.live(ENGINE_DATA, now) and self.speed > 0.0)
-
-  def blocker(self, now: float) -> str | None:
-    """Why the race may not run, or None. The order is the order the driver fixes them in."""
-    if not (self.live(PCM_BEACON, now) and self.live(ENGINE_DATA, now)):
-      return "ignition"
-    if self.rpm < ENGINE_RUNNING_RPM:
-      return "engine"
-    if not self.live(GEAR, now) or self.gear != GEAR_PARK:
-      return "park"
-    if self.speed > 0.0:
-      return "moving"
-    if not self.live(CRZ_INFO, now):
-      return "radar"
-    if self.acc_active:
-      return "mrcc"
-    return None
 
 
 class Run:
@@ -275,21 +228,17 @@ class Daemon:
 
   def end(self, how: str, why: str = "") -> None:
     cloudlog.warning(f"race probe: session end ({how} {why})")
+    now = self.now()
+    # where the run got to, for the report: a run that never finishes still says how far it went and what held it
+    where = {k: v for k, v in self.status(now).items() if k not in ("t", "result", "drive")}
+    where["session_s"] = round(now - self.begin_t)
     self.params.put_bool(SESSION, False)
     self.last = {"end": how, "why": why}
     run, self.run = self.run, None
-    now = self.now()
-    # where the run got to, for the report: a run that never finishes still says how far it went and what held it
-    where = {"state": self.state, "session_s": round(now - self.begin_t)}
-    if self.state == "waiting":
-      where["blocker"] = self.blocker
-    if run is not None:
-      where |= {"run_s": round(now - run.t0), "turns": round(run.turns, 3), "cycles": len(run.tel_t),
-                "ours_pct": round(100.0 * run.ours / run.judged) if run.judged else None}
     self.state = "idle"
     if how == "done" and run is not None:
       try:
-        result = run.result() | {"time": time.strftime("%Y-%m-%d %H:%M"), "run_s": round(self.now() - run.t0)}
+        result = run.result() | {"time": time.strftime("%Y-%m-%d %H:%M"), "run_s": round(now - run.t0)}
         self.result = result
         self.params.put(RESULT, result)
         cloudlog.event("race probe result", result=result)

@@ -65,13 +65,13 @@ class EpsFlashController:
   def open(self):
     """The page came on screen: hold, and read the EPS (there is no read button)."""
     self.opened = time.monotonic()
-    self.closing = False
     self.hold(True)
     self.command("identify")
 
   def hold(self, on: bool):
     if on and not self.holding:
       self.holding = True
+      self.closing = False
       device.set_override_interactive_timeout(self.SCREEN_TIMEOUT_S)
       gui_app.add_nav_stack_tick(self.tick)
       self.tick()
@@ -103,8 +103,9 @@ class EpsFlashController:
       return False
     self.last = now
     self.status = self._status_source()
-    # the car left park: leave the page, which ends the hold
-    if self._close is not None and not self.closing and self.view.closes(self.status) and not self.stale():
+    # the car left park (the daemon reads it off the bus): leave the page, which ends the hold; never under a job
+    st = self.status or {}
+    if self._close is not None and not self.closing and st.get("drive") and not self.view.running(st) and not self.stale():
       self.closing = True
       self._close()
     return True

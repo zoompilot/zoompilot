@@ -188,9 +188,7 @@ def busy(st: dict | None) -> bool:
   return _running(st or {})
 
 
-def closes(st: dict | None) -> bool:
-  """The car left park: the page closes, so the device goes onroad; never under a job."""
-  return bool((st or {}).get("drive")) and not busy(st)
+running = busy    # a job the page never closes under
 
 
 def stale(st: dict | None, now: float, opened: float) -> bool:

@@ -49,14 +49,14 @@ def list_drives(limit: int, log_root: str | None = None) -> list[Drive]:
   return drives
 
 
-def segment_logs(route: str, log_root: str | None = None) -> tuple[list[tuple[int, str]], bool]:
-  """(segment, rlog path) for every finished segment of a route, and whether it is still recording."""
+def segment_logs(route: str, log_root: str | None = None, log_file: str = LOG_FILE) -> tuple[list[tuple[int, str]], bool]:
+  """(segment, log path) for every finished segment of a route, and whether it is still recording."""
   logs, recording = [], False
   for n, path in sorted(_segments(log_root or Paths.log_root()).get(route, [])):
-    if os.path.exists(os.path.join(path, "rlog.lock")):
+    if any(os.path.exists(os.path.join(path, lock)) for lock in ("rlog.lock", "qlog.lock")):
       recording = True
       continue
-    log = os.path.join(path, LOG_FILE)
+    log = os.path.join(path, log_file)
     if os.path.isfile(log):
       logs.append((n, log))
   return logs, recording

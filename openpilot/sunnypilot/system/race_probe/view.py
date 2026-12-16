@@ -73,9 +73,9 @@ def busy(st: dict | None) -> bool:
   return (st or {}).get("state") in ("waiting", "running")
 
 
-def closes(st: dict | None) -> bool:
-  """The car left park: the page closes, so the device goes onroad. A run ends on its own first (park, moving)."""
-  return bool((st or {}).get("drive")) and (st or {}).get("state") != "running"
+def running(st: dict | None) -> bool:
+  """A run the page leaves alone when the car leaves park: it ends on its own first (park, moving)."""
+  return (st or {}).get("state") == "running"
 
 
 def _ms(us) -> str:

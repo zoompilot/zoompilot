@@ -19,6 +19,9 @@ def roots(tmp_path, monkeypatch):
   log_root = tmp_path / "realdata"
   log_root.mkdir()
   monkeypatch.setattr(drives.Paths, "log_root", staticmethod(lambda: str(log_root)))
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  monkeypatch.setattr(drive_summary, "_idle_mtime", None)
+  monkeypatch.setattr(drive_summary, "_loaded", {})
   return log_root
 
 

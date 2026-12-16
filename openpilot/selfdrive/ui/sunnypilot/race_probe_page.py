@@ -31,7 +31,6 @@ class RaceProbeController(EpsFlashController):
 
   def open(self):
     self.opened = time.monotonic()
-    self.closing = False
     self.hold(True)
 
   def command(self, cmd: str):
