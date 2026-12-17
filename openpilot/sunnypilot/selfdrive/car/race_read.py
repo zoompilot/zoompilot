@@ -23,7 +23,7 @@ import collections
 
 from openpilot.cereal import messaging
 from openpilot.common.swaglog import cloudlog
-from openpilot.sunnypilot.system.race_probe.telemetry import (CAL_DONE, CAL_FAILED, CAL_NEEDED, CAL_SWEEP, CAL_WHY, READ_BURST,
+from openpilot.sunnypilot.system.race_probe.telemetry import (CAL_DONE, CAL_FAILED, CAL_NEEDED, CAL_SWEEP, CAL_WHY, DRIVE_FIELDS, READ_BURST,
                                                              READ_NONE, READ_TIMED, SRC_MEASURED, SRC_NONE, parse)
 from openpilot.sunnypilot.zoomlink import outbox
 
@@ -31,6 +31,32 @@ KIND_NAMES = {READ_BURST: "burst", READ_TIMED: "timed", READ_NONE: "none"}
 STORE_KEY = "RaceRead"
 SEED_KEY = "RaceReadSeed"
 SILENT_FRAMES = 500   # 5 s of card's frames without the panda's telemetry: nothing to wait for
+# The drive's own answer to "did a radar frame get through": the panda's counts since it took the race up, reported
+# with the PCM every DRIVE_EVERY of card's frames raced, within DRIVE_SOON of an echo that was not ours, and with
+# every measurement. The last one of a drive is the drive's.
+DRIVE_REPORT = ("holds", "hold_hits", "hold_misses", "bus_errors", "read_moves") + DRIVE_FIELDS[:-1]   # less the padding
+DRIVE_EVERY = 30000   # 5 min
+DRIVE_SOON = 3000     # 30 s
+
+
+def drive_totals(tel: dict) -> dict | None:
+  """The drive's counts; None from a firmware that keeps none."""
+  return {k: tel[k] for k in DRIVE_REPORT} if "echo_frames" in tel else None
+
+
+class RaceDrive:
+  """When a drive's counts are due a report."""
+
+  def __init__(self) -> None:
+    self.frame = self.echoes = self.stale = 0   # at the last report
+
+  def due(self, frame: int, tel: dict) -> bool:
+    if "echo_frames" not in tel or tel["echo_frames"] == self.echoes:
+      return False   # nothing counted, or nothing raced since
+    if frame - self.frame < (DRIVE_SOON if tel["echo_stale"] != self.stale else DRIVE_EVERY):
+      return False
+    self.frame, self.echoes, self.stale = frame, tel["echo_frames"], tel["echo_stale"]
+    return True
 
 
 def seed_value(record: dict) -> int:
@@ -59,6 +85,7 @@ class RaceRead:
     self.resolved = False   # the first measurement ended, or there is none to wait for: no waiting after that
     self.runs = 0           # the panda's measurements this drive (one a stop) already taken in
     self.moves = None       # the panda's count of reads a lost race moved, as first seen
+    self.drive = RaceDrive()
     self.results: collections.deque = collections.deque()   # (what happened, telemetry) for flush(): file work, off the control loop
     self.pcm, self.radar, self.car = fw_text(CP, "engine"), fw_text(CP, "fwdRadar"), CP.carFingerprint
     self.recv = recv        # the panda's newest telemetry, raw, or None
@@ -125,16 +152,22 @@ class RaceRead:
     if tel["read_moves"] != self.moves:
       self.moves = tel["read_moves"]
       self.results.append(("moved", tel))
+    if self.drive.due(self.frames, tel):
+      self.results.append(("drive", tel | {"s": self.frames // 100}))
 
   def flush(self) -> None:
     """The storing and reporting of what handle() saw. On card's params thread: none of it changes what is sent."""
     while self.results:
       result, tel = self.results.popleft()
-      body = {"pcm": self.pcm, "radar": self.radar, "car": self.car, "result": result, "kind": KIND_NAMES.get(tel["read"], tel["read"]),
-              "phase": tel["read_phase"], "lo": tel["cal_lo"], "width": tel["cal_width"], "lag": tel["cal_lag"],
+      body = {"pcm": self.pcm, "radar": self.radar, "car": self.car, "kind": KIND_NAMES.get(tel["read"], tel["read"]),
+              "phase": tel["read_phase"]}
+      if result == "drive":
+        outbox.report("race_drive", body | {"source": tel["cal_source"], "runs": tel["cal_runs"], "s": tel["s"]} | drive_totals(tel))
+        continue
+      body |= {"result": result, "lo": tel["cal_lo"], "width": tel["cal_width"], "lag": tel["cal_lag"],
               "seen": bool(tel["cal_seen"]), "steps": tel["cal_steps"], "tries": tel["cal_tries"], "why": why_name(tel),
               "sender_per": round(tel["sender_per_q8"] / 256, 1), "beacon_per": round(tel["beacon_per_q8"] / 256, 1),
-              "renew": tel.get("cal_renew"), "run": tel.get("cal_runs")}
+              "renew": tel.get("cal_renew"), "run": tel.get("cal_runs"), "drive": drive_totals(tel)}
       was = self.stored
       if result == "measured":
         record = {"pcm": self.pcm, "kind": tel["read"], "phase": tel["read_phase"], "lo": tel["cal_lo"], "width": tel["cal_width"],

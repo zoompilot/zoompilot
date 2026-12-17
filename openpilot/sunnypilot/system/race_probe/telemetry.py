@@ -21,6 +21,10 @@ READ_FIELDS = ("read_moves", "read_phase", "cal_state", "cal_source", "cal_why",
                "cal_steps", "cal_lag", "cal_seen")
 RHYTHM = struct.Struct("<BBH")   # appended once more: a firmware that measures at every stop
 RHYTHM_FIELDS = ("cal_renew", "cal_runs", "cal_pad")
+DRIVE = struct.Struct("<IIHHHHHHHH")   # and once more: what the drive did, since the panda took the race up
+DRIVE_FIELDS = ("echo_frames", "echo_stale", "hold_slips", "sender_early", "sender_jitter", "gap_max", "hold_cut",
+                "hold_lead", "hold_span_max", "drive_pad")
+PARTS = ((BASE, BASE_FIELDS), (READ, READ_FIELDS), (RHYTHM, RHYTHM_FIELDS), (DRIVE, DRIVE_FIELDS))
 
 CAL_NEEDED, CAL_SWEEP, CAL_DONE, CAL_FAILED = 1, 2, 3, 4      # RACE_CAL_*: the measurement
 SRC_NONE, SRC_MEASURED, SRC_SEED, SRC_ECHO = 0, 1, 2, 3       # RACE_CAL_SRC_*: who placed the read in use
@@ -29,12 +33,14 @@ CAL_WHY = ("none", "noEcho", "inconsistent", "unresolved", "interrupted")   # RA
 
 
 def parse(raw: bytes) -> dict | None:
-  """The message's fields, the read's among them where the firmware sends them (look for cal_state)."""
+  """The message's fields: as many of the struct's parts as this firmware sends (look for cal_state, echo_frames)."""
   if not raw.startswith(MAGIC) or len(raw) < len(MAGIC) + BASE.size:
     return None
-  tel = dict(zip(BASE_FIELDS, BASE.unpack_from(raw, len(MAGIC)), strict=True))
-  if len(raw) >= len(MAGIC) + BASE.size + READ.size:
-    tel.update(zip(READ_FIELDS, READ.unpack_from(raw, len(MAGIC) + BASE.size), strict=True))
-  if len(raw) >= len(MAGIC) + BASE.size + READ.size + RHYTHM.size:
-    tel.update(zip(RHYTHM_FIELDS, RHYTHM.unpack_from(raw, len(MAGIC) + BASE.size + READ.size), strict=True))
+  tel: dict = {}
+  at = len(MAGIC)
+  for part, fields in PARTS:
+    if len(raw) < at + part.size:
+      break
+    tel.update(zip(fields, part.unpack_from(raw, at), strict=True))
+    at += part.size
   return tel

@@ -10,7 +10,7 @@ from opendbc.car import structs
 from openpilot.sunnypilot.selfdrive.car import race_read
 from openpilot.sunnypilot.selfdrive.car.race_read import SEED_KEY, SILENT_FRAMES, STORE_KEY, RaceRead, seed_value
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeParams
-from openpilot.sunnypilot.system.race_probe.telemetry import (BASE, MAGIC, READ, RHYTHM, CAL_DONE as DONE, CAL_FAILED as FAILED,
+from openpilot.sunnypilot.system.race_probe.telemetry import (BASE, DRIVE, MAGIC, READ, RHYTHM, CAL_DONE as DONE, CAL_FAILED as FAILED,
                                                              CAL_NEEDED as NEEDED, CAL_SWEEP as SWEEP, READ_BURST as BURST,
                                                              READ_NONE as NONE, READ_TIMED as TIMED, SRC_ECHO as ECHO,
                                                              SRC_MEASURED as MEASURED, SRC_SEED as SEED)
@@ -27,12 +27,16 @@ def car_params(pcm=PCM):
   return CP
 
 
-def telemetry(state=NEEDED, source=0, kind=BURST, phase=0, lo=0, width=0, seen=0, moves=0, why=0, old=False, runs=None):
+def telemetry(state=NEEDED, source=0, kind=BURST, phase=0, lo=0, width=0, seen=0, moves=0, why=0, old=False, runs=None,
+              echoes=None, stale=0):
   base = [0] * 23
   base[11], base[12], base[22] = 20000 * 256, 20001 * 256, kind
   raw = MAGIC + BASE.pack(*base)
   runs = int(state in (DONE, FAILED)) if runs is None else runs   # measurements ended so far this drive
-  return raw if old else raw + READ.pack(moves, phase, state, source, why, 1, lo, width, 10, 4, seen) + RHYTHM.pack(3, runs, 0)
+  if old:
+    return raw
+  raw += READ.pack(moves, phase, state, source, why, 1, lo, width, 10, 4, seen) + RHYTHM.pack(3, runs, 0)
+  return raw if echoes is None else raw + DRIVE.pack(echoes, stale, 2, 300, 400, 460, 5, 600, 3900, 0)
 
 
 class Link:
@@ -163,3 +167,27 @@ def test_a_stop_that_gave_up_is_tried_again_at_the_next_without_holding_the_car(
   assert link.step(telemetry(**MEASURED_TEL, runs=2)) == (False, False)
   assert [b["result"] for _, b in reports] == ["failed", "measured"]
   assert link.read.state == "none"                                # nothing was waited for when it landed
+
+
+def test_a_drive_reports_whether_every_echo_was_ours(reports):
+  link = Link(RaceRead=dict(RECORD))
+  racing = dict(MEASURED_TEL, runs=1)
+  link.step(telemetry(**racing, echoes=0))
+  assert [body["drive"]["echo_frames"] for _, body in reports] == [0]   # the measurement's report carries the counts
+  for n in range(race_read.DRIVE_EVERY // 100):
+    link.step(*[telemetry(**racing, echoes=n * 50 + 50)] * 100)
+  drive = [body for kind, body in reports if kind == "race_drive"]
+  assert len(drive) == 1
+  assert (drive[0]["pcm"], drive[0]["kind"], drive[0]["echo_stale"], drive[0]["hold_slips"]) == ("PX2G-188K2-H", "timed", 0, 2)
+  assert drive[0]["echo_frames"] > 0 and drive[0]["gap_max"] == 460
+  # an echo that was not ours is not kept for five minutes
+  for _ in range(race_read.DRIVE_SOON // 100):
+    link.step(*[telemetry(**racing, echoes=20000, stale=3)] * 100)
+  drive = [body for kind, body in reports if kind == "race_drive"]
+  assert [d["echo_stale"] for d in drive] == [0, 3]
+
+
+def test_a_firmware_that_counts_nothing_reports_no_drive(reports):
+  link = Link(RaceRead=dict(RECORD))
+  link.step(*[telemetry(**MEASURED_TEL, runs=1)] * (race_read.DRIVE_EVERY + 10))
+  assert [kind for kind, _ in reports if kind == "race_drive"] == []
