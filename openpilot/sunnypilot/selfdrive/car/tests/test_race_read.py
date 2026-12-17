@@ -10,7 +10,7 @@ from opendbc.car import structs
 from openpilot.sunnypilot.selfdrive.car import race_read
 from openpilot.sunnypilot.selfdrive.car.race_read import SEED_KEY, SILENT_FRAMES, STORE_KEY, RaceRead, seed_value
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeParams
-from openpilot.sunnypilot.system.race_probe.telemetry import (BASE, MAGIC, READ, CAL_DONE as DONE, CAL_FAILED as FAILED,
+from openpilot.sunnypilot.system.race_probe.telemetry import (BASE, MAGIC, READ, RHYTHM, CAL_DONE as DONE, CAL_FAILED as FAILED,
                                                              CAL_NEEDED as NEEDED, CAL_SWEEP as SWEEP, READ_BURST as BURST,
                                                              READ_NONE as NONE, READ_TIMED as TIMED, SRC_ECHO as ECHO,
                                                              SRC_MEASURED as MEASURED, SRC_SEED as SEED)
@@ -27,11 +27,12 @@ def car_params(pcm=PCM):
   return CP
 
 
-def telemetry(state=NEEDED, source=0, kind=BURST, phase=0, lo=0, width=0, seen=0, moves=0, why=0, old=False):
+def telemetry(state=NEEDED, source=0, kind=BURST, phase=0, lo=0, width=0, seen=0, moves=0, why=0, old=False, runs=None):
   base = [0] * 23
   base[11], base[12], base[22] = 20000 * 256, 20001 * 256, kind
   raw = MAGIC + BASE.pack(*base)
-  return raw if old else raw + READ.pack(moves, phase, state, source, why, 1, lo, width, 10, 4, seen)
+  runs = int(state in (DONE, FAILED)) if runs is None else runs   # measurements ended so far this drive
+  return raw if old else raw + READ.pack(moves, phase, state, source, why, 1, lo, width, 10, 4, seen) + RHYTHM.pack(3, runs, 0)
 
 
 class Link:
@@ -138,3 +139,27 @@ def test_a_panda_that_does_not_measure_does_not_hold_the_car():
   for _ in range(SILENT_FRAMES):
     assert link.step() == (True, True)
   assert link.step() == (False, False)
+
+
+def test_every_stop_is_measured_and_reported_and_only_the_first_is_waited_for(reports):
+  link = Link()
+  assert link.step(telemetry(SWEEP)) == (True, True)
+  assert link.step(telemetry(**MEASURED_TEL)) == (False, False)
+  assert link.read.state == "measured"
+  # the car drove off: the panda measures again at the next stop, on the read it has
+  assert link.step(telemetry(NEEDED, MEASURED, TIMED, phase=16113, runs=1)) == (True, False)
+  assert link.step(telemetry(SWEEP, MEASURED, TIMED, phase=16113, runs=1)) == (True, False)
+  assert link.step(telemetry(DONE, MEASURED, TIMED, phase=11070, lo=11020, width=100, seen=1, runs=2)) == (False, False)
+  link.step(telemetry(DONE, MEASURED, TIMED, phase=11070, lo=11020, width=100, seen=1, runs=2))
+  assert [(b["result"], b["phase"], b["run"], b["renew"]) for _, b in reports] == [("measured", 16113, 1, 3), ("measured", 11070, 2, 3)]
+  assert reports[1][1]["was"]["phase"] == 16113       # the stop before: the read moved within the drive
+  assert link.params.get(STORE_KEY)["phase"] == 11070
+
+
+def test_a_stop_that_gave_up_is_tried_again_at_the_next_without_holding_the_car(reports):
+  link = Link()
+  assert link.step(telemetry(FAILED, why=1)) == (False, False)
+  assert link.step(telemetry(NEEDED, runs=1)) == (True, False)    # unmeasured still, and not waited for again
+  assert link.step(telemetry(**MEASURED_TEL, runs=2)) == (False, False)
+  assert [b["result"] for _, b in reports] == ["failed", "measured"]
+  assert link.read.state == "none"                                # nothing was waited for when it landed

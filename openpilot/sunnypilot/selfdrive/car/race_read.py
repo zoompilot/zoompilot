@@ -56,8 +56,8 @@ class RaceRead:
     self.ready = False      # the wait ended with a measurement
     self.heard = False
     self.frames = 0
-    self.saved = False
-    self.failed = False
+    self.resolved = False   # the first measurement ended, or there is none to wait for: no waiting after that
+    self.runs = 0           # the panda's measurements this drive (one a stop) already taken in
     self.moves = None       # the panda's count of reads a lost race moved, as first seen
     self.results: collections.deque = collections.deque()   # (what happened, telemetry) for flush(): file work, off the control loop
     self.pcm, self.radar, self.car = fw_text(CP, "engine"), fw_text(CP, "fwdRadar"), CP.carFingerprint
@@ -100,6 +100,7 @@ class RaceRead:
     elif not self.heard and self.needed and self.frames > SILENT_FRAMES:
       cloudlog.warning("race read: no telemetry from the panda, racing unmeasured")
       self.needed = False
+      self.resolved = True
     CC_SP.raceReadMeasure, CC_SP.raceReadNeeded = self.measure or self.needed, self.needed
 
   def handle(self, tel: dict | None) -> None:
@@ -108,17 +109,19 @@ class RaceRead:
       return
     state = tel["cal_state"]
     waited = self.needed
-    self.measure = state in (CAL_NEEDED, CAL_SWEEP)
-    self.needed = self.measure and tel["cal_source"] == SRC_NONE
+    self.measure = state in (CAL_NEEDED, CAL_SWEEP)   # again at each stop: the panda asks, openpilot sends
+    self.resolved = self.resolved or state in (CAL_DONE, CAL_FAILED)
+    self.needed = self.measure and tel["cal_source"] == SRC_NONE and not self.resolved
     if self.moves is None:
       self.moves = tel["read_moves"]
-    if state == CAL_DONE and tel["cal_source"] == SRC_MEASURED and not self.saved:
-      self.saved = True
-      self.ready = waited
-      self.results.append(("measured", tel))
-    elif state == CAL_FAILED and not self.failed:
-      self.failed = True
-      self.results.append(("failed", tel))
+    runs = tel.get("cal_runs", int(state in (CAL_DONE, CAL_FAILED)))
+    if runs != self.runs and state in (CAL_DONE, CAL_FAILED):
+      self.runs = runs
+      if state == CAL_FAILED:
+        self.results.append(("failed", tel))
+      elif tel["cal_source"] == SRC_MEASURED:
+        self.ready = self.ready or waited
+        self.results.append(("measured", tel))
     if tel["read_moves"] != self.moves:
       self.moves = tel["read_moves"]
       self.results.append(("moved", tel))
@@ -130,7 +133,8 @@ class RaceRead:
       body = {"pcm": self.pcm, "radar": self.radar, "car": self.car, "result": result, "kind": KIND_NAMES.get(tel["read"], tel["read"]),
               "phase": tel["read_phase"], "lo": tel["cal_lo"], "width": tel["cal_width"], "lag": tel["cal_lag"],
               "seen": bool(tel["cal_seen"]), "steps": tel["cal_steps"], "tries": tel["cal_tries"], "why": why_name(tel),
-              "sender_per": round(tel["sender_per_q8"] / 256, 1), "beacon_per": round(tel["beacon_per_q8"] / 256, 1)}
+              "sender_per": round(tel["sender_per_q8"] / 256, 1), "beacon_per": round(tel["beacon_per_q8"] / 256, 1),
+              "renew": tel.get("cal_renew"), "run": tel.get("cal_runs")}
       was = self.stored
       if result == "measured":
         record = {"pcm": self.pcm, "kind": tel["read"], "phase": tel["read_phase"], "lo": tel["cal_lo"], "width": tel["cal_width"],
@@ -138,7 +142,7 @@ class RaceRead:
         if self.pcm is not None:
           self.params.put(STORE_KEY, record)
         cloudlog.warning(f"race read: measured {record}")
-        # what the last drive measured rides along: whether a PCM keeps its read between drives is the open question
+        # what the last stop or drive measured rides along: whether a PCM keeps its read is the open question
         body["was"] = was
       elif result == "failed":
         cloudlog.error(f"race read: measurement gave up ({why_name(tel)}), racing unmeasured")

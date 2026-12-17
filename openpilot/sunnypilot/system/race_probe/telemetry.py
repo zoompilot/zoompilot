@@ -19,6 +19,8 @@ BASE_FIELDS = ("seq", "fires", "holds", "hold_hits", "hold_misses", "sender_star
 READ = struct.Struct("<II4BIIHBB")
 READ_FIELDS = ("read_moves", "read_phase", "cal_state", "cal_source", "cal_why", "cal_tries", "cal_lo", "cal_width",
                "cal_steps", "cal_lag", "cal_seen")
+RHYTHM = struct.Struct("<BBH")   # appended once more: a firmware that measures at every stop
+RHYTHM_FIELDS = ("cal_renew", "cal_runs", "cal_pad")
 
 CAL_NEEDED, CAL_SWEEP, CAL_DONE, CAL_FAILED = 1, 2, 3, 4      # RACE_CAL_*: the measurement
 SRC_NONE, SRC_MEASURED, SRC_SEED, SRC_ECHO = 0, 1, 2, 3       # RACE_CAL_SRC_*: who placed the read in use
@@ -33,4 +35,6 @@ def parse(raw: bytes) -> dict | None:
   tel = dict(zip(BASE_FIELDS, BASE.unpack_from(raw, len(MAGIC)), strict=True))
   if len(raw) >= len(MAGIC) + BASE.size + READ.size:
     tel.update(zip(READ_FIELDS, READ.unpack_from(raw, len(MAGIC) + BASE.size), strict=True))
+  if len(raw) >= len(MAGIC) + BASE.size + READ.size + RHYTHM.size:
+    tel.update(zip(RHYTHM_FIELDS, RHYTHM.unpack_from(raw, len(MAGIC) + BASE.size + READ.size), strict=True))
   return tel
