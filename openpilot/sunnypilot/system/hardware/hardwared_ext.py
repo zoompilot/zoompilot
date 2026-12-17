@@ -29,7 +29,8 @@ class HardwaredExt:
   pandad reads it and drops the panda's ignition within 100 ms, before any hand-back could
   run. Entering waits on the stock ECU hand-back while onroad (stock_ecu_handback.py); a
   failed hand-back keeps the forced-offroad request open (the exit button withdraws it)
-  rather than stopping on a timer. The EPS firmware page's offroad hold (its EpsFlashPage heartbeat) takes the
+  rather than stopping on a timer. A page's offroad hold (eps_flash/page.py HOLD_PAGES: the EPS firmware page, the
+  Mazda radar race test) takes the
   same way in and out: eps_page_held is set after the hand-back and cleared, with the same early clear, on exit.
   Exiting with the ignition on clears the previous session's CarParams and readiness first, so
   pandad sequences the fresh session like a boot (ELM327 until the new CarParams is ready) instead of
@@ -85,7 +86,7 @@ class HardwaredExt:
       self.on_offroad_exit(ignition)
     if self.eps_page_held and not eps_page:
       self.eps_page_held = False
-      cloudlog.warning("leaving the EPS firmware page")
+      cloudlog.warning("leaving the offroad page hold")
       # an exit that goes straight onroad, like a forced-offroad exit; after an install the old
       # CarParams also names the old firmware's safety
       if ignition and not offroad_wanted:
@@ -103,7 +104,7 @@ class HardwaredExt:
       cloudlog.warning("entering forced offroad")
       self.params.put_bool("OffroadMode", True, block=True)
     if eps_page and not self.eps_page_held:
-      cloudlog.warning("entering the EPS firmware page")
+      cloudlog.warning("entering the offroad page hold")
       self.eps_page_held = True
     if cycle:
       self.params.put_bool("OnroadCycleRequested", False, block=True)

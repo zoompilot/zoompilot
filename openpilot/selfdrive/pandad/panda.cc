@@ -69,6 +69,28 @@ uint16_t Panda::get_fan_speed() {
   return fan_speed_rpm;
 }
 
+// zoompilot: the race driver's telemetry (panda board/drivers/race.h, request 0xa9), read in
+// packets from a byte offset. Empty when the firmware does not answer it.
+std::string Panda::get_race_telemetry() {
+  std::string ret;
+  unsigned char buf[USBPACKET_MAX_SIZE];
+  for (int i = 0; i < 4; i++) {
+    int n = handle->control_read(0xa9, ret.size(), 0, buf, USBPACKET_MAX_SIZE);
+    if (n <= 0) break;
+    ret.append((char *)buf, n);
+    if (n < USBPACKET_MAX_SIZE) break;
+  }
+  return ret;
+}
+
+// zoompilot: the race's calibration overrides (panda board/drivers/race_probe.h, requests 0xaa and 0xab): fire
+// delay_us after the sender's frame, with the bus hold as the slot says or off. The panda takes them only in a
+// safety mode whose slot allows probing (Mazda's RACE_PROBE param), and forgets them when the mode is set.
+void Panda::set_race_probe(uint16_t delay_us, bool hold_off) {
+  handle->control_write(0xaa, delay_us, 0);
+  handle->control_write(0xab, hold_off ? 1 : 0, 0);
+}
+
 void Panda::set_ir_pwr(uint16_t ir_pwr) {
   handle->control_write(0xb0, ir_pwr, 0);
 }

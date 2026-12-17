@@ -10,6 +10,8 @@ from pathlib import Path
 
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.layouts.settings.developer import DeveloperLayout
+from openpilot.selfdrive.ui.sunnypilot.eps_flash_page import is_mazda
+from openpilot.selfdrive.ui.sunnypilot import race_probe_page
 from openpilot.common.hardware import PC
 from openpilot.common.hardware.hw import Paths
 from openpilot.system.ui.lib.application import gui_app
@@ -39,6 +41,10 @@ class DeveloperLayoutSP(DeveloperLayout):
     for item in self.items:
       self._scroller.add_widget(item)
 
+    # zoompilot: the open sub-panel, which holds the device offroad while it is open: Mazda EPS back up / flash /
+    # restore (sunnypilot/system/eps_flash) or the Mazda radar race test (sunnypilot/system/race_probe)
+    self._eps_flash = None
+
   def _initialize_items(self):
     self.show_advanced_controls = toggle_item_sp(tr("Show Advanced Controls"),
                                                  tr("Toggle visibility of advanced zoompilot controls.<br>This only changes the visibility of the toggles; " +
@@ -54,10 +60,62 @@ class DeveloperLayoutSP(DeveloperLayout):
 
     self.prebuilt_toggle = toggle_item_sp(tr("Quickboot Mode"), "", param="QuickBootToggle", callback=self._on_prebuilt_toggled)
 
+    # offroad only, unlike the mici: going offroad sends this UI home, which would close the page (eps_flash.py)
+    self.eps_flash_btn = button_item(tr("EPS Firmware"), tr("OPEN"),
+                                     tr("Back up, install and restore the Mazda EPS firmware. Offroad only: "
+                                        + "turn the car off, or use Enable Always Offroad in Device."),
+                                     callback=self._open_eps_flash, enabled=ui_state.is_offroad)
+    self.eps_flash_btn.set_visible(is_mazda)
+
+    # offroad only, like the EPS page; with the engine running that means Enable Always Offroad
+    self.race_probe_btn = button_item(tr("Radar Race Test"), tr("OPEN"),
+                                      tr("Find where the engine computer reads the radar, for a cruise fault under the radar "
+                                         + "method. Parked with the engine running, up to 40 minutes. Offroad only: use Enable "
+                                         + "Always Offroad in Device, then start the engine."),
+                                      callback=self._open_race_probe, enabled=ui_state.is_offroad)
+    self.race_probe_btn.set_visible(race_probe_page.offered)
+
     self.error_log_btn = button_item(tr("Error Log"), tr("VIEW"), tr("View the error log for zoompilot crashes."), callback=self._on_error_log_clicked)
 
     # zoompilot: no Error Log row, nothing writes error.log since sentry was removed
-    self.items: list = [self.show_advanced_controls, self.enable_github_runner_toggle, self.enable_copyparty_toggle, self.prebuilt_toggle,]
+    self.items: list = [self.show_advanced_controls, self.enable_github_runner_toggle, self.enable_copyparty_toggle, self.prebuilt_toggle,
+                         self.eps_flash_btn, self.race_probe_btn]
+
+  def _open_eps_flash(self):
+    if not ui_state.is_offroad():
+      return
+    # imported when opened, as on the mici: the flasher's view pulls in its release list
+    from openpilot.selfdrive.ui.sunnypilot.layouts.settings.eps_flash import EpsFlashLayout
+    self._eps_flash = EpsFlashLayout(self._close_eps_flash)
+    self._eps_flash.show_event()
+
+  def _open_race_probe(self):
+    # zoompilot: Mazda's parked radar race test (sunnypilot/system/race_probe), in the same slot: one page at a time
+    if not ui_state.is_offroad():
+      return
+    from openpilot.selfdrive.ui.sunnypilot.layouts.settings.race_probe import RaceProbeLayout
+    self._eps_flash = RaceProbeLayout(self._close_eps_flash)
+    self._eps_flash.show_event()
+
+  def _close_eps_flash(self):
+    if self._eps_flash is not None:
+      self._eps_flash.hide_event()
+      self._eps_flash = None
+
+  def _render(self, rect):
+    if self._eps_flash is not None:
+      self._eps_flash.render(rect)
+    else:
+      super()._render(rect)
+
+  def show_event(self):
+    self._close_eps_flash()
+    super().show_event()
+
+  def hide_event(self):
+    # settings closed, another panel picked, or the device went onroad: the page and its hold end with it
+    self._close_eps_flash()
+    super().hide_event()
 
   @staticmethod
   def _on_prebuilt_toggled(state):
