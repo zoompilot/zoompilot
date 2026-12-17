@@ -1,3 +1,19 @@
+zoompilot v2026.12.17
+=====================
+* Mazda alpha longitudinal
+  * Added calibration for Radar Active to settle cruise faults across PCMs. Only required on the first drive after install.
+  * Radar Race Test added to Developer Settings. Results are sent to me to confirm radar support for all Mazdas.
+* Mazda angle steering EPS firmware (experimental)
+  * You can flash EPS from comma 3X now.
+  * Flashing works on cars that don't report a VIN.
+* New Cloud menu: Firehose and sunnylink live here now.
+  * Send a Route: securely send me a route (no video) directly from comma.
+  * Routes list their faults and alerts.
+  * Shows a Support Name to give on Discord when you ask for help.
+  * Reports car fingerprint to zoompilot (no VIN or personal info).
+  * Mazda drives report steering, Radar Active and fault stats to zoompilot (no video or location).
+* Switching from main to develop should be more reliable.
+
 zoompilot v2026.12.15
 =====================
 * Mazda alpha longitudinal
