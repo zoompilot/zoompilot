@@ -34,7 +34,7 @@ SILENT_FRAMES = 500   # 5 s of card's frames without the panda's telemetry: noth
 # The drive's own answer to "did a radar frame get through": the panda's counts since it took the race up, reported
 # with the PCM every DRIVE_EVERY of card's frames raced, within DRIVE_SOON of an echo that was not ours, and with
 # every measurement. The last one of a drive is the drive's.
-DRIVE_REPORT = ("holds", "hold_hits", "hold_misses", "bus_errors", "read_moves") + DRIVE_FIELDS[:-1]   # less the padding
+DRIVE_REPORT = ("holds", "hold_hits", "hold_misses", "bus_errors", "read_moves") + DRIVE_FIELDS
 DRIVE_EVERY = 30000   # 5 min
 DRIVE_SOON = 3000     # 30 s
 
