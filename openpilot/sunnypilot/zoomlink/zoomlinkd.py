@@ -115,9 +115,9 @@ def main() -> None:
   while True:
     now = time.monotonic()
     summarized = False
-    if not params.get_bool("IsOnroad"):   # a drive's faults, for the send list: a few seconds of CPU, so offroad
+    if params.get_bool("IsOffroad"):   # a drive's faults, for the send list: a few seconds of CPU, so offroad
       try:
-        summarized = drive_summary.step(MAX_ROWS, onroad=lambda: params.get_bool("IsOnroad"))
+        summarized = drive_summary.step(MAX_ROWS, onroad=lambda: not params.get_bool("IsOffroad"))
       except Exception:
         cloudlog.exception("zoomlink: drive summary")
     try:

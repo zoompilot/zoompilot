@@ -336,3 +336,16 @@ def test_a_race_fault_snapshot_reads_the_rlog_around_it(roots, monkeypatch):
   assert snap["order"] == {"higher": 0, "lower": 20}
   assert len(snap["rct"]["t"]) == 80 and snap["rct"]["cal_state"][0] is None
   assert "_race_faults" not in drive_summary.load(route)
+
+
+def test_every_param_zoomlink_reads_exists():
+  """A key Params does not know raises UnknownKeyName, which kills the daemon at its first read."""
+  import re
+  from openpilot.common.params import Params
+  params = Params()
+  here = os.path.dirname(os.path.dirname(__file__))
+  for name in os.listdir(here):
+    if name.endswith(".py"):
+      with open(os.path.join(here, name)) as f:
+        for key in re.findall(r"params\.get(?:_bool)?\(\s*\"(\w+)\"", f.read()):
+          params.check_key(key)
