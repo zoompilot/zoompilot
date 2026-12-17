@@ -106,19 +106,44 @@ def snapshot(rlog: str, fault_ns: int) -> dict:
   return out
 
 
-def on_drive(route: str, s: dict, race_faults: list[list], onroad=lambda: False) -> None:
-  """Queue the race drive's report: its summary's race fields, the race-fault count and the first MAX_SNAPSHOTS
-  faults' snapshots ([qlog, logMonoTime, s into the drive] each). A snapshot whose rlog is gone or cut off is left
-  out, and so is every one after the car starts."""
-  snaps = []
-  for qlog, mono, at in race_faults[:MAX_SNAPSHOTS]:
-    rlog = os.path.join(os.path.dirname(qlog), drives.LOG_FILE)
-    if onroad():
-      break
-    try:
-      if os.path.isfile(rlog):
-        snaps.append({"t": at, **snapshot(rlog, mono)})
-    except Exception:
-      continue
-  outbox.report("race", {"route": route, **{k: s[k] for k in REPORT_KEYS if k in s},
-                         "race_faults": len(race_faults), "snapshots": snaps})
+def is_race(cp) -> bool:
+  from opendbc.car.mazda.values import radar_race
+  return cp.brand == "mazda" and radar_race(cp)
+
+
+class Race:
+  """drive_summary's feature for a radar race drive: notes its race faults, then reports it with their snapshots."""
+  NAME = "race"
+  VERSION = 1
+  SERVICES = ()
+  detect = staticmethod(is_race)
+
+  def __init__(self):
+    self.faults: list[list] = []   # [qlog, logMonoTime, s into the drive] per race fault
+
+  def on_msg(self, e) -> None:
+    pass
+
+  def on_alert(self, name: str, fault: bool, at: float, mono: int, qlog: str) -> None:
+    if fault and name in RACE_FAULTS:
+      self.faults.append([qlog, mono, at])
+
+  def summary(self) -> dict:
+    return {}
+
+  def on_drive(self, route: str, s: dict, onroad=lambda: False) -> None:
+    """Queue the drive's report: its summary's race fields, the race-fault count and the first MAX_SNAPSHOTS
+    faults' snapshots. A snapshot whose rlog is gone or cut off is left out, and so is every one after the car
+    starts."""
+    snaps = []
+    for qlog, mono, at in self.faults[:MAX_SNAPSHOTS]:
+      rlog = os.path.join(os.path.dirname(qlog), drives.LOG_FILE)
+      if onroad():
+        break
+      try:
+        if os.path.isfile(rlog):
+          snaps.append({"t": at, **snapshot(rlog, mono)})
+      except Exception:
+        continue
+    outbox.report("race", {"route": route, **{k: s[k] for k in REPORT_KEYS if k in s},
+                           "race_faults": len(self.faults), "snapshots": snaps})

@@ -349,3 +349,63 @@ def test_every_param_zoomlink_reads_exists():
       with open(os.path.join(here, name)) as f:
         for key in re.findall(r"params\.get(?:_bool)?\(\s*\"(\w+)\"", f.read()):
           params.check_key(key)
+
+
+def test_an_angle_eps_drive_reports_its_steering_miles_and_faults(roots):
+  """A steer fault takes the EPS cause carStateSP showed just before it (lateral drops it as the fault comes on);
+  the silent self-clearing one counts too."""
+  import zstandard
+  from opendbc.car.mazda.values import MazdaFlags
+  from openpilot.cereal import messaging
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "00000030--abcdef0123"
+  segment(roots, route, 0)
+  t0 = 10**12
+  m = messaging.new_message("carParams")
+  m.carParams.brand = "mazda"
+  m.carParams.flags = int(MazdaFlags.ANGLE_EPS)
+  msgs = [(t0, m)]
+  for i in range(100):               # 10 s at 10 Hz, 20 m/s, steering for the last 5 s
+    t = t0 + i * 100_000_000
+    cc = messaging.new_message("carControl")
+    cc.carControl.latActive = i >= 50
+    cs = messaging.new_message("carState")
+    cs.carState.vEgo = 20.
+    sp = messaging.new_message("carStateSP")
+    eps = sp.carStateSP.zoompilot.angleEps
+    eps.cause = "callGap" if 60 <= i < 70 else "none"
+    eps.feedbackCause = "stateFault" if 60 <= i < 75 else "none"
+    eps.epsReason = 7 if 60 <= i < 75 else 0
+    eps.firmwareBuild, eps.firmwareCalId = 5, 0x1234
+    sd = messaging.new_message("selfdriveState")
+    sd.selfdriveState.alertType = {70: "steerTempUnavailable/softDisable", 90: "steerTempUnavailableSilent/warning",
+                                   91: "steerTempUnavailableSilent/warning"}.get(i, "")
+    msgs += [(t, cc), (t, cs), (t, sp), (t, sd)]
+  dat = b""
+  for t, msg in msgs:
+    msg.logMonoTime = t
+    dat += msg.to_bytes()
+  (roots / f"{route}--0" / drive_summary.QLOG).write_bytes(zstandard.ZstdCompressor().compress(dat))
+  assert drive_summary.step(10)
+  s = drive_summary.load(route)
+  assert s["angle"] and not s["race"] and s["m"] == 198 and s["lat_m"] == 100
+  assert s["angle_faults"] == [["steerTempUnavailable", 7.0, "fault", "callGap", "stateFault", 7, False],
+                               ["steerTempUnavailableSilent", 9.0, "warning", "none", "none", 0, False]]
+  [rep] = [outbox.read(p) for p in outbox.items() if outbox.is_report(p)]
+  assert rep["kind"] == "angle" and rep["body"]["eps_firmware"] == "5/4660" and rep["body"]["lat_m"] == 100
+
+
+def test_a_feature_version_rise_rereads_only_the_drives_it_claims(roots):
+  """A race summary from before versions: the angle feature is new, so the drive's first qlog is read up to
+  carParams; not an angle drive, so the summary keeps its counts and the race is not reported again."""
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "00000031--abcdef0123"
+  segment(roots, route, 0)
+  race_qlog(roots / f"{route}--0", 10**12)
+  old = {"faults": {"accFaulted": 1}, "alerts": {}, "race": True, "m": 1, "segments": 1}
+  outbox.write(drive_summary.path(route), old)
+  assert drive_summary.stale(old) == [drive_summary.angle_report.Angle]
+  assert drive_summary.step(10)
+  s = drive_summary.load(route)
+  assert s == old | {"v": drive_summary.versions(), "angle": False}
+  assert not outbox.items() and not drive_summary.step(10)
