@@ -23,7 +23,8 @@ import os
 
 from openpilot.sunnypilot.system.race_probe import telemetry
 from openpilot.sunnypilot.system.race_probe.car import CRZ_INFO, PCM_BEACON
-from openpilot.sunnypilot.zoomlink import drives, logstream, outbox
+from openpilot.sunnypilot.zoomlink.feature import Feature
+from openpilot.sunnypilot.zoomlink import drives, logstream
 
 CRZ_EVENTS = 0x21F
 OURS_SRC = 128
@@ -111,30 +112,23 @@ def is_race(cp) -> bool:
   return cp.brand == "mazda" and radar_race(cp)
 
 
-class Race:
+class Race(Feature):
   """drive_summary's feature for a radar race drive: notes its race faults, then reports it with their snapshots."""
   NAME = "race"
-  VERSION = 1
-  SERVICES = ()
+  REPORT_KEYS = REPORT_KEYS
   detect = staticmethod(is_race)
 
-  def __init__(self):
+  def __init__(self, drive):
+    super().__init__(drive)
     self.faults: list[list] = []   # [qlog, logMonoTime, s into the drive] per race fault
-
-  def on_msg(self, e) -> None:
-    pass
 
   def on_alert(self, name: str, fault: bool, at: float, mono: int, qlog: str) -> None:
     if fault and name in RACE_FAULTS:
       self.faults.append([qlog, mono, at])
 
-  def summary(self) -> dict:
-    return {}
-
-  def on_drive(self, route: str, s: dict, onroad=lambda: False) -> None:
-    """Queue the drive's report: its summary's race fields, the race-fault count and the first MAX_SNAPSHOTS
-    faults' snapshots. A snapshot whose rlog is gone or cut off is left out, and so is every one after the car
-    starts."""
+  def report(self, s: dict, onroad) -> dict:
+    """The race-fault count and the first MAX_SNAPSHOTS faults' snapshots. A snapshot whose rlog is gone or cut off
+    is left out, and so is every one after the car starts."""
     snaps = []
     for qlog, mono, at in self.faults[:MAX_SNAPSHOTS]:
       rlog = os.path.join(os.path.dirname(qlog), drives.LOG_FILE)
@@ -145,5 +139,4 @@ class Race:
           snaps.append({"t": at, **snapshot(rlog, mono)})
       except Exception:
         continue
-    outbox.report("race", {"route": route, **{k: s[k] for k in REPORT_KEYS if k in s},
-                           "race_faults": len(self.faults), "snapshots": snaps})
+    return {"race_faults": len(self.faults), "snapshots": snaps}

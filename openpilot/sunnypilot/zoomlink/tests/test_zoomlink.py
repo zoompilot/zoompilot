@@ -231,16 +231,29 @@ def test_a_sent_drive_reports_its_faults(roots):
   assert body["route"] == route and body["faults"] == {"steerFault": 1}
 
 
-def race_qlog(seg_dir, t0, race=True, seconds=10, v=20.):
+def reports(kind=None) -> list:
+  return [r for r in (outbox.read(p) for p in outbox.items() if outbox.is_report(p)) if kind in (None, r["kind"])]
+
+
+def write_qlog(seg_dir, msgs, name=None):
+  """[(logMonoTime, message)] as a zstd log in seg_dir (the qlog unless name says otherwise)."""
+  import zstandard
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  dat = b""
+  for t, m in msgs:
+    m.logMonoTime = t
+    dat += m.to_bytes()
+  (seg_dir / (name or drive_summary.QLOG)).write_bytes(zstandard.ZstdCompressor().compress(dat))
+
+
+def race_qlog(seg_dir, t0, race=True, seconds=10, v=20., brand="mazda"):
   """carParams, then seconds of carState at 10 Hz at v m/s with longitudinal active for the second half, and an
   accFaulted at 8 s."""
-  import zstandard
   from opendbc.car.mazda.values import MazdaSafetyFlags
   from openpilot.cereal import messaging
-  from openpilot.sunnypilot.zoomlink import drive_summary
   msgs = []
   m = messaging.new_message("carParams")
-  m.carParams.brand = "mazda"
+  m.carParams.brand = brand
   m.carParams.init("safetyConfigs", 1)
   m.carParams.safetyConfigs[0].safetyModel = "mazda"
   m.carParams.safetyConfigs[0].safetyParam = int(MazdaSafetyFlags.RADAR_RACE) if race else 0
@@ -254,11 +267,7 @@ def race_qlog(seg_dir, t0, race=True, seconds=10, v=20.):
     sd = messaging.new_message("selfdriveState")
     sd.selfdriveState.alertType = "accFaulted/immediateDisable" if i == 80 else ""
     msgs += [(t, cc), (t, cs), (t, sd)]
-  dat = b""
-  for t, m in msgs:
-    m.logMonoTime = t
-    dat += m.to_bytes()
-  (seg_dir / drive_summary.QLOG).write_bytes(zstandard.ZstdCompressor().compress(dat))
+  write_qlog(seg_dir, msgs)
 
 
 def test_a_race_drive_reports_its_distance_and_faults_on_its_own(roots):
@@ -273,8 +282,8 @@ def test_a_race_drive_reports_its_distance_and_faults_on_its_own(roots):
   assert s["race"] and s["faults"] == {"accFaulted": 2}
   assert s["m"] == 2 * 198 and s["long_m"] == 2 * 100   # 9.9 s and 5 s at 20 m/s per segment
   assert s["fault_times"] == [["accFaulted", 8.0], ["accFaulted", 68.0]]
-  [rep] = [outbox.read(p) for p in outbox.items() if outbox.is_report(p)]
-  assert rep["kind"] == "race" and rep["body"]["route"] == route and rep["body"]["long_m"] == 2 * 100
+  [rep] = reports("race")
+  assert rep["body"]["route"] == route and rep["body"]["long_m"] == 2 * 100
   assert rep["body"]["race_faults"] == 2
   assert not drive_summary.step(10)
 
@@ -283,7 +292,7 @@ def test_a_drive_without_the_race_queues_nothing_and_old_summaries_are_read_agai
   from openpilot.sunnypilot.zoomlink import drive_summary
   route = "0000002e--abcdef0123"
   segment(roots, route, 0)
-  race_qlog(roots / f"{route}--0", 10**12, race=False)
+  race_qlog(roots / f"{route}--0", 10**12, race=False, brand="toyota")
   outbox.write(drive_summary.path(route), {"faults": {}, "alerts": {}, "segments": 1})   # from before "race"
   assert drive_summary.step(10)
   s = drive_summary.load(route)
@@ -329,7 +338,7 @@ def test_a_race_fault_snapshot_reads_the_rlog_around_it(roots, monkeypatch):
   (seg / drives.LOG_FILE).write_bytes(zstandard.ZstdCompressor().compress(dat))
   monkeypatch.setattr(logstream, "CHUNK", 1000)   # message boundaries across chunks
   assert drive_summary.step(10)
-  [rep] = [outbox.read(p) for p in outbox.items() if outbox.is_report(p)]
+  [rep] = reports("race")
   [snap] = rep["body"]["snapshots"]
   assert snap["t"] == 8.0 and snap["cause"] == "frozen"
   assert snap["echo"] == {"ours": 60, "radar": 0, "stale": 20} and snap["first_stale"] == 0.0
@@ -354,7 +363,6 @@ def test_every_param_zoomlink_reads_exists():
 def test_an_angle_eps_drive_reports_its_steering_miles_and_faults(roots):
   """A steer fault takes the EPS cause carStateSP showed just before it (lateral drops it as the fault comes on);
   the silent self-clearing one counts too."""
-  import zstandard
   from opendbc.car.mazda.values import MazdaFlags
   from openpilot.cereal import messaging
   from openpilot.sunnypilot.zoomlink import drive_summary
@@ -381,31 +389,66 @@ def test_an_angle_eps_drive_reports_its_steering_miles_and_faults(roots):
     sd.selfdriveState.alertType = {70: "steerTempUnavailable/softDisable", 90: "steerTempUnavailableSilent/warning",
                                    91: "steerTempUnavailableSilent/warning"}.get(i, "")
     msgs += [(t, cc), (t, cs), (t, sp), (t, sd)]
-  dat = b""
-  for t, msg in msgs:
-    msg.logMonoTime = t
-    dat += msg.to_bytes()
-  (roots / f"{route}--0" / drive_summary.QLOG).write_bytes(zstandard.ZstdCompressor().compress(dat))
+  write_qlog(roots / f"{route}--0", msgs)
   assert drive_summary.step(10)
   s = drive_summary.load(route)
   assert s["angle"] and not s["race"] and s["m"] == 198 and s["lat_m"] == 100
   assert s["angle_faults"] == [["steerTempUnavailable", 7.0, "fault", "callGap", "stateFault", 7, False],
                                ["steerTempUnavailableSilent", 9.0, "warning", "none", "none", 0, False]]
-  [rep] = [outbox.read(p) for p in outbox.items() if outbox.is_report(p)]
-  assert rep["kind"] == "angle" and rep["body"]["eps_firmware"] == "5/4660" and rep["body"]["lat_m"] == 100
+  [rep] = reports("angle")
+  assert rep["body"]["eps_firmware"] == "5/4660" and rep["body"]["lat_m"] == 100
 
 
 def test_a_feature_version_rise_rereads_only_the_drives_it_claims(roots):
-  """A race summary from before versions: the angle feature is new, so the drive's first qlog is read up to
-  carParams; not an angle drive, so the summary keeps its counts and the race is not reported again."""
+  """Summaries from before versions: angle and lateral are new, so each drive's first qlog is read up to carParams.
+  A Toyota is claimed by neither and keeps its counts; the Mazda is reread for lateral alone, the race not reported
+  again."""
   from openpilot.sunnypilot.zoomlink import drive_summary
-  route = "00000031--abcdef0123"
-  segment(roots, route, 0)
-  race_qlog(roots / f"{route}--0", 10**12)
   old = {"faults": {"accFaulted": 1}, "alerts": {}, "race": True, "m": 1, "segments": 1}
-  outbox.write(drive_summary.path(route), old)
-  assert drive_summary.stale(old) == [drive_summary.angle_report.Angle]
+  assert drive_summary.stale(old) == [drive_summary.angle_report.Angle, drive_summary.lateral_report.Lateral]
+  toyota, mazda = "00000031--abcdef0123", "00000032--abcdef0123"
+  for route, brand in ((toyota, "toyota"), (mazda, "mazda")):
+    segment(roots, route, 0)
+    race_qlog(roots / f"{route}--0", 10**12, brand=brand)
+    outbox.write(drive_summary.path(route), old)
+  assert drive_summary.step(10) and drive_summary.step(10)
+  assert drive_summary.load(toyota) == old | {"v": drive_summary.versions(), "angle": False, "lateral": False}
+  s = drive_summary.load(mazda)
+  assert s["lateral"] and s["race"] and s["v"] == drive_summary.versions()
+  assert [r["kind"] for r in reports()] == ["lateral"] and not drive_summary.step(10)
+
+
+def test_a_lateral_drive_reports_steering_against_its_limits(roots):
+  """3 s saturated (2 s of it under steerSaturated) at 72 km/h asking 1.8 m/s^2 and getting 1.2, until the driver
+  takes over: one cell, one episode."""
+  from openpilot.cereal import messaging
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "00000033--abcdef0123"
+  segment(roots, route, 0)
+  t0 = 10**12
+  m = messaging.new_message("carParams")
+  m.carParams.brand = "mazda"
+  msgs = [(t0, m)]
+  for i in range(100):
+    t = t0 + i * 100_000_000
+    cc = messaging.new_message("carControl")
+    cc.carControl.latActive = i < 60
+    cs = messaging.new_message("carState")
+    cs.carState.vEgo = 20.
+    cs.carState.steeringPressed = i in (59, 60)
+    cs.carState.steeringTorque = 150 if i == 59 else 0
+    sd = messaging.new_message("selfdriveState")
+    sd.selfdriveState.alertType = "steerSaturated/warning" if 40 <= i < 60 else ""
+    ctl = messaging.new_message("controlsState")
+    ctl.controlsState.desiredCurvature, ctl.controlsState.curvature = 0.0045, 0.003
+    ctl.controlsState.lateralControlState.init("torqueState").saturated = 30 <= i < 60
+    msgs += [(t, cc), (t, cs), (t, sd), (t, ctl)]
+  write_qlog(roots / f"{route}--0", msgs)
   assert drive_summary.step(10)
-  s = drive_summary.load(route)
-  assert s == old | {"v": drive_summary.versions(), "angle": False}
-  assert not outbox.items() and not drive_summary.step(10)
+  lat = drive_summary.load(route)["lateral"]
+  assert lat["mode"] == "torque" and (lat["s"], lat["sat_s"], lat["alert_s"], lat["pressed_s"]) == (5.9, 3.0, 2.0, 0.1)
+  assert lat["cells"] == {"3,3": [5.9, 3.0, 0., 2.0, 0.1, 0., 0., 0., 5.9, 0., 0.]}
+  assert lat["episodes"] == [{"t": 3.0, "dur": 3.0, "kph": 72, "err": 0.6, "des": 1.8, "act": 1.2,
+                              "flags": ["alert", "pressed", "sat"], "tq": 150, "end": "driver"}]
+  [rep] = reports("lateral")
+  assert rep["body"]["episode_count"] == 1 and rep["body"]["lat_m"] == 118 and rep["body"]["cells"] == lat["cells"]

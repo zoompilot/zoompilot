@@ -100,6 +100,19 @@ class TestFill:
     a = cs_sp.zoompilot.angleEps
     assert a.faultSelfClearing and a.seeds == 7 and a.feedbackCause == "callGap"
 
+  def test_clip_flags_and_pages_from_decoded_frames(self):
+    """The flags and the LAW / MOTOR pages as angle.decode_slow gives them."""
+    angle = angle_module()
+    lv = angle.LAYOUT_VERSION << 4
+    law = angle.decode_slow(bytes([lv, angle.Page.LAW << 5 | 0x08 | 0x01, 0, 0, 200, 0x80, 0]))
+    motor = angle.decode_slow(bytes([lv, angle.Page.MOTOR << 5 | 0x10 | 0x04, 0, 0, 0xFF, 0x38, 0x46]))
+    fb = SimpleNamespace(cause=0, reason=None, slow=motor, pages={angle.Page.LAW: law, angle.Page.MOTOR: motor})
+    cs_sp = car_state_sp()
+    fill_angle_eps(cs_sp.zoompilot.angleEps, SimpleNamespace(angle_eps=True, angle_fb=fb), SimpleNamespace(angle_sender=None))
+    a = cs_sp.zoompilot.angleEps
+    assert (a.dSat, a.stockClip, a.targetClamp) == (False, True, True)
+    assert a.authority == 200 and a.motor == -200 and a.hands == 3 and a.driverAssist and not a.driverOppose
+
   def test_no_feedback_yet(self):
     cs_sp = car_state_sp()
     fill_angle_eps(cs_sp.zoompilot.angleEps, SimpleNamespace(angle_eps=True, angle_fb=SimpleNamespace(cause=0, reason=None)),

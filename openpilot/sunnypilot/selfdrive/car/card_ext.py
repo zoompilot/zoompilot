@@ -47,6 +47,17 @@ def fill_angle_eps(angle_eps, car_state, controller) -> None:
   angle_eps.steerActuatorDelay = float(delay) if delay is not None else 0.0
   firmware = getattr(fb, "firmware", None)
   angle_eps.firmwareBuild, angle_eps.firmwareCalId = (int(firmware[0]) & 0xFF, int(firmware[1]) & 0xFFFF) if firmware else (0, 0)
+  # the latest 0x6B3 flags and LAW / MOTOR pages (opendbc angle.Page 1 / 3), for logs
+  slow = getattr(fb, "slow", None)
+  if slow:
+    angle_eps.dSat, angle_eps.stockClip, angle_eps.targetClamp = bool(slow["d_sat"]), bool(slow["stock_clip"]), bool(slow["tgt_clamp"])
+  pages = getattr(fb, "pages", {})
+  if law := pages.get(1):
+    angle_eps.authority = int(law["authority"]) & 0xFF
+  if motor := pages.get(3):
+    angle_eps.motor = int(motor["motor"])   # decode_slow: signed 16 bit
+    angle_eps.hands = int(motor["hands"]) & 0xFF
+    angle_eps.driverAssist, angle_eps.driverOppose = bool(motor["assist"]), bool(motor["drv_oppose"])
 
 
 def fill_coast_model(coast_model, car_state) -> None:

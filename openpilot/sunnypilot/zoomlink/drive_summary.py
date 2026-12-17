@@ -10,17 +10,19 @@ drive never changes. An alert counts when it comes on: alertType is "<event>/<ev
 a disengaging type (they show only while engaged) and an alert is a warning.
 
 On a drive a feature claims from carParams (race_snapshot.Race: Mazda's radar race; angle_report.Angle: the angle EPS
-firmware) the same pass also measures the drive (carState vEgo, carControl longActive / latActive for the parts
-openpilot held the speed / steered), notes when each fault came on, hands the feature its messages and alerts, and the
-feature queues the drive's report on its own, so those miles and faults reach the server without anyone sending the
-drive. Each feature has a version: a summary from before a feature's current version is read again (once, while its
-qlogs are there), and only that feature reports again.
+firmware; lateral_report.Lateral: a Mazda's steering against its limits) the same pass also measures the drive
+(carState vEgo, carControl longActive / latActive for the parts openpilot held the speed / steered), notes when each
+fault came on, hands the feature its messages and alerts, and the feature queues the drive's report on its own, so
+those miles and faults reach the server without anyone sending the drive. Each feature has a version: a summary from
+before a feature's current version is read again (once, while its qlogs are there), and only that feature reports
+again.
 """
 import os
 
 from openpilot.common.hardware.hw import Paths
 from openpilot.sunnypilot.selfdrive.selfdrived.events_base import ET
-from openpilot.sunnypilot.zoomlink import angle_report, drives, logstream, outbox, race_snapshot
+from openpilot.sunnypilot.zoomlink.feature import Drive
+from openpilot.sunnypilot.zoomlink import angle_report, drives, lateral_report, logstream, outbox, race_snapshot
 
 QLOG = "qlog.zst"
 FAULT_TYPES = (ET.IMMEDIATE_DISABLE, ET.SOFT_DISABLE)
@@ -28,7 +30,7 @@ ALERT_TYPES = (ET.WARNING,)
 MAX_GAP_NS = 1_000_000_000  # carState gaps longer than this (a missing segment) add no distance
 BASE = ("selfdriveState", "carParams")
 MEASURE = ("carState", "carControl", "initData")
-FEATURES = (race_snapshot.Race, angle_report.Angle)
+FEATURES = (race_snapshot.Race, angle_report.Angle, lateral_report.Lateral)
 
 _loaded: dict[str, dict] = {}     # finished drives' summaries, read once per process
 _idle_mtime: float | None = None  # the log folder's mtime when every drive in it had a summary
@@ -52,12 +54,12 @@ def count(qlogs: list[str], features=FEATURES) -> tuple[dict, list]:
   fault_times: list[list] = []
   dist = dict.fromkeys(("m", "long_m", "lat_m"), 0.)
   info: dict = {}
-  feats = [F() for F in features]
+  drive = Drive()
+  feats = [F(drive) for F in features]
   active: list | None = None          # unknown until carParams: measured meanwhile, then only on a claimed drive
   services = logstream.Services(BASE + MEASURE + tuple(s for f in feats for s in f.SERVICES))
-  prev = ""
+  subs = _subscribers(feats)
   t0 = last_cs = None
-  long_active = lat_active = False
   for q in qlogs:
     try:
       for e in logstream.events(q, services):
@@ -65,7 +67,7 @@ def count(qlogs: list[str], features=FEATURES) -> tuple[dict, list]:
         t0 = mono if t0 is None else t0
         if w == "selfdriveState":
           t = e.selfdriveState.alertType
-          if t and t != prev:
+          if t and t != drive.alert:
             name, _, kind = t.partition("/")
             fault = kind in FAULT_TYPES
             into = faults if fault else alerts if kind in ALERT_TYPES else None
@@ -76,27 +78,29 @@ def count(qlogs: list[str], features=FEATURES) -> tuple[dict, list]:
                 fault_times.append([name, at])
               for f in feats if active is None else active:
                 f.on_alert(name, fault, at, mono, q)
-          prev = t
+          drive.alert = t
         elif w == "carParams":
           if active is None:
-            active = [f for f in feats if f.detect(e.carParams)]
+            active = [f for f in feats if f.claim(e.carParams)]
             services.set(BASE + (MEASURE + tuple(s for f in active for s in f.SERVICES) if active else ()))
+            subs = _subscribers(active)
         elif w == "carState":
+          cs = e.carState
+          drive.v, drive.pressed, drive.torque = cs.vEgo, cs.steeringPressed, cs.steeringTorque
           if last_cs is not None and 0 < mono - last_cs < MAX_GAP_NS:
-            d = abs(e.carState.vEgo) * (mono - last_cs) * 1e-9
+            d = abs(drive.v) * (mono - last_cs) * 1e-9
             dist["m"] += d
-            dist["long_m"] += d * long_active
-            dist["lat_m"] += d * lat_active
+            dist["long_m"] += d * drive.long_active
+            dist["lat_m"] += d * drive.lat_active
           last_cs = mono
         elif w == "carControl":
-          long_active, lat_active = e.carControl.longActive, e.carControl.latActive
+          drive.long_active, drive.lat_active = e.carControl.longActive, e.carControl.latActive
         elif w == "initData":
           info = {"git_commit": e.initData.gitCommit[:10], "git_branch": e.initData.gitBranch}
           if e.initData.wallTimeNanos > 1_600_000_000 * 10**9:   # a set clock
             info["start"] = e.initData.wallTimeNanos // 10**9
-        else:
-          for f in feats if active is None else active:
-            f.on_msg(e)
+        for f in subs.get(w, ()):
+          f.on_msg(e, (mono - t0) * 1e-9)
     except Exception:
       continue    # a cut-off or corrupt segment: the rest still counts
   active = active or []
@@ -106,6 +110,15 @@ def count(qlogs: list[str], features=FEATURES) -> tuple[dict, list]:
     for f in active:
       summary |= f.summary()
   return summary, active
+
+
+def _subscribers(feats) -> dict[str, list]:
+  """Each service to the features that read it."""
+  subs: dict[str, list] = {}
+  for f in feats:
+    for s in f.SERVICES:
+      subs.setdefault(s, []).append(f)
+  return subs
 
 
 def versions(features=FEATURES) -> dict:

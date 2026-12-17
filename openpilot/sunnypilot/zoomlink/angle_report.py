@@ -14,7 +14,7 @@ drive, whose "angle" report is queued on its own like the race's. Everything is 
 - eps_firmware: "BUILD/CAL_ID" the EPS's IDENT page named, "" if it never did
 """
 from openpilot.cereal import custom
-from openpilot.sunnypilot.zoomlink import outbox
+from openpilot.sunnypilot.zoomlink.feature import Feature
 
 # upstream's steering faults, the silent self-clearing one, and the angle EPS's own (EventNameZP.angleEps*)
 STEER_EVENTS = ("steerTempUnavailable", "steerTempUnavailableSilent", "steerUnavailable")
@@ -33,19 +33,20 @@ def is_angle_event(name: str) -> bool:
   return name in STEER_EVENTS or name.startswith("angleEps")
 
 
-class Angle:
+class Angle(Feature):
   NAME = "angle"
-  VERSION = 1
   SERVICES = ("carStateSP",)
+  REPORT_KEYS = REPORT_KEYS
   detect = staticmethod(is_angle)
 
-  def __init__(self):
+  def __init__(self, drive):
+    super().__init__(drive)
     self.faults: list[list] = []
     self.state = NO_STATE            # carStateSP's angleEps as raw values: cause, feedbackCause, epsReason, atLimit
     self.held = (0, NO_STATE)        # the last state that had a cause, and when
     self.firmware = ""
 
-  def on_msg(self, e) -> None:
+  def on_msg(self, e, at: float) -> None:
     eps = e.carStateSP.zoompilot.angleEps
     self.state = (eps.cause.raw, eps.feedbackCause.raw, eps.epsReason, eps.atLimit)
     if self.state[0]:
@@ -62,6 +63,3 @@ class Angle:
 
   def summary(self) -> dict:
     return {"angle_faults": self.faults, "eps_firmware": self.firmware}
-
-  def on_drive(self, route: str, s: dict, onroad=lambda: False) -> None:
-    outbox.report("angle", {"route": route, **{k: s[k] for k in REPORT_KEYS if k in s}})

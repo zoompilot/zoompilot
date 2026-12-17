@@ -681,6 +681,18 @@ struct CarStateZP @0xc879af11c43cb400 {
     # until the first one
     firmwareBuild @7 :UInt8;
     firmwareCalId @8 :UInt16;
+    # The EPS's latest 0x6B3 flags and pages (opendbc angle.py decode_slow), for logs (zoomlink's lateral feature):
+    # D_SAT and STOCK_CLIP, the EPS's own clips; TGT_CLAMP, the target it was sent clamped; LAW's AUTH; MOTOR's
+    # demand (EPS native units and sign), HANDS (3 while latched), ASSIST (the driver helping in the direction of
+    # travel) and DRV_OPPOSE (counter-torque). Untouched (zero) before the first frame of each.
+    dSat @9 :Bool;
+    stockClip @10 :Bool;
+    targetClamp @11 :Bool;
+    authority @12 :UInt8;
+    motor @13 :Int16;
+    hands @14 :UInt8;
+    driverAssist @15 :Bool;
+    driverOppose @16 :Bool;
 
     # opendbc angle.Cause, mapped by name (card_ext.py); a cause this schema does not name yet
     # (a later EPS revision) is logged as other; the EPS's own code is in epsReason either way
