@@ -12,7 +12,7 @@ lit look by a brightness that rises and falls over time. So the atlas only needs
 and one lit crop per tile; glow_logo.py draws each crop over the dim logo with that brightness
 as its alpha (raylib here draws on the CPU, with alpha blending only).
 
-  lit: the logo in full colour, without the SVG's static white glow stroke along the Z
+  lit: the logo in full color, without the SVG's static white glow stroke along the Z
   dim: the lit logo in grey, DIM x its Rec. 709 luma
 
 Needs rsvg-convert (librsvg2-bin).
