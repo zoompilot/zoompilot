@@ -724,6 +724,9 @@ struct CarStateZP @0xc879af11c43cb400 {
   # waiting on a car with no earlier drive's read to race on, measured from the frame that wait ends by
   # measuring. While waiting, stockEcu carries what the driver has to do; this says why, for the wording.
   raceRead @8 :RaceRead;
+  # Why the radar race's monitor (Mazda carstate update_race) says the race is lost, while it does: the PCM's
+  # radar-cruise inhibit, its echo showing the radar's command, or a frozen echo. none otherwise and on other cars.
+  raceLost @9 :RaceLost;
 
   struct CoastModel {
     # a known gear: the line below means something
@@ -752,6 +755,13 @@ struct CarStateZP @0xc879af11c43cb400 {
     none @0;
     waiting @1;
     measured @2;
+  }
+
+  enum RaceLost {
+    none @0;
+    inhibit @1;
+    radarTaken @2;
+    frozen @3;
   }
 
   enum StockEcuState {

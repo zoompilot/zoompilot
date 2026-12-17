@@ -229,3 +229,110 @@ def test_a_sent_drive_reports_its_faults(roots):
   [rep] = [p for p in outbox.items() if outbox.is_report(p)]
   body = outbox.read(rep)["body"]
   assert body["route"] == route and body["faults"] == {"steerFault": 1}
+
+
+def race_qlog(seg_dir, t0, race=True, seconds=10, v=20.):
+  """carParams, then seconds of carState at 10 Hz at v m/s with longitudinal active for the second half, and an
+  accFaulted at 8 s."""
+  import zstandard
+  from opendbc.car.mazda.values import MazdaSafetyFlags
+  from openpilot.cereal import messaging
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  msgs = []
+  m = messaging.new_message("carParams")
+  m.carParams.brand = "mazda"
+  m.carParams.init("safetyConfigs", 1)
+  m.carParams.safetyConfigs[0].safetyModel = "mazda"
+  m.carParams.safetyConfigs[0].safetyParam = int(MazdaSafetyFlags.RADAR_RACE) if race else 0
+  msgs.append((t0, m))
+  for i in range(seconds * 10):
+    t = t0 + i * 100_000_000
+    cs = messaging.new_message("carState")
+    cs.carState.vEgo = v
+    cc = messaging.new_message("carControl")
+    cc.carControl.longActive = i >= seconds * 5
+    sd = messaging.new_message("selfdriveState")
+    sd.selfdriveState.alertType = "accFaulted/immediateDisable" if i == 80 else ""
+    msgs += [(t, cc), (t, cs), (t, sd)]
+  dat = b""
+  for t, m in msgs:
+    m.logMonoTime = t
+    dat += m.to_bytes()
+  (seg_dir / drive_summary.QLOG).write_bytes(zstandard.ZstdCompressor().compress(dat))
+
+
+def test_a_race_drive_reports_its_distance_and_faults_on_its_own(roots):
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "0000002d--abcdef0123"
+  segment(roots, route, 0)
+  segment(roots, route, 1)
+  race_qlog(roots / f"{route}--0", 10**12)
+  race_qlog(roots / f"{route}--1", 10**12 + 60 * 10**9)   # a gap between segments adds nothing
+  assert drive_summary.step(10)
+  s = drive_summary.load(route)
+  assert s["race"] and s["faults"] == {"accFaulted": 2}
+  assert s["m"] == 2 * 198 and s["long_m"] == 2 * 100   # 9.9 s and 5 s at 20 m/s per segment
+  assert s["fault_times"] == [["accFaulted", 8.0], ["accFaulted", 68.0]]
+  [rep] = [outbox.read(p) for p in outbox.items() if outbox.is_report(p)]
+  assert rep["kind"] == "race" and rep["body"]["route"] == route and rep["body"]["long_m"] == 2 * 100
+  assert rep["body"]["race_faults"] == 2
+  assert not drive_summary.step(10)
+
+
+def test_a_drive_without_the_race_queues_nothing_and_old_summaries_are_read_again(roots):
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "0000002e--abcdef0123"
+  segment(roots, route, 0)
+  race_qlog(roots / f"{route}--0", 10**12, race=False)
+  outbox.write(drive_summary.path(route), {"faults": {}, "alerts": {}, "segments": 1})   # from before "race"
+  assert drive_summary.step(10)
+  s = drive_summary.load(route)
+  assert s["race"] is False and "m" not in s and "fault_times" not in s
+  assert not [p for p in outbox.items() if outbox.is_report(p)]
+
+
+def test_a_race_fault_snapshot_reads_the_rlog_around_it(roots, monkeypatch):
+  """A stale echo behind a cycle where only lower IDs came between the radar's 0x21B and 0xFD (train into the burst),
+  the panda's telemetry and the lost cause."""
+  import zstandard
+  from openpilot.cereal import messaging
+  from openpilot.sunnypilot.system.race_probe import telemetry
+  from openpilot.sunnypilot.zoomlink import drive_summary, logstream, race_snapshot
+  route = "0000002f--abcdef0123"
+  segment(roots, route, 0)
+  seg = roots / f"{route}--0"
+  t0 = 10**12
+  race_qlog(seg, t0)
+  fault = t0 + 8 * 10**9
+  crz_info = bytes([0, 0, 0, 0, 0x02, 0, 0, 0])   # accel -4, ACC_ACTIVE
+
+  def echo_dat(e):
+    return bytes([0, 0, 0, round((e + 4) / race_snapshot.ECHO_SCALE), 0, 0, 0, 0])
+
+  msgs = []
+  for i in range(-60, 20):          # 50 Hz cycles from 1.2 s before the fault
+    t = fault + i * 20_000_000
+    m = messaging.new_message("can", 6)
+    frames = [(0, 0x21B, crz_info), (128, 0x21B, crz_info), (0, 0x78, b"\0" * 8), (0, 0xFD, b"\0" * 8),
+              (0, 0x21F, echo_dat(-4. if i < 0 else 1.)), (0, 0x300, b"\0" * 8)]
+    for c, (src, addr, dat) in zip(m.can, frames, strict=True):
+      c.src, c.address, c.dat = src, addr, dat
+    sp = messaging.new_message("carStateSP")
+    sp.carStateSP.zoompilot.raceLost = "frozen" if i >= 0 else "none"
+    raw = messaging.new_message(None)
+    raw.customReservedRawData0 = telemetry.MAGIC + telemetry.BASE.pack(*([i + 60] * 19), 0, 0, 0, 0)
+    msgs += [(t, m), (t, sp), (t, raw)]
+  dat = b""
+  for t, m in msgs:
+    m.logMonoTime = t
+    dat += m.to_bytes()
+  (seg / drives.LOG_FILE).write_bytes(zstandard.ZstdCompressor().compress(dat))
+  monkeypatch.setattr(logstream, "CHUNK", 1000)   # message boundaries across chunks
+  assert drive_summary.step(10)
+  [rep] = [outbox.read(p) for p in outbox.items() if outbox.is_report(p)]
+  [snap] = rep["body"]["snapshots"]
+  assert snap["t"] == 8.0 and snap["cause"] == "frozen"
+  assert snap["echo"] == {"ours": 60, "radar": 0, "stale": 20} and snap["first_stale"] == 0.0
+  assert snap["order"] == {"higher": 0, "lower": 20}
+  assert len(snap["rct"]["t"]) == 80 and snap["rct"]["cal_state"][0] is None
+  assert "_race_faults" not in drive_summary.load(route)

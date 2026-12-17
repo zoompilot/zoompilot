@@ -99,6 +99,8 @@ class CardExt:
     CS_SP.zoompilot.stockEcu = str(self.stock_ecu_state)
     # and whether that is the radar race waiting for its read, which has its own wording
     CS_SP.zoompilot.raceRead = self.race_read.state
+    # why the radar race was lost, on the brands whose carstate races (logged for zoomlink's fault snapshot)
+    CS_SP.zoompilot.raceLost = getattr(self.car_state, "race_lost_cause", "none")
     # a second, opposite-direction distance button, on the brands whose carstate exposes one
     CS_SP.zoompilot.distanceFarther = bool(getattr(self.car_state, "distance_more_button", 0))
     # the stock cruise's own distance setting, on the brands where it still follows the wheel
