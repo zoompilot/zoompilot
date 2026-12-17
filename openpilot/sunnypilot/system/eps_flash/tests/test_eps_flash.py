@@ -1136,6 +1136,22 @@ def test_no_backup_or_erase_before_the_car_was_read(tmp_path):
   assert view.gate_text(d.gates(S.VOLTAGE_BACKUP_MV)).startswith("Start the car once")
 
 
+def test_a_car_without_a_vin_is_filed_under_the_dongle_id(tmp_path):
+  # a fingerprint ran, but the car never answered the VIN request (carVin all zeros)
+  params = FakeParams({"CarParamsPersistent": car_params_bytes(vin="0" * 17), "DongleId": "3663f4e4a6e9e177"})
+  d = epsflashd.Daemon(params=params, sm=FakeSM(), transport_factory=Recorder, store_root=str(tmp_path), patch_dirs=())
+  assert d.vin_known()
+  assert d.store().unit_dir.endswith("dongle-3663f4e4a6e9e177")
+  assert not any("car not read" in g for g in d.gates(S.VOLTAGE_BACKUP_MV))
+
+
+def test_unit_key():
+  assert S.unit_key(VIN, "abc123") == VIN
+  assert S.unit_key("0" * 17, "abc123") == "dongle-abc123"
+  assert S.unit_key("", None) == "unknown-vin"
+  assert S.unit_key("0" * 17, "") == "unknown-vin"
+
+
 class TestLoop:
   def test_an_error_is_published_and_the_loop_lives(self, tmp_path, monkeypatch):
     d, params = daemon(tmp_path, monkeypatch)

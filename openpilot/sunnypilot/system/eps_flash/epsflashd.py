@@ -470,8 +470,15 @@ class Daemon:
     cp = self._car_params()
     return cp.carVin if cp is not None else None
 
+  def unit(self) -> str:
+    """The store's key: the VIN, or the dongle id once a fingerprint has run on a car that sends no VIN."""
+    cp = self._car_params()
+    if cp is None:
+      return "unknown-vin"
+    return S.unit_key(cp.carVin, self.params.get("DongleId"))
+
   def vin_known(self) -> bool:
-    return S.unit_key(self.vin()) != "unknown-vin"
+    return self.unit() != "unknown-vin"
 
   def key_refused(self) -> dict | None:
     return self.store().key_refusal()
@@ -575,7 +582,7 @@ class Daemon:
 
   # ---- the session
   def store(self) -> S.Store:
-    return S.Store(self.store_root, S.unit_key(self.vin()))
+    return S.Store(self.store_root, self.unit())
 
   def _wait_elm327(self, timeout_s=5.0) -> bool:
     end = time.monotonic() + timeout_s

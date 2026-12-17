@@ -113,9 +113,14 @@ def _read_json(path: str, default):
     return default
 
 
-def unit_key(vin: str | None) -> str:
+def unit_key(vin: str | None, dongle_id: str | None = None) -> str:
+  """Where this car's backups are filed: its VIN, or, for a car that never answers the VIN request (a fingerprint
+  read, carVin all zeros: a tester's car, 2026-12-17), the comma's dongle id. "unknown-vin" when neither is known."""
   vin = (vin or "").strip()
-  return vin if vin and vin.isalnum() and vin != "0" * len(vin) else "unknown-vin"
+  if vin and vin.isalnum() and vin != "0" * len(vin):
+    return vin
+  dongle_id = (dongle_id or "").strip()
+  return f"dongle-{dongle_id}" if dongle_id.isalnum() else "unknown-vin"
 
 
 class Store:
