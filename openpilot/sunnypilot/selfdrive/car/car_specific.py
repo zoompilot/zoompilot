@@ -24,6 +24,7 @@ EventNameSP = custom.OnroadEventSP.EventName
 EventNameZP = custom.OnroadEventZP.EventName
 GearShifter = structs.CarState.GearShifter
 StockEcuState = custom.CarStateZP.StockEcuState
+RaceRead = custom.CarStateZP.RaceRead
 ButtonType = structs.CarState.ButtonEvent.Type
 AngleEpsCause = custom.CarStateZP.AngleEps.Cause
 
@@ -62,6 +63,7 @@ class CarSpecificEventsSP:
     self.cruise_prev = False
     self.driver_cancel_frames = 0
     self.stock_ecu_prev = StockEcuState.notNeeded
+    self.race_read_prev = RaceRead.none
     self.angle_frame = 0
     self.angle_cause_prev = AngleEpsCause.none
     self.angle_feedback_cause_prev = AngleEpsCause.none
@@ -211,6 +213,12 @@ class CarSpecificEventsSP:
     # "stop to engage"; a standing banner would nag a whole drive. One line on the ready edge.
     if stock_ecu == StockEcuState.starting and CS.standstill:
       events_sp.zp.add(EventNameZP.stockEcuInitializing)
+    # The radar race waiting for the panda to measure the PCM's read uses the same states (the alerts word
+    # it from raceRead), and ends in notNeeded, not ready: its own line when the measurement lands.
+    race_read = CS_SP.zoompilot.raceRead
+    if race_read == RaceRead.measured and self.race_read_prev == RaceRead.waiting:
+      events_sp.zp.add(EventNameZP.raceReadReady)
+    self.race_read_prev = race_read
     if stock_ecu == StockEcuState.ready and self.stock_ecu_prev != StockEcuState.ready:
       events_sp.zp.add(EventNameZP.stockEcuReady)
     self.stock_ecu_prev = stock_ecu

@@ -627,6 +627,7 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     angleEpsProtocol @21;
     angleEpsFlashLocked @22;
     angleEpsAtLimit @23;
+    raceReadReady @24;
   }
 }
 
@@ -719,6 +720,10 @@ struct CarStateZP @0xc879af11c43cb400 {
   # The PCM's coast line on a car whose carstate models it (Mazda under the radar race, opendbc
   # car/mazda/coast.py). Logged only: nothing reads it on the car yet. Default on every other car.
   coastModel @7 :CoastModel;
+  # The radar race's wait for the panda to measure where the PCM reads the radar's frame (race_read.py):
+  # waiting on a car with no earlier drive's read to race on, measured from the frame that wait ends by
+  # measuring. While waiting, stockEcu carries what the driver has to do; this says why, for the wording.
+  raceRead @8 :RaceRead;
 
   struct CoastModel {
     # a known gear: the line below means something
@@ -741,6 +746,12 @@ struct CarStateZP @0xc879af11c43cb400 {
     unset @0;
     passive @1;
     active @2;
+  }
+
+  enum RaceRead {
+    none @0;
+    waiting @1;
+    measured @2;
   }
 
   enum StockEcuState {

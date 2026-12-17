@@ -340,6 +340,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // Mazda's parked radar race test from the developer page (sunnypilot/system/race_probe): the page's command and
     // heartbeat, raceprobed's status, a run in progress (pandad: Mazda's probe mode offroad; hardwared: no onroad),
     // and the last result
+    {"RaceRead", {PERSISTENT, JSON}},  // where this car's PCM reads the radar's frame, as the panda measured it (race_read.py)
+    {"RaceReadSeed", {CLEAR_ON_MANAGER_START, INT}},  // the same for pandad to hand the panda with the safety mode
     {"RaceProbeCommand", {CLEAR_ON_MANAGER_START, JSON}},
     {"RaceProbePage", {CLEAR_ON_MANAGER_START, FLOAT}},  // time.monotonic() of the page's last frame: holds the device offroad while fresh
     {"RaceProbeResult", {PERSISTENT, JSON}},

@@ -24,7 +24,6 @@ import array
 import collections
 import json
 import os
-import struct
 import time
 
 import numpy as np
@@ -36,6 +35,7 @@ from openpilot.sunnypilot.system.eps_flash.page import page_holds
 from openpilot.sunnypilot.system.race_probe import analysis
 from openpilot.sunnypilot.system.race_probe.car import (CRZ_INFO, ENGINE_DATA, GEAR, GEAR_PARK, LIVE_S, PCM_BEACON,  # noqa: F401
                                                         Car)
+from openpilot.sunnypilot.system.race_probe.telemetry import BASE as TELEMETRY, MAGIC as TELEMETRY_MAGIC, parse as parse_telemetry  # noqa: F401
 from openpilot.sunnypilot.zoomlink import outbox as zoomlink
 
 SESSION, COMMAND, STATUS, RESULT, PAGE = ("RaceProbeSession", "RaceProbeCommand", "RaceProbeStatus",
@@ -64,21 +64,6 @@ TURNS_WANTED = 1.05
 NO_RACE_S = 5.0                         # the panda must be racing by then
 BUS_ERRORS_MAX = 25
 STATUS_S = 0.5
-
-# race_telemetry_t (panda board/drivers/race_declarations.h), as pandad publishes it after "RCT1"
-TELEMETRY = struct.Struct("<19I4B")
-TELEMETRY_FIELDS = ("seq", "fires", "holds", "hold_hits", "hold_misses", "sender_start", "sender_end", "ours_end",
-                    "beacon_start", "sender_next", "beacon_next", "sender_per_q8", "beacon_per_q8", "gap_us",
-                    "hold_frames", "hold_done", "bus_errors", "hold_t0", "hold_last", "hold_due", "hold_paused",
-                    "probe", "pad")
-TELEMETRY_MAGIC = b"RCT1"
-
-
-def parse_telemetry(raw: bytes) -> dict | None:
-  if not raw.startswith(TELEMETRY_MAGIC) or len(raw) < len(TELEMETRY_MAGIC) + TELEMETRY.size:
-    return None
-  return dict(zip(TELEMETRY_FIELDS, TELEMETRY.unpack_from(raw, len(TELEMETRY_MAGIC)), strict=True))
-
 
 def crz_info_checksum(d) -> int:
   # opendbc mazdacan.crz_info_checksum, kept here so the process needs nothing from the car interface

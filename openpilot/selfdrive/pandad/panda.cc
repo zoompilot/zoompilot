@@ -91,6 +91,13 @@ void Panda::set_race_probe(uint16_t delay_us, bool hold_off) {
   handle->control_write(0xab, hold_off ? 1 : 0, 0);
 }
 
+// zoompilot: the receiver's read of the raced frame as an earlier drive measured it (panda board/drivers/race_cal.h,
+// request 0xad): us after the beacon's start, then the kind (RACE_READ_*) under the half-width / 8. The panda forgets
+// it when the mode is set, and ignores it in a mode with no race.
+void Panda::set_race_read(uint16_t phase_us, uint16_t kind_half) {
+  handle->control_write(0xad, phase_us, kind_half);
+}
+
 void Panda::set_ir_pwr(uint16_t ir_pwr) {
   handle->control_write(0xb0, ir_pwr, 0);
 }

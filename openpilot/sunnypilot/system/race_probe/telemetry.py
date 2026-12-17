@@ -1,0 +1,36 @@
+"""
+Copyright (c) 2026-, Zeph Leggett.
+
+This file is part of zoompilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+
+The panda's race telemetry as pandad publishes it (customReservedRawData0 = "RCT1" + race_telemetry_t, panda
+board/drivers/race_declarations.h), under the struct's own field names. Every firmware sends the first 80 bytes;
+one that measures the receiver's read (race_cal.h) appends the read's fields. Imports nothing heavy: card reads it.
+"""
+import struct
+
+MAGIC = b"RCT1"
+BASE = struct.Struct("<19I4B")
+BASE_FIELDS = ("seq", "fires", "holds", "hold_hits", "hold_misses", "sender_start", "sender_end", "ours_end",
+               "beacon_start", "sender_next", "beacon_next", "sender_per_q8", "beacon_per_q8", "gap_us",
+               "hold_frames", "hold_done", "bus_errors", "hold_t0", "hold_last", "hold_due", "hold_paused",
+               "probe", "read")
+READ = struct.Struct("<II4BIIHBB")
+READ_FIELDS = ("read_moves", "read_phase", "cal_state", "cal_source", "cal_why", "cal_tries", "cal_lo", "cal_width",
+               "cal_steps", "cal_lag", "cal_seen")
+
+CAL_NEEDED, CAL_SWEEP, CAL_DONE, CAL_FAILED = 1, 2, 3, 4      # RACE_CAL_*: the measurement
+SRC_NONE, SRC_MEASURED, SRC_SEED, SRC_ECHO = 0, 1, 2, 3       # RACE_CAL_SRC_*: who placed the read in use
+READ_BURST, READ_TIMED, READ_NONE = 0, 1, 2                   # RACE_READ_*: the read in use
+CAL_WHY = ("none", "noEcho", "inconsistent", "unresolved", "interrupted")   # RACE_CAL_WHY_*
+
+
+def parse(raw: bytes) -> dict | None:
+  """The message's fields, the read's among them where the firmware sends them (look for cal_state)."""
+  if not raw.startswith(MAGIC) or len(raw) < len(MAGIC) + BASE.size:
+    return None
+  tel = dict(zip(BASE_FIELDS, BASE.unpack_from(raw, len(MAGIC)), strict=True))
+  if len(raw) >= len(MAGIC) + BASE.size + READ.size:
+    tel.update(zip(READ_FIELDS, READ.unpack_from(raw, len(MAGIC) + BASE.size), strict=True))
+  return tel

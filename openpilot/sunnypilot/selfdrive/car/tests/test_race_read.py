@@ -1,0 +1,140 @@
+"""
+Copyright (c) 2026-, Zeph Leggett.
+
+This file is part of zoompilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+"""
+import pytest
+
+from opendbc.car import structs
+from openpilot.sunnypilot.selfdrive.car import race_read
+from openpilot.sunnypilot.selfdrive.car.race_read import SEED_KEY, SILENT_FRAMES, STORE_KEY, RaceRead, seed_value
+from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeParams
+from openpilot.sunnypilot.system.race_probe.telemetry import (BASE, MAGIC, READ, CAL_DONE as DONE, CAL_FAILED as FAILED,
+                                                             CAL_NEEDED as NEEDED, CAL_SWEEP as SWEEP, READ_BURST as BURST,
+                                                             READ_NONE as NONE, READ_TIMED as TIMED, SRC_ECHO as ECHO,
+                                                             SRC_MEASURED as MEASURED, SRC_SEED as SEED)
+
+PCM = b"PX2G-188K2-H\x00\x00"
+
+
+def car_params(pcm=PCM):
+  CP = structs.CarParams()
+  CP.carFingerprint = "MAZDA_CX5_2022"
+  fw = structs.CarParams.CarFw()
+  fw.ecu, fw.fwVersion = structs.CarParams.Ecu.engine, pcm
+  CP.carFw = [fw]
+  return CP
+
+
+def telemetry(state=NEEDED, source=0, kind=BURST, phase=0, lo=0, width=0, seen=0, moves=0, why=0, old=False):
+  base = [0] * 23
+  base[11], base[12], base[22] = 20000 * 256, 20001 * 256, kind
+  raw = MAGIC + BASE.pack(*base)
+  return raw if old else raw + READ.pack(moves, phase, state, source, why, 1, lo, width, 10, 4, seen)
+
+
+class Link:
+  def __init__(self, race=True, pcm=PCM, **stored):
+    self.params = FakeParams(**stored)
+    self.queue: list[bytes] = []
+    self.read = RaceRead(car_params(pcm), self.params, race, recv=lambda: self.queue.pop(0) if self.queue else None)
+
+  def step(self, *raw):
+    """(the panda wants requests, longitudinal waits) after these telemetry frames."""
+    self.queue.extend(raw)
+    CC_SP = structs.CarControlSP()
+    for _ in range(max(len(raw), 1)):
+      self.read.update(CC_SP)
+    self.read.flush()   # card's params thread
+    return CC_SP.raceReadMeasure, CC_SP.raceReadNeeded
+
+
+RECORD = {"pcm": "PX2G-188K2-H", "kind": TIMED, "phase": 16113, "lo": 16064, "width": 98, "lag": 4, "seen": True}
+MEASURED_TEL = {"state": DONE, "source": MEASURED, "kind": TIMED, "phase": 16113, "lo": 16064, "width": 98, "seen": 1}
+
+
+@pytest.fixture(autouse=True)
+def reports(monkeypatch):
+  sent = []
+  monkeypatch.setattr(race_read.outbox, "report", lambda kind, body: sent.append((kind, body)))
+  return sent
+
+
+def test_a_car_that_does_not_race_waits_for_nothing():
+  link = Link(race=False)
+  assert link.step() == (False, False)
+  assert SEED_KEY not in link.params.values
+
+
+def test_a_first_drive_waits_until_the_panda_has_measured(reports):
+  link = Link()
+  assert SEED_KEY not in link.params.values
+  assert link.step() == (True, True)                    # before the panda's first word
+  assert link.step(telemetry(NEEDED), telemetry(SWEEP)) == (True, True)
+  assert link.read.state == "waiting"
+  assert link.step(telemetry(**MEASURED_TEL)) == (False, False)
+  assert link.read.state == "measured"                  # the wait ended by measuring: the driver is told
+  assert link.params.get(STORE_KEY) == RECORD
+  kind, body = reports[-1]
+  assert kind == "race_read" and body["result"] == "measured" and body["was"] is None
+  assert (body["pcm"], body["kind"], body["phase"], body["sender_per"]) == ("PX2G-188K2-H", "timed", 16113, 20000.0)
+  # stored and reported once
+  link.step(telemetry(**MEASURED_TEL))
+  assert len(reports) == 1
+
+
+def test_a_later_drive_races_on_the_stored_read_and_measures_without_waiting(reports):
+  link = Link(**{STORE_KEY: RECORD})
+  seed = link.params.get(SEED_KEY)
+  assert (seed & 0xFFFF, (seed >> 16) & 0xFF, seed >> 24) == (16113, TIMED, 6)
+  # the panda has the seed and still wants to measure: requests, no wait
+  assert link.step(telemetry(NEEDED, SEED, TIMED, phase=16113, width=96)) == (True, False)
+  assert link.step(telemetry(SWEEP, SEED, TIMED, phase=16113, width=96)) == (True, False)
+  assert link.params.get(STORE_KEY) == RECORD
+  # this drive's answer replaces it, and says what it replaced
+  assert link.step(telemetry(DONE, MEASURED, TIMED, phase=11070, lo=11020, width=100, seen=1)) == (False, False)
+  assert link.params.get(STORE_KEY)["phase"] == 11070
+  assert link.read.state == "none"                      # nothing waited: nothing to tell
+  assert reports[-1][1]["was"] == RECORD and reports[-1][1]["phase"] == 11070
+
+
+def test_another_pcms_read_is_not_this_cars():
+  link = Link(**{STORE_KEY: {**RECORD, "pcm": "PXM7-188K2-E"}, SEED_KEY: 5})
+  assert SEED_KEY not in link.params.values
+  assert link.step(telemetry(NEEDED)) == (True, True)
+
+
+def test_the_seed():
+  assert seed_value({"kind": BURST, "phase": 0, "width": 1932}) == BURST << 16
+  assert seed_value({"kind": NONE, "phase": 0, "width": 585}) == NONE << 16
+  assert seed_value({"kind": TIMED, "phase": 19999, "width": 8000}) == 19999 | ((TIMED | (0xFF << 8)) << 16)
+
+
+def test_a_stored_read_the_race_moved_is_dropped(reports):
+  link = Link(**{STORE_KEY: RECORD})
+  link.step(telemetry(NEEDED, SEED, TIMED, phase=16113))
+  assert link.step(telemetry(NEEDED, ECHO, BURST, moves=1)) == (True, False)   # the echo placed one: nothing waits
+  assert STORE_KEY not in link.params.values
+  assert reports[-1][1]["result"] == "moved" and reports[-1][1]["was"] == RECORD
+  link.step(telemetry(NEEDED, ECHO, BURST, moves=1))
+  assert len(reports) == 1
+
+
+def test_a_measurement_the_panda_gave_up_on_does_not_hold_the_car(reports):
+  link = Link()
+  assert link.step(telemetry(FAILED, why=1)) == (False, False)
+  assert link.read.state == "none"
+  assert reports[-1][1]["result"] == "failed" and reports[-1][1]["why"] == "noEcho"
+  assert STORE_KEY not in link.params.values
+  link.step(telemetry(FAILED, why=1))
+  assert len(reports) == 1
+
+
+def test_a_panda_that_does_not_measure_does_not_hold_the_car():
+  assert Link().step(telemetry(old=True)) == (False, False)   # older firmware: the first 80 bytes only
+  assert Link().step(telemetry(state=0)) == (False, False)    # a slot with no echo
+  link = Link()                                               # no telemetry at all
+  for _ in range(SILENT_FRAMES):
+    assert link.step() == (True, True)
+  assert link.step() == (False, False)

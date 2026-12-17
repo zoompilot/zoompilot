@@ -50,6 +50,15 @@ STOCK_ECU_ALERT_TEXT = {
 }
 
 
+# The same states while the radar race waits for the panda to measure where the PCM reads the radar's frame
+# (a car's first race drive, a few seconds at a stop with the cruise off).
+RACE_READ_ALERT_TEXT = {
+  StockEcuState.STARTING: ("Calibrating Radar Race", "Stay stopped"),
+  StockEcuState.PARK_TO_TAKE_OVER: ("Radar Race Not Ready", "Stop to calibrate"),
+  StockEcuState.STOCK_CRUISE_ON: ("Radar Race Not Ready", "Turn off cruise"),
+}
+
+
 def road_edge_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   # mici renders text1 above 16 chars at the smallest font and clips; silent mode keeps the
   # alert and drops its chime
@@ -73,12 +82,22 @@ def big_model_ready_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.Sub
                Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 2.)
 
 
+def stock_ecu_text(sm: messaging.SubMaster, state: str) -> tuple[str, str]:
+  """What to tell the driver in this state: the takeover's words, or the radar race's while it waits for its read."""
+  text = RACE_READ_ALERT_TEXT if str(sm['carStateSP'].zoompilot.raceRead) == "waiting" else STOCK_ECU_ALERT_TEXT
+  return text.get(state, text[StockEcuState.STARTING])
+
+
 def stock_ecu_not_ready_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   state = str(sm['carStateSP'].zoompilot.stockEcu)
   if state == StockEcuState.STARTING and not CS.standstill:
     state = StockEcuState.PARK_TO_TAKE_OVER  # the takeover needs a stop either way
-  title, line = STOCK_ECU_ALERT_TEXT.get(state, STOCK_ECU_ALERT_TEXT[StockEcuState.STARTING])
+  title, line = stock_ecu_text(sm, state)
   return NoEntryAlert(line, alert_text_1=title)
+
+
+def stock_ecu_initializing_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  return NormalPermanentAlert(*stock_ecu_text(sm, StockEcuState.STARTING), priority=Priority.MID)
 
 
 def _set_speed_ms(CS: car.CarState, sm: messaging.SubMaster) -> float:
@@ -219,7 +238,12 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # Stopped with the takeover still starting: unprompted, re-raised every frame it holds. MID so
   # the startup and big model banners (LOWER/LOW) cannot cover it while the driver waits.
   EventNameZP.stockEcuInitializing: {
-    ET.PERMANENT: NormalPermanentAlert(*STOCK_ECU_ALERT_TEXT[StockEcuState.STARTING], priority=Priority.MID),
+    ET.PERMANENT: stock_ecu_initializing_alert,
+  },
+
+  # the radar race's wait for its read ends in notNeeded, not ready: its own line when the measurement lands
+  EventNameZP.raceReadReady: {
+    ET.PERMANENT: NormalPermanentAlert("Radar Race Ready", "Calibrated", duration=2.),
   },
 
   # the takeover landed: the car's own emergency braking went with the radar
