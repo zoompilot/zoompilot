@@ -170,9 +170,10 @@ class TestNotSteeringEvent:
     steps = [("none", "none", 100), (cause, "none", 100)] * 3 + [("none", "none", 100)]
     frames = drive(mazda_events(), car_state_sp(), steps)
     on = [EventNameZP.angleEpsNotSteering in f for f in frames]
-    assert not any(on[:500]) and on[500]
+    # counted once the frame after the third still holds it (lateral stayed on)
+    assert not any(on[:501]) and on[501]
     # held until the window passes with no drop, then gone
-    assert all(on[500:])
+    assert all(on[501:])
 
   def test_held_then_released(self):
     car_events, cs_sp = mazda_events(), car_state_sp()
@@ -194,6 +195,91 @@ class TestNotSteeringEvent:
     # the sender's cause holds from the drop until DRIVE resumes: one drop, however long
     steps = [("none", "none", 100), ("pandaRefused", "none", 3000)]
     assert not any(EventNameZP.angleEpsNotSteering in f for f in drive(mazda_events(), car_state_sp(), steps))
+
+
+def lateral_off(cause="pandaRefused"):
+  """The driver's disengage as drive 00000200 logged it: the panda drops lateral on the press first and refuses the
+  DRIVE frame in flight, the host's lateral goes off a frame later and the sender's cause goes to none; the EPS falls
+  back to stock (epsFault, then noTelemetry)."""
+  return [(cause, "none", 1), ("none", "none", 2), ("none", "epsFault", 15), ("none", "noTelemetry", 80)]
+
+
+# lateral back on: the engage passes through noTelemetry and speedUnknown for 60-80 ms, then DRIVE
+RE_ENGAGE = [("noTelemetry", "noTelemetry", 1), ("noTelemetry", "speedUnknown", 1), ("speedUnknown", "speedUnknown", 6),
+             ("speedUnknown", "none", 6), ("none", "none", 2)]
+
+
+class TestNotSteeringLateralOff:
+  """Only a drop with lateral still on counts. A lateral-off press ends DRIVE too (pandaRefused for one frame), and
+  counting it kept the window, and the latched alert, alive into the next engage (drive 00000200)."""
+
+  def test_drive_200(self):
+    steps, t = [], 0
+    def until(t_s, cause, fb):
+      nonlocal t
+      steps.append((cause, fb, round(t_s * 100) - t))
+      t = round(t_s * 100)
+    def add(seq):
+      nonlocal t
+      steps.extend(seq)
+      t += sum(n for *_, n in seq)
+    # the race burst while steering (rlog t-56 s): each drop held until DRIVE resumes
+    for drop in (0.82, 1.12, 5.26, 6.02, 6.86, 8.12, 9.26, 10.46):
+      until(drop, "none", "none")
+      add([("pandaRefused", "none", 8)])
+    last_drop = round(10.46 * 100)
+    until(19.54, "none", "none")
+    add(lateral_off())
+    until(20.55, "none", "noTelemetry")
+    re_engage = t
+    add(RE_ENGAGE)
+    until(24.54, "none", "none")
+    add(lateral_off())       # the LKAS-off press
+    until(27.89, "none", "noTelemetry")
+    re_engage_2 = t
+    add(RE_ENGAGE)
+    until(32.0, "none", "none")
+
+    on = [EventNameZP.angleEpsNotSteering in f for f in drive(mazda_events(), car_state_sp(), steps)]
+    assert on[round(5.26 * 100) + 1] and on[last_drop + ANGLE_EPS_DROP_WINDOW_FRAMES - 1]
+    # gone 10 s after the last drop while steering, and nowhere from either engage on
+    assert not any(on[last_drop + ANGLE_EPS_DROP_WINDOW_FRAMES:])
+    assert re_engage > last_drop + ANGLE_EPS_DROP_WINDOW_FRAMES and not any(on[re_engage:]) and not any(on[re_engage_2:])
+
+  @pytest.mark.parametrize("cause", ["pandaRefused", "notRunning", "targetClamp"])
+  def test_lateral_off_edges_do_not_count(self, cause):
+    steps = ([("none", "none", 100)] + lateral_off(cause) + RE_ENGAGE) * 3 + [("none", "none", 100)]
+    assert not any(EventNameZP.angleEpsNotSteering in f for f in drive(mazda_events(), car_state_sp(), steps))
+
+  def test_one_drop_after_lateral_off_edges_is_quiet(self):
+    steps = ([("none", "none", 100)] + lateral_off() + RE_ENGAGE) * 2 + [("none", "none", 100), ("pandaRefused", "none", 8),
+                                                                       ("none", "none", 2000)]
+    assert not any(EventNameZP.angleEpsNotSteering in f for f in drive(mazda_events(), car_state_sp(), steps))
+
+  def test_lateral_off_does_not_hold_the_alert(self):
+    car_events, cs_sp = mazda_events(), car_state_sp()
+    drive(car_events, cs_sp, [("none", "none", 100), ("pandaRefused", "none", 8)] * 3)
+    third = 2 * 108 + 100
+    frames = drive(car_events, cs_sp, [("none", "none", 400)] + lateral_off() + RE_ENGAGE + [("none", "none", 1000)])
+    on = [EventNameZP.angleEpsNotSteering in f for f in frames]
+    end = ANGLE_EPS_DROP_WINDOW_FRAMES - (3 * 108 - third)  # from here until the window passes the third drop
+    assert all(on[:end]) and not any(on[end:])
+
+  def test_drop_into_another_cause_counts(self):
+    # with lateral on the sender may hold the feedback's cause in place of the drop's: still lateral on, still a drop
+    steps = [("none", "none", 100), ("pandaRefused", "none", 1), ("epsFault", "epsFault", 50)] * 3
+    on = [EventNameZP.angleEpsNotSteering in f for f in drive(mazda_events(), car_state_sp(), steps)]
+    assert on[-1] and not any(on[:2 * 151 + 101])
+
+  def test_drop_while_steering_counts_at_its_own_frame(self):
+    # the window runs from the drop, not the frame that confirmed it
+    car_events, cs_sp = mazda_events(), car_state_sp()
+    frames = drive(car_events, cs_sp, [("none", "none", 100), ("notRunning", "none", 8)] * 3 +
+                   [("none", "none", ANGLE_EPS_DROP_WINDOW_FRAMES)])
+    on = [EventNameZP.angleEpsNotSteering in f for f in frames]
+    third = 2 * 108 + 100
+    assert not on[third] and on[third + 1]
+    assert on[third + ANGLE_EPS_DROP_WINDOW_FRAMES - 1] and not on[third + ANGLE_EPS_DROP_WINDOW_FRAMES]
 
 
 class TestStateFaultAndCallGap:
@@ -236,7 +322,7 @@ class TestPermanentCauses:
     """steerUnavailable (no entry, disable) comes from steerFaultPermanent: the car side sets it for each."""
     angle = angle_module()
     fb = angle.AngleFeedback()
-    fb.bad_build, fb.build_bad = angle.BUILD_ID - 1, True
+    fb.bad_build, fb.build_bad = min(angle.BUILDS) - 1, True
     assert fb.cause == angle.Cause.BUILD_OLD and fb.permanent_fault
     fb.bad_build = angle.BUILD_ID + 1
     assert fb.cause == angle.Cause.BUILD_NEW and fb.permanent_fault

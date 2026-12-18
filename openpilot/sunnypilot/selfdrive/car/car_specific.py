@@ -68,6 +68,7 @@ class CarSpecificEventsSP:
     self.angle_cause_prev = AngleEpsCause.none
     self.angle_feedback_cause_prev = AngleEpsCause.none
     self.angle_drop_frames: list[int] = []         # the sender's drops within the window
+    self.angle_drop_pending: int | None = None     # last frame's drop edge, counted if lateral stayed on
     self.angle_drop_alert = False
     params = params or Params()
     # set by the stop that ended the last session; selfdrived starts fresh every session
@@ -166,8 +167,8 @@ class CarSpecificEventsSP:
     - an EPS build or calibration this side does not speak, a calibration the EPS refuses, or a
       feedback frame that breaks the protocol: steerUnavailable's "restart" will not help, the
       driver has to update or reflash one side;
-    - DRIVE ending on the sender's side again and again (panda refused, EPS not steering, target
-      clamp): each retries by itself and raises no fault either;
+    - DRIVE ending on the sender's side again and again with lateral still on (panda refused, EPS not
+      steering, target clamp): each retries by itself and raises no fault either;
     - the EPS re-initialising its own state (stateFault): once per occurrence.
     A call gap (callGap) is logged in CarStateZP only. All of them are keyed on causes that the
     stock LKAS gate (a stop, its 3 s re-arm, a driver override) does not produce."""
@@ -181,8 +182,14 @@ class CarSpecificEventsSP:
     # the sender's cause holds from a DRIVE ending until DRIVE resumes: a new one is an edge
     new_cause = cause != self.angle_cause_prev
 
-    if new_cause and cause in ANGLE_EPS_DROP_CAUSES:
-      self.angle_drop_frames.append(self.angle_frame)
+    # A drop cause is only set where a DRIVE ends, so the frame before every edge was DRIVE. The driver's own
+    # disengage ends one too: the panda drops lateral on the press a frame or two before the host does (drive
+    # 00000200, both lateral-off presses). The frame after tells them apart: lateral off clears the cause at
+    # once, with lateral on the sender holds it STANDBY_HOLD_FRAMES or more until DRIVE resumes. A drop counts,
+    # at its own frame, once the next frame still holds a cause.
+    if self.angle_drop_pending is not None and cause != AngleEpsCause.none:
+      self.angle_drop_frames.append(self.angle_drop_pending)
+    self.angle_drop_pending = self.angle_frame if new_cause and cause in ANGLE_EPS_DROP_CAUSES else None
     self.angle_drop_frames = [f for f in self.angle_drop_frames if self.angle_frame - f < ANGLE_EPS_DROP_WINDOW_FRAMES]
     if len(self.angle_drop_frames) >= ANGLE_EPS_DROP_COUNT:
       self.angle_drop_alert = True
