@@ -49,6 +49,14 @@
    "stock_sha256": "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c",
    "result_sha256": "cedbe5c7e45751ba2728418f7c1aca81946921bae673f5edb8c6c5b306616df1",
    "result_f188": "KSD5+3210X+C+00"
+  },
+  {
+   "name": "V5.2",
+   "build": 20,
+   "cal_id": 64144,
+   "stock_sha256": "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c",
+   "result_sha256": "64d140e769d595c1991e520d1a063f478a13791507255e8553277e94d1accd09",
+   "result_f188": "KSD5+3210X+C+00"
   }
  ]
 }
