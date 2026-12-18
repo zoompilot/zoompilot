@@ -10,7 +10,8 @@ from opendbc.car import structs
 from openpilot.sunnypilot.selfdrive.car import race_read
 from openpilot.sunnypilot.selfdrive.car.race_read import SEED_KEY, SILENT_FRAMES, STORE_KEY, RaceRead, seed_value
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeParams
-from openpilot.sunnypilot.system.race_probe.telemetry import (BASE, DRIVE, MAGIC, READ, RHYTHM, CAL_DONE as DONE, CAL_FAILED as FAILED,
+from openpilot.sunnypilot.system.race_probe.telemetry import (BASE, DRIVE, GUARD, KEEP, MAGIC, MORE, READ, RHYTHM, CAL_DONE as DONE,
+                                                             CAL_FAILED as FAILED,
                                                              CAL_NEEDED as NEEDED, CAL_SWEEP as SWEEP, READ_BURST as BURST,
                                                              READ_EVERY as EVERY, READ_NONE as NONE, READ_TIMED as TIMED, SRC_ECHO as ECHO,
                                                              SRC_MEASURED as MEASURED, SRC_SEED as SEED)
@@ -38,6 +39,11 @@ def telemetry(state=NEEDED, source=0, kind=BURST, phase=0, lo=0, width=0, seen=0
     return raw
   raw += READ.pack(moves, phase, state, source, why, 1, lo, width, 10, 4, seen) + RHYTHM.pack(3, runs, 0)
   return raw if echoes is None else raw + DRIVE.pack(echoes, stale, 2, 300, 400, 460, 5, 600, 3900, 0)
+
+
+def more(answer=TIMED, pending=0, gaps=(0, 0, 0, 0)):
+  """What a firmware that says what each measurement answered appends to telemetry(echoes=...)."""
+  return GUARD.pack(0, 0, 0, 0) + KEEP.pack(0, 0, 0, 0) + MORE.pack(*gaps, answer + 1, pending)
 
 
 class Link:
@@ -172,6 +178,71 @@ def test_a_denso_that_loses_a_race_has_a_read_from_then_on(reports):
     assert nxt.step(telemetry(NEEDED, SEED, TIMED, phase=16070)) == (True, True)
 
 
+def test_a_denso_pcm_is_not_held_for_over_what_an_older_drive_stored(reports):
+  # a firmware before Every stored each stop's check as a read (tester's PX2H: timed 7121, burst, timed 17159...):
+  # the part number says there is no read, and the next drive starts without a hold
+  for kind, phase in ((TIMED, 16036), (BURST, 0)):
+    stored = {"pcm": "PX2H-188K2-H", "kind": kind, "phase": phase, "lo": phase, "width": 400, "lag": 4, "seen": True, "drives": 1}
+    link = Link(pcm=b"PX2H-188K2-H", **{STORE_KEY: stored})
+    assert link.params.get(SEED_KEY) == EVERY << 16
+    assert link.step(telemetry(NEEDED, SEED, EVERY)) == (True, False)
+  # but not once it has lost a race under Every: that read is kept, measured, and the part number is not asked again
+  link = Link(pcm=b"PX2H-188K2-H")
+  link.step(telemetry(NEEDED, SEED, EVERY))
+  link.step(telemetry(NEEDED, ECHO, TIMED, phase=16070, moves=1))
+  link = Link(pcm=b"PX2H-188K2-H", **{STORE_KEY: link.params.get(STORE_KEY)})
+  assert link.params.get(SEED_KEY) & 0xFFFF == 16070
+  link.step(telemetry(NEEDED, SEED, TIMED, phase=16070))
+  link.step(telemetry(DONE, MEASURED, TIMED, phase=16070, lo=16020, width=100, seen=1))
+  link = Link(pcm=b"PX2H-188K2-H", **{STORE_KEY: link.params.get(STORE_KEY)})
+  assert link.params.get(SEED_KEY) & 0xFFFF == 16070
+
+
+def test_an_answer_the_panda_did_not_take_is_reported_and_the_read_kept(reports):
+  # the owner's PX2G, drive 00000200: read at 11.0 ms, one stop answered 9135 with the radar's frame there. The panda
+  # keeps its hold where it was (race_cal.h) and says so: the answer goes to zoomlink, the stored read stays
+  kept = {**KEPT, "phase": 11051}
+  link = Link(**{STORE_KEY: kept, "CurrentRoute": "00000200--62376edc74", "GitCommit": "3b6c53852f0123456789"})
+  link.step(telemetry(NEEDED, SEED, TIMED, phase=11051, echoes=0) + more(BURST - 1))
+  assert link.step(telemetry(DONE, SEED, TIMED, phase=11051, lo=8973, width=324, seen=1, echoes=0) + more(TIMED, 1)) == (False, False)
+  assert link.params.get(STORE_KEY) == kept
+  body = reports[-1][1]
+  assert (body["result"], body["kind"], body["phase"], body["answer"], body["pending"]) == ("measured", "timed", 11051, "timed", True)
+  assert (body["lo"], body["width"], body["was"]) == (8973, 324, kept)
+  assert (body["route"], body["commit"]) == ("00000200--62376edc74", "3b6c53852f")   # which drive, which build
+  # the next stop's answer is the read again: stored, and counted as the same read's next drive
+  link.step(telemetry(NEEDED, SEED, TIMED, phase=11051, runs=1, echoes=0) + more(TIMED, 1))
+  link.step(telemetry(DONE, MEASURED, TIMED, phase=11121, lo=10844, width=555, seen=1, runs=2, echoes=0) + more(TIMED))
+  assert (link.params.get(STORE_KEY)["phase"], link.params.get(STORE_KEY)["drives"]) == (11121, 4)
+  assert (reports[-1][1]["answer"], reports[-1][1]["pending"]) == ("timed", False)
+
+
+def test_a_firmware_that_does_not_say_what_it_answered_reports_none(reports):
+  link = Link()
+  link.step(telemetry(**MEASURED_TEL))
+  assert (reports[-1][1]["answer"], reports[-1][1]["pending"], reports[-1][1]["route"]) == (None, False, None)
+  assert link.params.get(STORE_KEY) == RECORD
+
+
+def test_a_first_drive_starts_from_where_that_part_has_read_on_other_cars(reports):
+  # nothing stored, and the first measurement gives up (10 of the fleet's 115 did; a PW67 and a PXM7 with nothing stored
+  # then raced on the burst's hold, which is not where they read): the hold is where every measurement of that part
+  # has put it. The first drive still waits for its own measurement, and its own answer still decides
+  for pcm, phase in ((b"PXFG-188K2-C", 15984), (b"PXM7-188K2-E", 15984), (b"PX2K-188K2-B", 15984), (b"PYKB-188K2-B", 5984)):
+    link = Link(pcm=pcm)
+    seed = link.params.get(SEED_KEY)
+    assert seed is not None and (seed & 0xFFFF, (seed >> 16) & 0xFF) == (phase, TIMED), pcm
+    assert link.step(telemetry(NEEDED, SEED, TIMED, phase=phase)) == (True, True)
+    assert link.read.state == "waiting"
+    assert link.step(telemetry(FAILED, SEED, TIMED, phase=phase, why=3)) == (False, False)
+    assert STORE_KEY not in link.params.values      # nothing measured: nothing kept as this car's
+  # a part with no such record starts from nothing, as before
+  assert SEED_KEY not in Link(pcm=b"PW67-188K2-E").params.values
+  # and this car's own stored read comes first
+  link = Link(pcm=b"PXFG-188K2-C", **{STORE_KEY: {**RECORD, "pcm": "PXFG-188K2-C", "kind": BURST, "phase": 0}})
+  assert link.params.get(SEED_KEY) == BURST << 16
+
+
 def test_another_pcms_read_is_not_this_cars():
   link = Link(**{STORE_KEY: {**RECORD, "pcm": "PXM7-188K2-E"}, SEED_KEY: 5})
   assert SEED_KEY not in link.params.values
@@ -266,6 +337,17 @@ def test_a_drive_reports_the_guard_and_the_kept_frames_when_the_firmware_counts_
     link.step(*[telemetry(**racing, echoes=n * 50 + 50) + tail] * 100)
   drive = [body for kind, body in reports if kind == "race_drive"]
   assert drive and (drive[-1]["guard_skips"], drive[-1]["keep_waits"], drive[-1]["keep_late"], drive[-1]["keep_yields"]) == (1, 40, 2, 7)
+
+
+def test_a_drive_reports_how_far_behind_the_radars_frame_ours_ended(reports):
+  # what the hold's reach (hold_gap_us) has to cover on this car: cycles no hold ran in, and those with ours over 1 ms,
+  # 2 ms and the reach behind
+  link = Link(RaceRead=dict(RECORD))
+  racing = dict(MEASURED_TEL, runs=1)
+  for n in range(race_read.DRIVE_EVERY // 100 + 1):
+    link.step(*[telemetry(**racing, echoes=n * 50 + 50) + more(gaps=(12000, 40, 5, 1))] * 100)
+  drive = [body for kind, body in reports if kind == "race_drive"]
+  assert drive and (drive[-1]["gap_free"], drive[-1]["gap_1ms"], drive[-1]["gap_2ms"], drive[-1]["gap_over"]) == (12000, 40, 5, 1)
 
 
 def test_a_firmware_that_counts_nothing_reports_no_drive(reports):

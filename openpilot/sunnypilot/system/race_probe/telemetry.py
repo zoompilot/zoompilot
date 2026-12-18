@@ -28,8 +28,11 @@ GUARD = struct.Struct("<4H")   # and once more: the angle EPS feedback guard (ra
 GUARD_FIELDS = ("guard_skips", "guard_kept", "guard_late", "guard_gap_max")
 KEEP = struct.Struct("<4H")    # and once more: frames a hold keeps in their place (race_bus_hold.h keep_addrs)
 KEEP_FIELDS = ("keep_waits", "keep_late", "keep_caught", "keep_yields")
+MORE = struct.Struct("<IHHHBB")   # and once more: how long behind the sender's frame ours ended unheld, and the last answer (race_cal.h)
+GAP_FIELDS = ("gap_free", "gap_1ms", "gap_2ms", "gap_over")
+ANSWER_FIELDS = ("cal_answer", "cal_pending")
 PARTS = ((BASE, BASE_FIELDS), (READ, READ_FIELDS), (RHYTHM, RHYTHM_FIELDS), (DRIVE, DRIVE_FIELDS), (GUARD, GUARD_FIELDS),
-         (KEEP, KEEP_FIELDS))
+         (KEEP, KEEP_FIELDS), (MORE, GAP_FIELDS + ANSWER_FIELDS))
 
 CAL_NEEDED, CAL_SWEEP, CAL_DONE, CAL_FAILED = 1, 2, 3, 4      # RACE_CAL_*: the measurement
 SRC_NONE, SRC_MEASURED, SRC_SEED, SRC_ECHO = 0, 1, 2, 3       # RACE_CAL_SRC_*: who placed the read in use
