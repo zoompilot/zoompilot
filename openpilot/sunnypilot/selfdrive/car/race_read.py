@@ -12,8 +12,9 @@ The PCM may place its read anew at power-up, so every drive measures. This is ca
 
 - a measured read is stored against the PCM's part number, sent to zoomlink, and handed to the panda at the start
   of the next drive (RaceReadSeed, which pandad sends with the safety mode)
-- a read is raced on before the drive has measured it only once TRUST_DRIVES drives in a row measured the same.
-  Until then openpilot longitudinal waits for the drive's first measurement and the radar keeps the car
+- a stored read is raced on before the drive has measured it: every PCM seen keeps its read from drive to drive
+  (fleet, 2026-12-17), each stop measures it again, and the race moves a hold that is wrong (race_read.h).
+  With nothing stored openpilot longitudinal waits for the drive's first measurement and the radar keeps the car
   (CarControlSP.raceReadNeeded): a few seconds at the first stop, which is the parked start.
 - a PCM that checks every frame it finds has no read to wait for (READ_EVERY, panda race_cal.h): the Denso ones,
   by part number or as the panda found it out
@@ -35,7 +36,6 @@ KIND_NAMES = {READ_BURST: "burst", READ_TIMED: "timed", READ_NONE: "none", READ_
 # firmware, mazda_re reports/race_vs_pcm_PW8G.md). On the cars: PX2D with no hold, no echo lost over a full turn
 # of the radar; PX2H, the measurement's answer walking with the radar and no echo lost (zoomlink, 2026-12-17).
 EVERY_PCMS = ("PX2H-188K2", "PX2D-188K2", "PW8G-188K2")
-TRUST_DRIVES = 3      # drives in a row with the same read before one is raced on unmeasured
 SAME_US = 1500        # two timed reads this close are the same read (the panda's own rule for Every: RACE_CAL_APART_US)
 PERIOD_US = 20000     # the radar's frame
 STORE_KEY = "RaceRead"
@@ -120,8 +120,8 @@ class RaceRead:
     stored = self.stored
     self.listed = stored is None and self.pcm is not None and self.pcm.startswith(EVERY_PCMS)
     seed = {"kind": READ_EVERY, "phase": 0} if self.listed else stored
-    # raced on before this drive has measured: a PCM with no read, or a read that has stayed where it is
-    self.trusted = seed is not None and (seed["kind"] == READ_EVERY or seed.get("drives", 1) >= TRUST_DRIVES)
+    # raced on before this drive has measured: any read but one kept from a lost race (drives 0)
+    self.trusted = seed is not None and seed.get("drives", 1) > 0
     if seed is not None:
       params.put(SEED_KEY, seed_value(seed))
     else:
@@ -200,7 +200,7 @@ class RaceRead:
       was = self.stored
       if result == "measured":
         record = self.record(tel, lo=tel["cal_lo"], width=tel["cal_width"], seen=bool(tel["cal_seen"]))
-        # drives in a row that measured this read: one more for this drive's first, one again for another read
+        # drives in a row that measured this read, for the report: one more for this drive's first, one again for another read
         record["drives"] = 1 if was is None or not same_read(was, record) else was.get("drives", 1) + (not self.counted)
         self.counted = True
         if self.pcm is not None:

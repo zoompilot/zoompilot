@@ -1,7 +1,7 @@
 zoompilot v2026.12.17
 =====================
 * Mazda alpha longitudinal
-  * Added calibration for Radar Active to settle cruise faults across PCMs. Runs at a stop on your first three drives (wait for it to finish before pulling away).
+  * Added calibration for Radar Active to settle cruise faults across PCMs. Only required on the first drive after install.
   * PX2H, PX2D and PW8G PCMs need no calibration.
   * Radar Race Test added to Developer Settings. Results are sent to me to confirm radar support for all Mazdas.
 * Mazda angle steering EPS firmware (experimental)

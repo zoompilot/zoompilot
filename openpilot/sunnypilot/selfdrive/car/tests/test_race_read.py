@@ -8,7 +8,7 @@ import pytest
 
 from opendbc.car import structs
 from openpilot.sunnypilot.selfdrive.car import race_read
-from openpilot.sunnypilot.selfdrive.car.race_read import SEED_KEY, SILENT_FRAMES, STORE_KEY, TRUST_DRIVES, RaceRead, seed_value
+from openpilot.sunnypilot.selfdrive.car.race_read import SEED_KEY, SILENT_FRAMES, STORE_KEY, RaceRead, seed_value
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeParams
 from openpilot.sunnypilot.system.race_probe.telemetry import (BASE, DRIVE, MAGIC, READ, RHYTHM, CAL_DONE as DONE, CAL_FAILED as FAILED,
                                                              CAL_NEEDED as NEEDED, CAL_SWEEP as SWEEP, READ_BURST as BURST,
@@ -57,7 +57,7 @@ class Link:
 
 
 RECORD = {"pcm": "PX2G-188K2-H", "kind": TIMED, "phase": 16113, "lo": 16064, "width": 98, "lag": 4, "seen": True, "drives": 1}
-KEPT = {**RECORD, "drives": TRUST_DRIVES}   # the same read, drive after drive
+KEPT = {**RECORD, "drives": 3}   # the same read, drive after drive
 MEASURED_TEL = {"state": DONE, "source": MEASURED, "kind": TIMED, "phase": 16113, "lo": 16064, "width": 98, "seen": 1}
 
 
@@ -106,12 +106,11 @@ def test_a_read_that_has_stayed_put_is_raced_on_and_measured_without_waiting(rep
   assert reports[-1][1]["was"] == KEPT and reports[-1][1]["phase"] == 11070
 
 
-def test_a_read_is_waited_for_until_enough_drives_have_measured_the_same(reports):
-  # a PCM may place its read anew at power-up (PXFG, PXM7): the last drive's read is no ground to race on
+def test_only_the_first_drive_waits_and_drives_with_the_same_read_are_counted(reports):
   store = {}
-  for drive in range(1, TRUST_DRIVES + 2):
+  for drive in range(1, 4):
     link = Link(**store)
-    wait = drive <= TRUST_DRIVES
+    wait = drive == 1
     source = SEED if drive > 1 else 0
     assert link.step(telemetry(NEEDED, source, TIMED, phase=16113)) == (True, wait), drive
     assert link.read.state == ("waiting" if wait else "none")
@@ -121,16 +120,16 @@ def test_a_read_is_waited_for_until_enough_drives_have_measured_the_same(reports
     link.step(telemetry(DONE, MEASURED, TIMED, phase=16113, lo=16064, width=98, seen=1, runs=2))
     store = {STORE_KEY: link.params.get(STORE_KEY)}
     assert store[STORE_KEY]["drives"] == drive
-  # a drive that measures another read starts the count again
+  # a drive that measures another read starts the count again, and the next still does not wait
   link = Link(**store)
   link.step(telemetry(DONE, MEASURED, BURST, runs=1))
   assert link.params.get(STORE_KEY)["drives"] == 1
-  assert Link(**{STORE_KEY: link.params.get(STORE_KEY)}).step(telemetry(NEEDED, SEED, BURST)) == (True, True)
+  assert Link(**{STORE_KEY: link.params.get(STORE_KEY)}).step(telemetry(NEEDED, SEED, BURST)) == (True, False)
 
 
-def test_a_read_stored_before_drives_were_counted_is_waited_for():
+def test_a_read_stored_before_drives_were_counted_is_not_waited_for():
   old = {k: v for k, v in RECORD.items() if k != "drives"}
-  assert Link(**{STORE_KEY: old}).step(telemetry(NEEDED, SEED, TIMED, phase=16113)) == (True, True)
+  assert Link(**{STORE_KEY: old}).step(telemetry(NEEDED, SEED, TIMED, phase=16113)) == (True, False)
 
 
 def test_a_denso_pcm_is_not_waited_for(reports):
