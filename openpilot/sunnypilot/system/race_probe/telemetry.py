@@ -24,7 +24,9 @@ RHYTHM_FIELDS = ("cal_renew", "cal_runs", "cal_pad")
 DRIVE = struct.Struct("<IIHHHHHHHH")   # and once more: what the drive did, since the panda took the race up
 DRIVE_FIELDS = ("echo_frames", "echo_stale", "hold_slips", "sender_early", "sender_jitter", "gap_max", "hold_cut",
                 "hold_lead", "hold_span_max", "hold_far")
-PARTS = ((BASE, BASE_FIELDS), (READ, READ_FIELDS), (RHYTHM, RHYTHM_FIELDS), (DRIVE, DRIVE_FIELDS))
+GUARD = struct.Struct("<4H")   # and once more: the angle EPS feedback guard (race_bus_hold.h)
+GUARD_FIELDS = ("guard_skips", "guard_kept", "guard_late", "guard_gap_max")
+PARTS = ((BASE, BASE_FIELDS), (READ, READ_FIELDS), (RHYTHM, RHYTHM_FIELDS), (DRIVE, DRIVE_FIELDS), (GUARD, GUARD_FIELDS))
 
 CAL_NEEDED, CAL_SWEEP, CAL_DONE, CAL_FAILED = 1, 2, 3, 4      # RACE_CAL_*: the measurement
 SRC_NONE, SRC_MEASURED, SRC_SEED, SRC_ECHO = 0, 1, 2, 3       # RACE_CAL_SRC_*: who placed the read in use
