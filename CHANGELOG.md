@@ -1,11 +1,13 @@
 zoompilot v2026.12.17
 =====================
 * Mazda alpha longitudinal
-  * Added calibration for Radar Active to settle cruise faults across PCMs. Only required on the first drive after install.
+  * Added calibration for Radar Active to settle cruise faults across PCMs. Runs at a stop on your first three drives (wait for it to finish before pulling away).
+  * PX2H, PX2D and PW8G PCMs need no calibration.
   * Radar Race Test added to Developer Settings. Results are sent to me to confirm radar support for all Mazdas.
 * Mazda angle steering EPS firmware (experimental)
   * You can flash EPS from comma 3X now.
   * Flashing works on cars that don't report a VIN.
+  * Steer by angle setting on comma 3X and in sunnylink.
 * New Cloud menu: Firehose and sunnylink live here now.
   * Send a Route: securely send me a route (no video) directly from comma.
   * Routes list their faults and alerts.
