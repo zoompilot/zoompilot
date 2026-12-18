@@ -443,3 +443,43 @@ def test_curve_speed_follows_slow_for_curves(params, monkeypatch, has_long, visi
   finally:
     for key in ("SmartCruiseControlVision", "SmartCruiseControlMap", "CurveSpeedProfile"):
       params.remove(key)
+
+
+@pytest.mark.parametrize(("brand", "plus", "visible"), [
+  ("mazda", True, True),
+  ("mazda", False, False),  # stock EPS image
+  ("toyota", True, False),
+])
+def test_steer_by_angle_shows_on_a_mazda_angle_eps(params, monkeypatch, brand, plus, visible):
+  from opendbc.car.mazda.values import ANGLE_EPS_FW
+  from opendbc.car.structs import car
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.steering import SteeringLayout
+  from openpilot.selfdrive.ui.ui_state import ui_state
+
+  angle = sorted(ANGLE_EPS_FW)[0]
+  eps = angle if plus else angle.replace(b"+", b"-")
+  monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand=brand, carFw=[{'ecu': 'eps', 'fwVersion': eps}]))
+  layout = SteeringLayout()
+  layout._update_state()
+  assert layout._angle_mode_toggle.is_visible == visible
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_steer_by_angle_locks_while_engaged_and_cycles_onroad(params, monkeypatch, started):
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.steering import SteeringLayout
+  from openpilot.selfdrive.ui.ui_state import UIState, ui_state
+
+  params.put_bool("MazdaEpsAngleMode", True, block=True)
+  params.put_bool("OnroadCycleRequested", False, block=True)
+  monkeypatch.setattr(ui_state, "started", started)
+  layout = SteeringLayout()
+  item = layout._angle_mode_toggle.action_item
+  assert item.get_state()
+  monkeypatch.setattr(UIState, "engaged", property(lambda _: True))
+  assert not item.enabled
+  monkeypatch.setattr(UIState, "engaged", property(lambda _: False))
+  assert item.enabled
+
+  item.toggle._callback(False)
+  assert not params.get_bool("MazdaEpsAngleMode")
+  assert params.get_bool("OnroadCycleRequested") == started

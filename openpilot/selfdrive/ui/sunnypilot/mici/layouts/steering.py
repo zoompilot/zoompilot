@@ -5,9 +5,9 @@ This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 
-from opendbc.car.mazda.values import ANGLE_EPS_FW
 from opendbc.car.structs import car
 from opendbc.sunnypilot.car.interfaces import has_bsm
+from opendbc.sunnypilot.car.mazda.angle_mode import ANGLE_MODE_PARAM, angle_eps_fitted
 from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import (
   BigButtonSP,
   BigMultiParamToggleSP,
@@ -29,7 +29,6 @@ from openpilot.sunnypilot.selfdrive.controls.lib.relc import RoadEdgeMode, read_
 from openpilot.sunnypilot.selfdrive.controls.lib.torque_tune import TUNE_PARAM_BY_SIZE, jerk_aware_has_effect, versions_by_label
 from openpilot.system.ui.lib.application import gui_app
 
-ANGLE_MODE_PARAM = "MazdaEpsAngleMode"
 MADS_STEERING_MODE_LABELS = [tr("remain"), tr("pause"), tr("disengage")]
 # the engagement tile's pill for each MadsSteeringMode
 MADS_BRAKE_BADGES = [tr("brake: remain"), tr("brake: pause"), tr("brake: off")]
@@ -364,9 +363,7 @@ class SteeringLayoutMici(NavScroller):
 
   @staticmethod
   def _angle_eps_fitted() -> bool:
-    """The EPS reported the angle firmware. carFw keeps what it reported whichever way the car is set up."""
-    CP = ui_state.CP
-    return CP is not None and CP.brand == "mazda" and any(fw.ecu == "eps" and fw.fwVersion in ANGLE_EPS_FW for fw in CP.carFw)
+    return angle_eps_fitted(ui_state.CP)
 
   @staticmethod
   def _on_angle_mode(on: bool):
