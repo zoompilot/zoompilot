@@ -191,7 +191,7 @@ class TestStockGapBars:
   the radar race), its bars on the dash are the one setting: the personality follows them and the
   buttons step nothing here."""
 
-  @pytest.mark.parametrize("bars, personality", [(1, 0), (2, 1), (3, 2), (4, 2)])
+  @pytest.mark.parametrize("bars, personality", [(1, 0), (2, 1), (3, 1), (4, 2)])
   def test_the_personality_follows_the_bars(self, bars, personality):
     sd = Selfdrived()
     sd.personality = (personality + 1) % 3
@@ -214,11 +214,11 @@ class TestStockGapBars:
     sd.step(gap_bars=1)
     assert not sd.events.has(EventName.personalityChanged)
 
-  def test_the_two_longest_share_a_personality_quietly(self):
+  def test_the_two_middle_bars_share_a_personality_quietly(self):
     sd = Selfdrived()
-    sd.step(gap_bars=4)
+    sd.step(gap_bars=2)
     sd.step(gap_bars=3)
-    assert sd.personality == 2
+    assert sd.personality == 1
     assert not sd.events.has(EventName.personalityChanged)
 
   def test_the_buttons_step_nothing(self):

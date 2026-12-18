@@ -20,8 +20,8 @@ DISTANCE_LONG_PRESS = 50  # frames the distance button is held to switch Set Spe
 PARAMS_READ_FRAMES = 50  # also how soon a switch from the UI is announced
 SPEED_ASSIST = "ExperimentalModeSetSpeed"
 # The personality for each of the stock cruise's distance bars, closest first: the dash has four
-# settings and openpilot three, so the two longest share relaxed
-STOCK_GAP_PERSONALITY = (0, 1, 2, 2)
+# settings and openpilot three, so the two middle ones share standard
+STOCK_GAP_PERSONALITY = (0, 1, 1, 2)
 
 
 class SelfdrivedZP:
