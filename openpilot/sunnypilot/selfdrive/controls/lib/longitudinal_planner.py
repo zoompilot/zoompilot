@@ -30,6 +30,7 @@ from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.icb
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist_zp import SpeedLimitAssistZP
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver
 from openpilot.sunnypilot.selfdrive.controls.lib.radar_stop import RadarStopBonus, stock_stop_bonus
+from openpilot.sunnypilot.selfdrive.controls.lib.roll_in import RollIn, plan_stop_distance
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_gap import StockGap
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_hold import StopHold
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
@@ -76,6 +77,7 @@ class LongitudinalPlannerSP:
     self.openpilot_longitudinal = CP.openpilotLongitudinalControl
     self.radar_stop = RadarStopBonus(stock_stop_bonus(CP.brand) if self.openpilot_longitudinal else 0.0)
     self.stock_gap = StockGap(CP.brand)
+    self.roll_in = RollIn()
 
     self.output_v_target = 0.
     self.output_a_target = 0.
@@ -194,7 +196,11 @@ class LongitudinalPlannerSP:
     a_e2e = self.e2e_set_speed.update(sm, a_model, a_chill, is_e2e, reset_state, steer_lat_accel)
     if not is_e2e:
       return ACCEL_MAX, False
-    return a_e2e, should_stop_model
+    # the last metres behind a stopped lead with room earned belong to the lead MPC (roll_in)
+    model = sm['modelV2']
+    return self.roll_in.update(self.v_ego, sm['radarState'].leadOne, model.leadsV3[0] if len(model.leadsV3) else None,
+                               float(self.radar_stop.bonus[0]), model.action.desiredAcceleration, plan_stop_distance(model),
+                               a_e2e, should_stop_model, float(a_mpc))
 
   def _update_curve_speed(self) -> None:
     # with Smart Cruise Control vision on, curve slowdown is its job, not upstream's e2e curve offset
@@ -282,5 +288,9 @@ class LongitudinalPlannerSP:
     zoompilot.sccVAheadMin = float(getattr(self.scc.vision, 'v_ahead_min', 0.))
     zoompilot.stockGapTFollow = float(self.stock_gap.t_follow or 0.)
     zoompilot.stockGapRoom = float(self.stock_gap.room)
+    zoompilot.radarStopRoom = float(self.radar_stop.bonus[0])
+    zoompilot.rollIn.authority = float(self.roll_in.authority)
+    zoompilot.rollIn.release = self.roll_in.release
+    zoompilot.rollIn.planGap = float(self.roll_in.plan_gap)
 
     pm.send('longitudinalPlanSP', plan_sp_send)

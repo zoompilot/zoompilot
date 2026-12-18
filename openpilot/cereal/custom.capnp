@@ -837,6 +837,23 @@ struct LongitudinalPlanZP @0xc3b0556e1118c2db {
   # personality's), and the m of STOP_DISTANCE given back behind leads radar and camera agree on
   stockGapTFollow @4 :Float32;
   stockGapRoom @5 :Float32;
+  # radar_stop: the m under STOP_DISTANCE leadOne has earned
+  radarStopRoom @6 :Float32;
+  rollIn @7 :RollIn;
+
+  # roll_in: the lead MPC as the floor under the model's request for the last metres behind a stopped lead
+  struct RollIn {
+    authority @0 :Float32;  # 0..1
+    release @1 :Release;    # why the model has the stop back
+    planGap @2 :Float32;    # m between the lead and where the model's plan stops, 0 = no stop planned
+
+    enum Release {
+      none @0;
+      modelBrake @1;   # the model's acceleration fell in a step
+      stopPoint @2;    # the model's planned stop pulled back from the lead
+      standstill @3;   # the car is down to a standstill
+    }
+  }
 
   # Experimental mode's follow-distance assist, retired 2026-10-27 (Set Speed Assist lifts toward the
   # lead MPC too): what it added to the model's acceleration behind a lead and, when nothing, why.
