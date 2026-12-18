@@ -31,8 +31,10 @@ KEEP_FIELDS = ("keep_waits", "keep_late", "keep_caught", "keep_yields")
 MORE = struct.Struct("<IHHHBB")   # and once more: how long behind the sender's frame ours ended unheld, and the last answer (race_cal.h)
 GAP_FIELDS = ("gap_free", "gap_1ms", "gap_2ms", "gap_over")
 ANSWER_FIELDS = ("cal_answer", "cal_pending")
+SHADOW = struct.Struct("<IIHHHH")   # and once more: the dash lead's copy, and how long behind the radar's CRZ_CTRL it left the bus (race_shadow.h)
+SHADOW_FIELDS = ("shadow_sent", "shadow_us", "shadow_1ms", "shadow_2ms", "shadow_max", "shadow_lost")
 PARTS = ((BASE, BASE_FIELDS), (READ, READ_FIELDS), (RHYTHM, RHYTHM_FIELDS), (DRIVE, DRIVE_FIELDS), (GUARD, GUARD_FIELDS),
-         (KEEP, KEEP_FIELDS), (MORE, GAP_FIELDS + ANSWER_FIELDS))
+         (KEEP, KEEP_FIELDS), (MORE, GAP_FIELDS + ANSWER_FIELDS), (SHADOW, SHADOW_FIELDS))
 
 CAL_NEEDED, CAL_SWEEP, CAL_DONE, CAL_FAILED = 1, 2, 3, 4      # RACE_CAL_*: the measurement
 SRC_NONE, SRC_MEASURED, SRC_SEED, SRC_ECHO = 0, 1, 2, 3       # RACE_CAL_SRC_*: who placed the read in use

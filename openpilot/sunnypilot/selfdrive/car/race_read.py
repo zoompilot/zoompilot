@@ -35,7 +35,7 @@ from openpilot.cereal import messaging
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.system.race_probe.telemetry import (CAL_DONE, CAL_FAILED, CAL_NEEDED, CAL_SWEEP, CAL_WHY, DRIVE_FIELDS, GAP_FIELDS,
                                                               GUARD_FIELDS, KEEP_FIELDS, READ_BURST, READ_EVERY, READ_NONE, READ_TIMED,
-                                                              SRC_NONE, parse)
+                                                              SHADOW_FIELDS, SRC_NONE, parse)
 from openpilot.sunnypilot.zoomlink import outbox
 
 KIND_NAMES = {READ_BURST: "burst", READ_TIMED: "timed", READ_NONE: "none", READ_EVERY: "every"}
@@ -59,7 +59,8 @@ SILENT_FRAMES = 500   # 5 s of card's frames without the panda's telemetry: noth
 # The drive's own answer to "did a radar frame get through": the panda's counts since it took the race up, reported
 # with the PCM every DRIVE_EVERY of card's frames raced, within DRIVE_SOON of an echo that was not ours, and with
 # every measurement. The last one of a drive is the drive's.
-DRIVE_REPORT = ("holds", "hold_hits", "hold_misses", "bus_errors", "read_moves") + DRIVE_FIELDS + GUARD_FIELDS + KEEP_FIELDS + GAP_FIELDS
+DRIVE_REPORT = ("holds", "hold_hits", "hold_misses", "bus_errors", "read_moves") + DRIVE_FIELDS + GUARD_FIELDS + KEEP_FIELDS + GAP_FIELDS + \
+               SHADOW_FIELDS
 DRIVE_EVERY = 30000   # 5 min
 DRIVE_SOON = 3000     # 30 s
 

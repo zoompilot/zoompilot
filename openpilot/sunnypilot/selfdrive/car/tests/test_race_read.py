@@ -10,7 +10,7 @@ from opendbc.car import structs
 from openpilot.sunnypilot.selfdrive.car import race_read
 from openpilot.sunnypilot.selfdrive.car.race_read import SEED_KEY, SILENT_FRAMES, STORE_KEY, RaceRead, seed_value
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeParams
-from openpilot.sunnypilot.system.race_probe.telemetry import (BASE, DRIVE, GUARD, KEEP, MAGIC, MORE, READ, RHYTHM, CAL_DONE as DONE,
+from openpilot.sunnypilot.system.race_probe.telemetry import (BASE, DRIVE, GUARD, KEEP, MAGIC, MORE, READ, RHYTHM, SHADOW, CAL_DONE as DONE,
                                                              CAL_FAILED as FAILED,
                                                              CAL_NEEDED as NEEDED, CAL_SWEEP as SWEEP, READ_BURST as BURST,
                                                              READ_EVERY as EVERY, READ_NONE as NONE, READ_TIMED as TIMED, SRC_ECHO as ECHO,
@@ -347,6 +347,23 @@ def test_a_drive_reports_how_far_behind_the_radars_frame_ours_ended(reports):
     link.step(*[telemetry(**racing, echoes=n * 50 + 50) + more(gaps=(12000, 40, 5, 1))] * 100)
   drive = [body for kind, body in reports if kind == "race_drive"]
   assert drive and (drive[-1]["gap_free"], drive[-1]["gap_1ms"], drive[-1]["gap_2ms"], drive[-1]["gap_over"]) == (12000, 40, 5, 1)
+
+
+def test_a_drive_reports_how_long_the_dash_leads_copy_trailed_the_radars_frame(reports):
+  # each cycle the radar's CRZ_CTRL is the newest on the bus until the panda's copy has left it: copies sent, the us
+  # summed, those over 1 and 2 ms, the longest, and the ones that never went. A firmware without the counts reports none.
+  link = Link(RaceRead=dict(RECORD))
+  racing = dict(MEASURED_TEL, runs=1)
+  for n in range(race_read.DRIVE_EVERY // 100 + 1):
+    link.step(*[telemetry(**racing, echoes=n * 50 + 50) + more() + SHADOW.pack(1837, 830000, 60, 4, 2700, 1)] * 100)
+  drive = [body for kind, body in reports if kind == "race_drive"]
+  assert drive and [drive[-1][k] for k in ("shadow_sent", "shadow_us", "shadow_1ms", "shadow_2ms", "shadow_max", "shadow_lost")] == \
+    [1837, 830000, 60, 4, 2700, 1]
+  reports.clear()
+  link = Link(RaceRead=dict(RECORD))
+  for n in range(race_read.DRIVE_EVERY // 100 + 1):
+    link.step(*[telemetry(**racing, echoes=n * 50 + 50) + more()] * 100)
+  assert all("shadow_sent" not in body for kind, body in reports if kind == "race_drive")
 
 
 def test_a_firmware_that_counts_nothing_reports_no_drive(reports):
