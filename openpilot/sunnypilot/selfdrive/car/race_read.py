@@ -27,8 +27,9 @@ import collections
 
 from openpilot.cereal import messaging
 from openpilot.common.swaglog import cloudlog
-from openpilot.sunnypilot.system.race_probe.telemetry import (CAL_DONE, CAL_FAILED, CAL_NEEDED, CAL_SWEEP, CAL_WHY, DRIVE_FIELDS, READ_BURST,
-                                                             READ_EVERY, READ_NONE, READ_TIMED, SRC_MEASURED, SRC_NONE, parse)
+from openpilot.sunnypilot.system.race_probe.telemetry import (CAL_DONE, CAL_FAILED, CAL_NEEDED, CAL_SWEEP, CAL_WHY, DRIVE_FIELDS, GUARD_FIELDS,
+                                                              KEEP_FIELDS, READ_BURST, READ_EVERY, READ_NONE, READ_TIMED, SRC_MEASURED,
+                                                              SRC_NONE, parse)
 from openpilot.sunnypilot.zoomlink import outbox
 
 KIND_NAMES = {READ_BURST: "burst", READ_TIMED: "timed", READ_NONE: "none", READ_EVERY: "every"}
@@ -51,7 +52,7 @@ DRIVE_SOON = 3000     # 30 s
 
 def drive_totals(tel: dict) -> dict | None:
   """The drive's counts; None from a firmware that keeps none."""
-  return {k: tel[k] for k in DRIVE_REPORT} if "echo_frames" in tel else None
+  return {k: tel[k] for k in DRIVE_REPORT + GUARD_FIELDS + KEEP_FIELDS if k in tel} if "echo_frames" in tel else None
 
 
 class RaceDrive:
