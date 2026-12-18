@@ -209,7 +209,7 @@ def test_an_answer_the_panda_did_not_take_is_reported_and_the_read_kept(reports)
   body = reports[-1][1]
   assert (body["result"], body["kind"], body["phase"], body["answer"], body["pending"]) == ("measured", "timed", 11051, "timed", True)
   assert (body["lo"], body["width"], body["was"]) == (8973, 324, kept)
-  assert (body["route"], body["commit"]) == ("00000200--62376edc74", "3b6c53852f")   # which drive, which build
+  assert (body["route"], body["git_commit"]) == ("00000200--62376edc74", "3b6c53852f")   # which drive, which build
   # the next stop's answer is the read again: stored, and counted as the same read's next drive
   link.step(telemetry(NEEDED, SEED, TIMED, phase=11051, runs=1, echoes=0) + more(TIMED, 1))
   link.step(telemetry(DONE, MEASURED, TIMED, phase=11121, lo=10844, width=555, seen=1, runs=2, echoes=0) + more(TIMED))
@@ -329,7 +329,6 @@ def test_a_drive_reports_whether_every_echo_was_ours(reports):
 
 
 def test_a_drive_reports_the_guard_and_the_kept_frames_when_the_firmware_counts_them(reports):
-  from openpilot.sunnypilot.system.race_probe.telemetry import GUARD, KEEP
   link = Link(RaceRead=dict(RECORD))
   racing = dict(MEASURED_TEL, runs=1)
   tail = GUARD.pack(1, 0, 2, 3) + KEEP.pack(40, 2, 0, 7)

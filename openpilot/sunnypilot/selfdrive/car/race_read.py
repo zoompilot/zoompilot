@@ -51,7 +51,7 @@ EVERY_PCMS = ("PX2H-188K2", "PX2D-188K2", "PW8G-188K2")
 # the burst is where any part starts anyway.
 PART_READS = {"PXFG-188K2": 15984, "PXM7-188K2": 15984, "PX2K-188K2": 15984, "PYKB-188K2": 5984}
 PART_WIDTH = 600      # held for as widely as a seed may be
-SAME_US = 1500        # two timed reads this close are the same read (the panda's own rule for Every: RACE_CAL_APART_US)
+SAME_US = 1500        # two timed reads this close count as one read measured again (drives in a row, for the report)
 PERIOD_US = 20000     # the radar's frame
 STORE_KEY = "RaceRead"
 SEED_KEY = "RaceReadSeed"
@@ -59,14 +59,14 @@ SILENT_FRAMES = 500   # 5 s of card's frames without the panda's telemetry: noth
 # The drive's own answer to "did a radar frame get through": the panda's counts since it took the race up, reported
 # with the PCM every DRIVE_EVERY of card's frames raced, within DRIVE_SOON of an echo that was not ours, and with
 # every measurement. The last one of a drive is the drive's.
-DRIVE_REPORT = ("holds", "hold_hits", "hold_misses", "bus_errors", "read_moves") + DRIVE_FIELDS
+DRIVE_REPORT = ("holds", "hold_hits", "hold_misses", "bus_errors", "read_moves") + DRIVE_FIELDS + GUARD_FIELDS + KEEP_FIELDS + GAP_FIELDS
 DRIVE_EVERY = 30000   # 5 min
 DRIVE_SOON = 3000     # 30 s
 
 
 def drive_totals(tel: dict) -> dict | None:
   """The drive's counts; None from a firmware that keeps none."""
-  return {k: tel[k] for k in DRIVE_REPORT + GUARD_FIELDS + KEEP_FIELDS + GAP_FIELDS if k in tel} if "echo_frames" in tel else None
+  return {k: tel[k] for k in DRIVE_REPORT if k in tel} if "echo_frames" in tel else None
 
 
 class RaceDrive:
@@ -204,7 +204,7 @@ class RaceRead:
   def build(self) -> dict:
     """Which drive and which software a report is from: a read that moves is a car's, or a build's."""
     commit = self.params.get("GitCommit")
-    return {"route": self.params.get("CurrentRoute"), "commit": commit[:10] if isinstance(commit, str) else None}
+    return {"route": self.params.get("CurrentRoute"), "git_commit": commit[:10] if isinstance(commit, str) else None}
 
   def flush(self) -> None:
     """The storing and reporting of what handle() saw. On card's params thread: none of it changes what is sent."""
@@ -225,12 +225,13 @@ class RaceRead:
               # where the radar's frame started against 0xFD: an answer just ahead of its next one may be a check, not a read
               "sender_at": ((tel["sender_start"] - tel["beacon_start"]) & 0xFFFFFFFF) % PERIOD_US}
       was = self.stored
-      lost = {"lost": True} if (was or {}).get("lost") else {}   # once a race was lost under Every, the part number is not asked again
       if result == "measured" and body["pending"]:
         cloudlog.warning(f"race read: an answer the panda did not take ({body['answer']} at {tel['cal_lo']} + {tel['cal_width']}), read kept")
         body["was"] = was
       elif result == "measured":
-        record = self.record(tel, lo=tel["cal_lo"], width=tel["cal_width"], seen=bool(tel["cal_seen"])) | lost
+        record = self.record(tel, lo=tel["cal_lo"], width=tel["cal_width"], seen=bool(tel["cal_seen"]))
+        if (was or {}).get("lost"):
+          record["lost"] = True   # once a race was lost under Every, the part number is not asked again
         # drives in a row that measured this read, for the report: one more for this drive's first, one again for another read
         record["drives"] = 1 if was is None or not same_read(was, record) else was.get("drives", 1) + (not self.counted)
         self.counted = True
