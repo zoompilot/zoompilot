@@ -397,6 +397,53 @@ def test_an_angle_eps_drive_reports_its_steering_miles_and_faults(roots):
                                ["steerTempUnavailableSilent", 9.0, "warning", "none", "none", 0, False]]
   [rep] = reports("angle")
   assert rep["body"]["eps_firmware"] == "5/4660" and rep["body"]["lat_m"] == 100
+  # a build without the THETA trim
+  assert s["trim_deg"] is None and s["trim_max_deg"] is None and s["trim_converge_s"] is None
+
+
+def test_an_angle_drive_reports_the_theta_trim(roots):
+  """V5.2 (0x14): learning from 2 s, the trim ramps up, overshoots past 0.6 deg and settles at 0.5 at 4.5 s: 2.5 s of
+  learning to converge. Unlearned samples before the first LEARN and after the last count for nothing but the value."""
+  from opendbc.car.mazda.values import MazdaFlags
+  from openpilot.cereal import messaging
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "00000036--abcdef0123"
+  segment(roots, route, 0)
+  t0 = 10**12
+  m = messaging.new_message("carParams")
+  m.carParams.brand = "mazda"
+  m.carParams.flags = int(MazdaFlags.ANGLE_EPS)
+  msgs = [(t0, m)]
+  for i in range(100):
+    t = t0 + i * 100_000_000
+    cs = messaging.new_message("carState")
+    cs.carState.vEgo = 20.
+    sp = messaging.new_message("carStateSP")
+    eps = sp.carStateSP.zoompilot.angleEps
+    eps.firmwareBuild, eps.firmwareCalId = 0x14, 0xFA90
+    eps.thetaTrim = 0. if i < 20 else min(0.03 * (i - 20), 0.57) if i < 40 else 0.65 if i < 45 else 0.5
+    eps.thetaTrimLearn = 20 <= i < 80
+    msgs += [(t, cs), (t, sp)]
+  write_qlog(roots / f"{route}--0", msgs)
+  assert drive_summary.step(10)
+  s = drive_summary.load(route)
+  assert (s["trim_deg"], s["trim_max_deg"], s["trim_converge_s"]) == (0.5, 0.65, 2.5)
+  [rep] = reports("angle")
+  assert (rep["body"]["trim_deg"], rep["body"]["trim_max_deg"], rep["body"]["trim_converge_s"]) == (0.5, 0.65, 2.5)
+
+
+def test_a_trim_that_never_learned_has_no_convergence():
+  from openpilot.sunnypilot.zoomlink.angle_report import Angle
+  from openpilot.sunnypilot.zoomlink.feature import Drive
+  a = Angle(Drive())
+  assert a.summary()["trim_converge_s"] is None and a.summary()["trim_deg"] is None
+  for trim in (0.2, -0.3, -0.25):
+    a._trim(trim, False, 0.1)
+  assert (a.summary()["trim_deg"], a.summary()["trim_max_deg"], a.summary()["trim_converge_s"]) == (-0.25, 0.3, None)
+  # within TRIM_CONVERGE_DEG of the final value from the first LEARN on: 0
+  a._trim(-0.2, True, 0.1)
+  a._trim(-0.22, True, 0.1)
+  assert a.summary()["trim_converge_s"] == 0.
 
 
 def test_a_feature_version_rise_rereads_only_the_drives_it_claims(roots):
