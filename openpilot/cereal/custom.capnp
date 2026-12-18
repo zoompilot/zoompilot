@@ -669,8 +669,8 @@ struct CarStateZP @0xc879af11c43cb400 {
     # itself (opendbc CarState.angle_fault_self_clearing: a call gap or a state fault, under 5 s):
     # the only angle fault the silent banner may carry
     faultSelfClearing @4 :Bool;
-    # the EPS's engage-seed count (page TBAR's SEEDS, low byte, AngleFeedback.seeds); 0 until the
-    # first TBAR page of the drive
+    # the EPS's engage-seed count (page LAW's SEEDS, low byte, AngleFeedback.seeds); 0 until the
+    # first LAW page of the drive
     seeds @5 :UInt8;
     # the steering delay of the EPS firmware the IDENT page names (opendbc
     # AngleFeedback.steer_actuator_delay), s; 0 while unknown: before the first IDENT page, on a
@@ -693,6 +693,11 @@ struct CarStateZP @0xc879af11c43cb400 {
     hands @14 :UInt8;
     driverAssist @15 :Bool;
     driverOppose @16 :Bool;
+    # The THETA trim the EPS learned (0x6B3 page TRIM, build 0x14; opendbc AngleFeedback.trim_deg), deg, sign of 0x082:
+    # 0x082 minus the EPS's raw angle, at most 1 deg either way; 0 before the first TRIM page of the ignition. Learn: that
+    # page came from a learning tick (>= 55 km/h, AngleFeedback.trim_learn), false once it is older than two of its periods.
+    thetaTrim @17 :Float32;
+    thetaTrimLearn @18 :Bool;
 
     # opendbc angle.Cause, mapped by name (card_ext.py); a cause this schema does not name yet
     # (a later EPS revision) is logged as other; the EPS's own code is in epsReason either way

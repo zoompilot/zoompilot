@@ -58,6 +58,10 @@ def fill_angle_eps(angle_eps, car_state, controller) -> None:
     angle_eps.motor = int(motor["motor"])   # decode_slow: signed 16 bit
     angle_eps.hands = int(motor["hands"]) & 0xFF
     angle_eps.driverAssist, angle_eps.driverOppose = bool(motor["assist"]), bool(motor["drv_oppose"])
+  # the THETA trim the EPS learned (page TRIM, build 0x14), for logs
+  trim = getattr(fb, "trim_deg", None)
+  angle_eps.thetaTrim = float(trim) if trim is not None else 0.0
+  angle_eps.thetaTrimLearn = bool(getattr(fb, "trim_learn", False))
 
 
 def fill_coast_model(coast_model, car_state) -> None:
