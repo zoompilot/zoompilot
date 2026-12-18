@@ -265,7 +265,7 @@ def test_a_drive_reports_the_guard_and_the_kept_frames_when_the_firmware_counts_
   for n in range(race_read.DRIVE_EVERY // 100 + 1):
     link.step(*[telemetry(**racing, echoes=n * 50 + 50) + tail] * 100)
   drive = [body for kind, body in reports if kind == "race_drive"]
-  assert drive and (drive[-1]["guard_skips"], drive[-1]["keep_waits"], drive[-1]["keep_late"], drive[-1]["keep_held"]) == (1, 40, 2, 7)
+  assert drive and (drive[-1]["guard_skips"], drive[-1]["keep_waits"], drive[-1]["keep_late"], drive[-1]["keep_yields"]) == (1, 40, 2, 7)
 
 
 def test_a_firmware_that_counts_nothing_reports_no_drive(reports):

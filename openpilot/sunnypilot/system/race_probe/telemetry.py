@@ -27,7 +27,7 @@ DRIVE_FIELDS = ("echo_frames", "echo_stale", "hold_slips", "sender_early", "send
 GUARD = struct.Struct("<4H")   # and once more: the angle EPS feedback guard (race_bus_hold.h)
 GUARD_FIELDS = ("guard_skips", "guard_kept", "guard_late", "guard_gap_max")
 KEEP = struct.Struct("<4H")    # and once more: frames a hold keeps in their place (race_bus_hold.h keep_addrs)
-KEEP_FIELDS = ("keep_waits", "keep_late", "keep_caught", "keep_held")
+KEEP_FIELDS = ("keep_waits", "keep_late", "keep_caught", "keep_yields")
 PARTS = ((BASE, BASE_FIELDS), (READ, READ_FIELDS), (RHYTHM, RHYTHM_FIELDS), (DRIVE, DRIVE_FIELDS), (GUARD, GUARD_FIELDS),
          (KEEP, KEEP_FIELDS))
 
