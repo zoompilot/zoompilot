@@ -8,11 +8,11 @@ import pytest
 
 from opendbc.car import structs
 from openpilot.sunnypilot.selfdrive.car import race_read
-from openpilot.sunnypilot.selfdrive.car.race_read import SEED_KEY, SILENT_FRAMES, STORE_KEY, RaceRead, seed_value
+from openpilot.sunnypilot.selfdrive.car.race_read import SEED_KEY, SILENT_FRAMES, STORE_KEY, TRUST_DRIVES, RaceRead, seed_value
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeParams
 from openpilot.sunnypilot.system.race_probe.telemetry import (BASE, DRIVE, MAGIC, READ, RHYTHM, CAL_DONE as DONE, CAL_FAILED as FAILED,
                                                              CAL_NEEDED as NEEDED, CAL_SWEEP as SWEEP, READ_BURST as BURST,
-                                                             READ_NONE as NONE, READ_TIMED as TIMED, SRC_ECHO as ECHO,
+                                                             READ_EVERY as EVERY, READ_NONE as NONE, READ_TIMED as TIMED, SRC_ECHO as ECHO,
                                                              SRC_MEASURED as MEASURED, SRC_SEED as SEED)
 
 PCM = b"PX2G-188K2-H\x00\x00"
@@ -28,9 +28,10 @@ def car_params(pcm=PCM):
 
 
 def telemetry(state=NEEDED, source=0, kind=BURST, phase=0, lo=0, width=0, seen=0, moves=0, why=0, old=False, runs=None,
-              echoes=None, stale=0):
+              echoes=None, stale=0, sender_at=0):
   base = [0] * 23
   base[11], base[12], base[22] = 20000 * 256, 20001 * 256, kind
+  base[5], base[8] = 1000, (1000 - sender_at) & 0xFFFFFFFF   # the radar's frame's start, and 0xFD's
   raw = MAGIC + BASE.pack(*base)
   runs = int(state in (DONE, FAILED)) if runs is None else runs   # measurements ended so far this drive
   if old:
@@ -55,7 +56,8 @@ class Link:
     return CC_SP.raceReadMeasure, CC_SP.raceReadNeeded
 
 
-RECORD = {"pcm": "PX2G-188K2-H", "kind": TIMED, "phase": 16113, "lo": 16064, "width": 98, "lag": 4, "seen": True}
+RECORD = {"pcm": "PX2G-188K2-H", "kind": TIMED, "phase": 16113, "lo": 16064, "width": 98, "lag": 4, "seen": True, "drives": 1}
+KEPT = {**RECORD, "drives": TRUST_DRIVES}   # the same read, drive after drive
 MEASURED_TEL = {"state": DONE, "source": MEASURED, "kind": TIMED, "phase": 16113, "lo": 16064, "width": 98, "seen": 1}
 
 
@@ -89,19 +91,86 @@ def test_a_first_drive_waits_until_the_panda_has_measured(reports):
   assert len(reports) == 1
 
 
-def test_a_later_drive_races_on_the_stored_read_and_measures_without_waiting(reports):
-  link = Link(**{STORE_KEY: RECORD})
+def test_a_read_that_has_stayed_put_is_raced_on_and_measured_without_waiting(reports):
+  link = Link(**{STORE_KEY: KEPT})
   seed = link.params.get(SEED_KEY)
   assert (seed & 0xFFFF, (seed >> 16) & 0xFF, seed >> 24) == (16113, TIMED, 6)
   # the panda has the seed and still wants to measure: requests, no wait
   assert link.step(telemetry(NEEDED, SEED, TIMED, phase=16113, width=96)) == (True, False)
   assert link.step(telemetry(SWEEP, SEED, TIMED, phase=16113, width=96)) == (True, False)
-  assert link.params.get(STORE_KEY) == RECORD
-  # this drive's answer replaces it, and says what it replaced
+  assert link.params.get(STORE_KEY) == KEPT
+  # this drive's answer replaces it, and says what it replaced: another read, so the next drive waits
   assert link.step(telemetry(DONE, MEASURED, TIMED, phase=11070, lo=11020, width=100, seen=1)) == (False, False)
-  assert link.params.get(STORE_KEY)["phase"] == 11070
+  assert (link.params.get(STORE_KEY)["phase"], link.params.get(STORE_KEY)["drives"]) == (11070, 1)
   assert link.read.state == "none"                      # nothing waited: nothing to tell
-  assert reports[-1][1]["was"] == RECORD and reports[-1][1]["phase"] == 11070
+  assert reports[-1][1]["was"] == KEPT and reports[-1][1]["phase"] == 11070
+
+
+def test_a_read_is_waited_for_until_enough_drives_have_measured_the_same(reports):
+  # a PCM may place its read anew at power-up (PXFG, PXM7): the last drive's read is no ground to race on
+  store = {}
+  for drive in range(1, TRUST_DRIVES + 2):
+    link = Link(**store)
+    wait = drive <= TRUST_DRIVES
+    source = SEED if drive > 1 else 0
+    assert link.step(telemetry(NEEDED, source, TIMED, phase=16113)) == (True, wait), drive
+    assert link.read.state == ("waiting" if wait else "none")
+    # within 1.5 ms is the same read
+    assert link.step(telemetry(DONE, MEASURED, TIMED, phase=16113 + 100 * drive, lo=16064, width=98, seen=1, runs=1)) == (False, False)
+    # a second stop that agrees is the same drive still
+    link.step(telemetry(DONE, MEASURED, TIMED, phase=16113, lo=16064, width=98, seen=1, runs=2))
+    store = {STORE_KEY: link.params.get(STORE_KEY)}
+    assert store[STORE_KEY]["drives"] == drive
+  # a drive that measures another read starts the count again
+  link = Link(**store)
+  link.step(telemetry(DONE, MEASURED, BURST, runs=1))
+  assert link.params.get(STORE_KEY)["drives"] == 1
+  assert Link(**{STORE_KEY: link.params.get(STORE_KEY)}).step(telemetry(NEEDED, SEED, BURST)) == (True, True)
+
+
+def test_a_read_stored_before_drives_were_counted_is_waited_for():
+  old = {k: v for k, v in RECORD.items() if k != "drives"}
+  assert Link(**{STORE_KEY: old}).step(telemetry(NEEDED, SEED, TIMED, phase=16113)) == (True, True)
+
+
+def test_a_denso_pcm_is_not_waited_for(reports):
+  # by its part number, from its first drive: it checks every frame, there is no read to hold for
+  for pcm in (b"PX2H-188K2-H\x00", b"PX2D-188K2-H", b"PW8G-188K2-\x00\x00"):
+    link = Link(pcm=pcm)
+    assert link.params.get(SEED_KEY) == EVERY << 16
+    assert link.step(telemetry(NEEDED, SEED, EVERY)) == (True, False)
+    assert link.read.state == "none"
+  # the stop's answer, where the panda found a check and not a read, is kept and reported with the radar's place
+  assert link.step(telemetry(DONE, MEASURED, EVERY, lo=7018, width=405, seen=1, sender_at=7600)) == (False, False)
+  kept = link.params.get(STORE_KEY)
+  assert (kept["kind"], kept["lo"]) == (EVERY, 7018)
+  assert (reports[-1][1]["kind"], reports[-1][1]["sender_at"]) == ("every", 7600)
+  assert Link(pcm=pcm, **{STORE_KEY: kept}).step(telemetry(NEEDED, SEED, EVERY)) == (True, False)
+
+
+def test_a_pcm_found_to_check_every_frame_is_not_waited_for_again(reports):
+  # an unlisted part: its first stop answers with a read, its second with another, which the panda takes for none
+  link = Link(pcm=b"PX9Z-188K2-A")
+  assert link.step(telemetry(NEEDED)) == (True, True)
+  link.step(telemetry(DONE, MEASURED, TIMED, phase=7121, lo=6930, width=382, seen=1, runs=1))
+  link.step(telemetry(DONE, MEASURED, EVERY, lo=17065, width=188, seen=1, runs=2))
+  kept = link.params.get(STORE_KEY)
+  assert kept["kind"] == EVERY
+  assert Link(pcm=b"PX9Z-188K2-A", **{STORE_KEY: kept}).step(telemetry(NEEDED, SEED, EVERY)) == (True, False)
+
+
+def test_a_denso_that_loses_a_race_has_a_read_from_then_on(reports):
+  # the part number was wrong about it: the read the echo placed is kept, and the next drive waits to measure
+  for store in ({}, {STORE_KEY: {"pcm": "PX2H-188K2-H", "kind": EVERY, "phase": 0, "lo": 7018, "width": 405, "lag": 4, "seen": True, "drives": 1}}):
+    link = Link(pcm=b"PX2H-188K2-H", **store)
+    link.step(telemetry(NEEDED, SEED, EVERY))
+    link.step(telemetry(NEEDED, ECHO, TIMED, phase=16070, moves=1))
+    kept = link.params.get(STORE_KEY)
+    assert (kept["kind"], kept["phase"], kept["drives"]) == (TIMED, 16070, 0)
+    assert reports[-1][1]["result"] == "moved"
+    nxt = Link(pcm=b"PX2H-188K2-H", **{STORE_KEY: kept})
+    assert nxt.params.get(SEED_KEY) & 0xFFFF == 16070
+    assert nxt.step(telemetry(NEEDED, SEED, TIMED, phase=16070)) == (True, True)
 
 
 def test_another_pcms_read_is_not_this_cars():
@@ -112,16 +181,18 @@ def test_another_pcms_read_is_not_this_cars():
 
 def test_the_seed():
   assert seed_value({"kind": BURST, "phase": 0, "width": 1932}) == BURST << 16
-  assert seed_value({"kind": NONE, "phase": 0, "width": 585}) == NONE << 16
+  assert seed_value({"kind": NONE, "phase": 11070, "width": 585}) == 11070 | ((NONE | (36 << 8)) << 16)
+  assert seed_value({"kind": NONE, "phase": 0, "width": 0}) == NONE << 16
+  assert seed_value({"kind": EVERY, "phase": 0}) == EVERY << 16
   assert seed_value({"kind": TIMED, "phase": 19999, "width": 8000}) == 19999 | ((TIMED | (0xFF << 8)) << 16)
 
 
 def test_a_stored_read_the_race_moved_is_dropped(reports):
-  link = Link(**{STORE_KEY: RECORD})
+  link = Link(**{STORE_KEY: KEPT})
   link.step(telemetry(NEEDED, SEED, TIMED, phase=16113))
   assert link.step(telemetry(NEEDED, ECHO, BURST, moves=1)) == (True, False)   # the echo placed one: nothing waits
   assert STORE_KEY not in link.params.values
-  assert reports[-1][1]["result"] == "moved" and reports[-1][1]["was"] == RECORD
+  assert reports[-1][1]["result"] == "moved" and reports[-1][1]["was"] == KEPT
   link.step(telemetry(NEEDED, ECHO, BURST, moves=1))
   assert len(reports) == 1
 

@@ -11,9 +11,12 @@ radar sends with its cruise off, which takes a few seconds and needs openpilot t
 The PCM may place its read anew at power-up, so every drive measures. This is card's side of that:
 
 - a measured read is stored against the PCM's part number, sent to zoomlink, and handed to the panda at the start
-  of the next drive (RaceReadSeed, which pandad sends with the safety mode) to race on until that drive has measured
-- a car with nothing stored has nothing to race on: openpilot longitudinal waits for the measurement and the radar
-  keeps the car (CarControlSP.raceReadNeeded). That is a car's first drive with the race.
+  of the next drive (RaceReadSeed, which pandad sends with the safety mode)
+- a read is raced on before the drive has measured it only once TRUST_DRIVES drives in a row measured the same.
+  Until then openpilot longitudinal waits for the drive's first measurement and the radar keeps the car
+  (CarControlSP.raceReadNeeded): a few seconds at the first stop, which is the parked start.
+- a PCM that checks every frame it finds has no read to wait for (READ_EVERY, panda race_cal.h): the Denso ones,
+  by part number or as the panda found it out
 - a stored read the race then had to move is dropped, so the next drive waits again
 
 It fails open. A panda that does not report the measurement (older firmware, no telemetry) or that gave up on it
@@ -24,10 +27,17 @@ import collections
 from openpilot.cereal import messaging
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.system.race_probe.telemetry import (CAL_DONE, CAL_FAILED, CAL_NEEDED, CAL_SWEEP, CAL_WHY, DRIVE_FIELDS, READ_BURST,
-                                                             READ_NONE, READ_TIMED, SRC_MEASURED, SRC_NONE, parse)
+                                                             READ_EVERY, READ_NONE, READ_TIMED, SRC_MEASURED, SRC_NONE, parse)
 from openpilot.sunnypilot.zoomlink import outbox
 
-KIND_NAMES = {READ_BURST: "burst", READ_TIMED: "timed", READ_NONE: "none"}
+KIND_NAMES = {READ_BURST: "burst", READ_TIMED: "timed", READ_NONE: "none", READ_EVERY: "every"}
+# Denso PCMs: CRZ_INFO is unpacked every 5 ms and the radar's frame dropped as a repeat of ours (PW8G and PX2H
+# firmware, mazda_re reports/race_vs_pcm_PW8G.md). On the cars: PX2D with no hold, no echo lost over a full turn
+# of the radar; PX2H, the measurement's answer walking with the radar and no echo lost (zoomlink, 2026-12-17).
+EVERY_PCMS = ("PX2H-188K2", "PX2D-188K2", "PW8G-188K2")
+TRUST_DRIVES = 3      # drives in a row with the same read before one is raced on unmeasured
+SAME_US = 1500        # two timed reads this close are the same read (the panda's own rule for Every: RACE_CAL_APART_US)
+PERIOD_US = 20000     # the radar's frame
 STORE_KEY = "RaceRead"
 SEED_KEY = "RaceReadSeed"
 SILENT_FRAMES = 500   # 5 s of card's frames without the panda's telemetry: nothing to wait for
@@ -59,9 +69,17 @@ class RaceDrive:
     return True
 
 
+def same_read(a: dict, b: dict) -> bool:
+  if a["kind"] != b["kind"]:
+    return False
+  apart = (a["phase"] - b["phase"]) % PERIOD_US
+  return a["kind"] != READ_TIMED or min(apart, PERIOD_US - apart) <= SAME_US
+
+
 def seed_value(record: dict) -> int:
   """The stored read as request 0xad's two 16-bit values in one int: the phase, then the kind under the half-width / 8."""
-  half = min(record["width"] // 16, 0xFF) if record["kind"] == READ_TIMED else 0
+  # None has a place too: the one the measurement could not look at, held for in case a read is there
+  half = min(record.get("width", 0) // 16, 0xFF) if record["kind"] in (READ_TIMED, READ_NONE) else 0
   return (record["phase"] & 0xFFFF) | ((record["kind"] | (half << 8)) << 16)
 
 
@@ -85,6 +103,7 @@ class RaceRead:
     self.resolved = False   # the first measurement ended, or there is none to wait for: no waiting after that
     self.runs = 0           # the panda's measurements this drive (one a stop) already taken in
     self.moves = None       # the panda's count of reads a lost race moved, as first seen
+    self.counted = False    # this drive is already in the stored read's count of drives
     self.drive = RaceDrive()
     self.results: collections.deque = collections.deque()   # (what happened, telemetry) for flush(): file work, off the control loop
     self.pcm, self.radar, self.car = fw_text(CP, "engine"), fw_text(CP, "fwdRadar"), CP.carFingerprint
@@ -99,8 +118,12 @@ class RaceRead:
         return bytes(msg.customReservedRawData0) if msg is not None and msg.which() == "customReservedRawData0" else None
       self.recv = recv
     stored = self.stored
-    if stored is not None:
-      params.put(SEED_KEY, seed_value(stored))
+    self.listed = stored is None and self.pcm is not None and self.pcm.startswith(EVERY_PCMS)
+    seed = {"kind": READ_EVERY, "phase": 0} if self.listed else stored
+    # raced on before this drive has measured: a PCM with no read, or a read that has stayed where it is
+    self.trusted = seed is not None and (seed["kind"] == READ_EVERY or seed.get("drives", 1) >= TRUST_DRIVES)
+    if seed is not None:
+      params.put(SEED_KEY, seed_value(seed))
     else:
       params.remove(SEED_KEY)
 
@@ -138,7 +161,7 @@ class RaceRead:
     waited = self.needed
     self.measure = state in (CAL_NEEDED, CAL_SWEEP)   # again at each stop: the panda asks, openpilot sends
     self.resolved = self.resolved or state in (CAL_DONE, CAL_FAILED)
-    self.needed = self.measure and tel["cal_source"] == SRC_NONE and not self.resolved
+    self.needed = self.measure and not self.resolved and (tel["cal_source"] == SRC_NONE or not self.trusted)
     if self.moves is None:
       self.moves = tel["read_moves"]
     runs = tel.get("cal_runs", int(state in (CAL_DONE, CAL_FAILED)))
@@ -155,6 +178,10 @@ class RaceRead:
     if self.drive.due(self.frames, tel):
       self.results.append(("drive", tel | {"s": self.frames // 100}))
 
+  def record(self, tel: dict, **rest) -> dict:
+    """The read as it is kept for the car's next drives."""
+    return {"pcm": self.pcm, "kind": tel["read"], "phase": tel["read_phase"], "lag": tel["cal_lag"]} | rest
+
   def flush(self) -> None:
     """The storing and reporting of what handle() saw. On card's params thread: none of it changes what is sent."""
     while self.results:
@@ -167,11 +194,15 @@ class RaceRead:
       body |= {"result": result, "lo": tel["cal_lo"], "width": tel["cal_width"], "lag": tel["cal_lag"],
               "seen": bool(tel["cal_seen"]), "steps": tel["cal_steps"], "tries": tel["cal_tries"], "why": why_name(tel),
               "sender_per": round(tel["sender_per_q8"] / 256, 1), "beacon_per": round(tel["beacon_per_q8"] / 256, 1),
-              "renew": tel.get("cal_renew"), "run": tel.get("cal_runs"), "drive": drive_totals(tel)}
+              "renew": tel.get("cal_renew"), "run": tel.get("cal_runs"), "drive": drive_totals(tel),
+              # where the radar's frame started against 0xFD: an answer just ahead of its next one may be a check, not a read
+              "sender_at": ((tel["sender_start"] - tel["beacon_start"]) & 0xFFFFFFFF) % PERIOD_US}
       was = self.stored
       if result == "measured":
-        record = {"pcm": self.pcm, "kind": tel["read"], "phase": tel["read_phase"], "lo": tel["cal_lo"], "width": tel["cal_width"],
-                  "lag": tel["cal_lag"], "seen": bool(tel["cal_seen"])}
+        record = self.record(tel, lo=tel["cal_lo"], width=tel["cal_width"], seen=bool(tel["cal_seen"]))
+        # drives in a row that measured this read: one more for this drive's first, one again for another read
+        record["drives"] = 1 if was is None or not same_read(was, record) else was.get("drives", 1) + (not self.counted)
+        self.counted = True
         if self.pcm is not None:
           self.params.put(STORE_KEY, record)
         cloudlog.warning(f"race read: measured {record}")
@@ -179,6 +210,14 @@ class RaceRead:
         body["was"] = was
       elif result == "failed":
         cloudlog.error(f"race read: measurement gave up ({why_name(tel)}), racing unmeasured")
+      elif self.listed or (was is not None and was["kind"] == READ_EVERY):
+        # a race lost on a PCM taken to check every frame: it has a read. That is kept, so the part number or
+        # the old answer does not say otherwise at the next start, which waits for a measurement again
+        record = self.record(tel, lo=tel["read_phase"], width=0, seen=True, drives=0)
+        self.params.put(STORE_KEY, record)
+        self.listed = False
+        cloudlog.error(f"race read: a PCM said to check every frame lost a race, read kept ({record})")
+        body["was"] = was
       elif was is None:
         continue   # the race moved a read that was never stored: nothing to drop
       else:

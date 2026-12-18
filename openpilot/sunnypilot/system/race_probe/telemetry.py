@@ -28,7 +28,7 @@ PARTS = ((BASE, BASE_FIELDS), (READ, READ_FIELDS), (RHYTHM, RHYTHM_FIELDS), (DRI
 
 CAL_NEEDED, CAL_SWEEP, CAL_DONE, CAL_FAILED = 1, 2, 3, 4      # RACE_CAL_*: the measurement
 SRC_NONE, SRC_MEASURED, SRC_SEED, SRC_ECHO = 0, 1, 2, 3       # RACE_CAL_SRC_*: who placed the read in use
-READ_BURST, READ_TIMED, READ_NONE = 0, 1, 2                   # RACE_READ_*: the read in use
+READ_BURST, READ_TIMED, READ_NONE, READ_EVERY = 0, 1, 2, 3    # RACE_READ_*: the read in use
 CAL_WHY = ("none", "noEcho", "inconsistent", "unresolved", "interrupted")   # RACE_CAL_WHY_*
 
 
