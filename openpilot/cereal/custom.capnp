@@ -843,9 +843,9 @@ struct LongitudinalPlanZP @0xc3b0556e1118c2db {
 
   # roll_in: the lead MPC as the floor under the model's request for the last metres behind a stopped lead
   struct RollIn {
-    authority @0 :Float32;  # 0..1
+    authority @0 :Float32;  # 0..1; what it would take while roll_in.ENGAGED is off
     release @1 :Release;    # why the model has the stop back
-    planGap @2 :Float32;    # m between the lead and where the model's plan stops, 0 = no stop planned
+    planGap @2 :Float32;    # m between the lead and where the model's plan stops, 0 = not rolling in
 
     enum Release {
       none @0;

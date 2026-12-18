@@ -9,7 +9,6 @@ from types import SimpleNamespace
 import pytest
 
 from openpilot.cereal import log
-from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 from openpilot.sunnypilot.selfdrive.controls.lib import roll_in
 from openpilot.sunnypilot.selfdrive.controls.lib.radar_stop import EARN_MIN_SPEED, ROLL_IN_SPEED
 from openpilot.sunnypilot.selfdrive.controls.lib.roll_in import Release, RollIn, plan_stop_distance
@@ -18,23 +17,43 @@ A_MODEL = -0.6  # the model braking to its own stop
 A_MPC = 0.2  # the lead MPC still closing up
 
 
-def lead(d_rel=8., v_lead=0., **kwargs):
-  return log.RadarState.LeadData(**({'dRel': d_rel, 'present': True, 'radar': True, 'radarTrackId': 7, 'modelProb': 0.9,
-                                     'vLead': v_lead} | kwargs))
+def lead(d_rel=8., v_lead=0.):
+  return log.RadarState.LeadData(dRel=d_rel, present=True, radar=True, radarTrackId=7, modelProb=0.9, vLead=v_lead)
 
 
-def camera(d_rel=8.):
-  return SimpleNamespace(x=[d_rel + RADAR_TO_CAMERA])
+def plan(v, x):
+  return SimpleNamespace(velocity=SimpleNamespace(x=v), position=SimpleNamespace(x=x))
 
 
-def step(r, seconds=1., v_ego=0.8, one=None, model_lead=None, room=2., a_model=A_MODEL, plan_stop=1., a_e2e=None,
-         should_stop=True, a_mpc=A_MPC):
+def model(a_model, plan_stop):
+  m = plan([1., 0.], [0., plan_stop]) if plan_stop is not None else plan([1.], [0.])
+  m.action = SimpleNamespace(desiredAcceleration=a_model)
+  return m
+
+
+def step(r, seconds=1., v_ego=0.8, one=None, agreed=True, room=2., a_model=A_MODEL, plan_stop=1., should_stop=True, a_mpc=A_MPC):
   one = one if one is not None else lead()
-  model_lead = model_lead if model_lead is not None else camera(one.dRel)
   out = None
   for _ in range(max(1, round(seconds / r.dt))):
-    out = r.update(v_ego, one, model_lead, room, a_model, plan_stop, a_model if a_e2e is None else a_e2e, should_stop, a_mpc)
+    out = r.update(v_ego, one, agreed, room, model(a_model, plan_stop), a_model, should_stop, a_mpc)
   return out
+
+
+@pytest.fixture(autouse=True)
+def engaged(monkeypatch):
+  monkeypatch.setattr(roll_in, 'ENGAGED', True)
+
+
+def test_not_engaged_it_only_logs(monkeypatch):
+  monkeypatch.setattr(roll_in, 'ENGAGED', False)
+  r = RollIn()
+  assert step(r) == (A_MODEL, True)
+  assert r.authority == 1.0 and r.release == Release.none
+
+
+def test_ships_not_engaged():
+  import importlib
+  assert importlib.reload(roll_in).ENGAGED is False
 
 
 class TestRollIn:
@@ -73,10 +92,8 @@ class TestRollIn:
     {'room': 0.},
     {'v_ego': ROLL_IN_SPEED},
     {'one': lead(v_lead=EARN_MIN_SPEED + 0.1)},
-    {'one': lead(radar=False, radarTrackId=-1)},
-    {'one': lead(modelProb=0.)},
-    {'one': lead(d_rel=8.), 'model_lead': camera(5.9)},
-  ], ids=['no room', 'too fast', 'lead moving', 'camera only', 'radar only', 'radar farther'])
+    {'agreed': False},
+  ], ids=['no room', 'too fast', 'lead moving', 'sensors disagree'])
   def test_the_model_keeps_every_other_stop(self, kwargs):
     r = RollIn()
     assert step(r, **kwargs) == (A_MODEL, True)
@@ -102,7 +119,8 @@ class TestRelease:
   def test_a_step_in_the_models_braking_gives_it_the_stop(self):
     r = RollIn()
     step(r)
-    assert step(r, 0.05, a_model=A_MODEL - roll_in.BRAKE_STEP - 0.01) == (pytest.approx(A_MODEL - roll_in.BRAKE_STEP - 0.01), True)
+    a_brake = A_MODEL - roll_in.BRAKE_STEP - 0.01
+    assert step(r, 0.05, a_model=a_brake) == (pytest.approx(a_brake), True)
     assert r.release == Release.modelBrake and r.authority == 0.0
     # latched: easing off again does not hand the stop back
     assert step(r, 2.) == (A_MODEL, True)
@@ -121,10 +139,11 @@ class TestRelease:
     assert step(r, 0.05, plan_stop=3. - roll_in.STOP_POINT_STEP - 0.1) == (A_MODEL, True)
     assert r.release == Release.stopPoint
 
-  def test_a_plan_with_no_stop_is_no_release(self):
+  @pytest.mark.parametrize('first, then', [(3., None), (None, 3.)], ids=['stop then none', 'none then stop'])
+  def test_a_plan_with_no_stop_is_no_release(self, first, then):
     r = RollIn()
-    step(r, plan_stop=3.)
-    step(r, plan_stop=None)
+    step(r, plan_stop=first)
+    step(r, plan_stop=then)
     assert r.release == Release.none
 
   @pytest.mark.parametrize('kwargs', [{'v_ego': ROLL_IN_SPEED}, {'room': 0.}], ids=['back up to speed', 'room gone'])
@@ -139,10 +158,8 @@ class TestRelease:
 
 class TestPlanStop:
   def test_where_the_plan_stops(self):
-    model = SimpleNamespace(velocity=SimpleNamespace(x=[1.0, 0.5, 0.2, 0.0]), position=SimpleNamespace(x=[0., 0.7, 1.0, 1.1]))
-    assert plan_stop_distance(model) == pytest.approx(1.0)
+    assert plan_stop_distance(plan([1.0, 0.5, 0.2, 0.0], [0., 0.7, 1.0, 1.1])) == pytest.approx(1.0)
 
   def test_no_stop_planned(self):
-    model = SimpleNamespace(velocity=SimpleNamespace(x=[1.0, 1.0]), position=SimpleNamespace(x=[0., 1.0]))
-    assert plan_stop_distance(model) is None
-    assert plan_stop_distance(SimpleNamespace(velocity=SimpleNamespace(x=[]), position=SimpleNamespace(x=[]))) is None
+    assert plan_stop_distance(plan([1.0, 1.0], [0., 1.0])) is None
+    assert plan_stop_distance(plan([], [])) is None

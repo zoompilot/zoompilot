@@ -136,6 +136,14 @@ class TestLosing:
     step(bonus, 0.25, one=one, model_leads=model_leads)
     assert bonus.bonus[0] == pytest.approx(0.0, abs=1e-9)
 
+  def test_agreed_is_the_owning_track_with_both_sensors(self):
+    bonus = earned()
+    assert bonus.agreed == [True, False]
+    step(bonus, 0.05, one=lead(track_id=8))  # agrees with the camera, but the room is another track's
+    assert bonus.agreed == [False, False]
+    step(bonus, 0.05, one=lead(d_rel=10. + radar_stop.AGREE_TOL + 0.1), model_leads=[camera(10.), camera(10.)])
+    assert bonus.agreed == [False, False]
+
   def test_loses_it_while_stopped_too(self):
     bonus = earned()
     step(bonus, 0.6, v_ego=0., one=lead(radar=False, track_id=-1))

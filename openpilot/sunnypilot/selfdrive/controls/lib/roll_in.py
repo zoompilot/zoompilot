@@ -26,15 +26,25 @@ radar does not see in the gap:
   moved 2.5 m (1.5 m once).
 
 Either one releases the roll-in until the car has been back above ROLL_IN_SPEED or the room is gone.
+
+Not engaged yet (ENGAGED): it runs and logs what it would do, and the model keeps every stop. Route
+00000207 (2026-12-18, 276 s): after a gas tap at a standstill 5.2 m behind a stopped lead the car held
+0.9 m/s for 3 s against a request falling from -0.3 to -1.2 m/s2, until the driver braked 3.1 m out.
+Under the radar race the car answers a request about 0.5 m/s2 short for some seconds after it leaves a
+standstill (11 race drives: -0.3 gives +0.4, -0.85 gives -0.5; slowing to a stop it tracks), and a roll-in
+can start inside that window in stop-and-go traffic. It stays off until that is understood.
 """
+import math
 from collections import deque
 
 import numpy as np
 
 from opendbc.car import rate_limit
+from openpilot.cereal import custom
 from openpilot.common.realtime import DT_MDL
-from openpilot.sunnypilot.selfdrive.controls.lib.radar_stop import EARN_MIN_SPEED, ROLL_IN_SPEED, sensors_agree
+from openpilot.sunnypilot.selfdrive.controls.lib.radar_stop import EARN_MIN_SPEED, ROLL_IN_SPEED
 
+ENGAGED = False  # False: log only, the model's request passes through
 ROLL_IN_V = 1.0  # m/s the car rolls in at, at most
 ROLL_IN_ACCEL = 0.5  # m/s2: the most the speed cap asks either way
 RAMP_T = 0.5  # s for the model's request to give way to the MPC's
@@ -44,20 +54,16 @@ STOP_POINT_STEP = 2.5  # m the model's planned stop may pull back from the lead
 PLAN_STOP_SPEED = 0.3  # m/s: the model's plan has stopped where its speed is under this
 
 
-class Release:
-  none = 'none'
-  modelBrake = 'modelBrake'
-  stopPoint = 'stopPoint'
-  standstill = 'standstill'
+Release = custom.LongitudinalPlanZP.RollIn.Release
 
 
 def plan_stop_distance(model) -> float | None:
   """How far ahead the model's plan comes to a stop, None if it does not within its horizon."""
-  v = np.asarray(model.velocity.x)
-  stopped = np.flatnonzero(v < PLAN_STOP_SPEED)
-  if len(stopped) == 0 or len(model.position.x) != len(v):
+  x = model.position.x
+  stopped = np.flatnonzero(np.asarray(model.velocity.x) < PLAN_STOP_SPEED)
+  if len(stopped) == 0 or stopped[0] >= len(x):
     return None
-  return float(model.position.x[int(stopped[0])])
+  return float(x[int(stopped[0])])
 
 
 class RollIn:
@@ -65,36 +71,46 @@ class RollIn:
     self.dt = dt
     self.authority = 0.0
     self.release = Release.none
-    self.plan_gap = 0.0
-    self.plan_gap_min: float | None = None
+    self.plan_gap = 0.0  # m between the lead and where the model's plan stops, while rolling in
+    self.plan_gap_min = math.inf
     self.model_accels: deque[float] = deque(maxlen=round(BRAKE_STEP_T / dt) + 1)
 
-  def update(self, v_ego: float, lead, model_lead, room: float, a_model: float, plan_stop: float | None,
-             a_e2e: float, should_stop_e2e: bool, a_mpc: float) -> tuple[float, bool]:
+  def update(self, v_ego: float, lead, agreed: bool, room: float, model, a_e2e: float, should_stop_e2e: bool,
+             a_mpc: float) -> tuple[float, bool]:
     """The e2e candidate and its stop request, with the lead MPC as their floor while rolling in.
-    a_model is the model's own acceleration, a_e2e the candidate built from it."""
+    agreed and room are radar_stop's for leadOne, a_e2e is the candidate built from the model's acceleration."""
+    a_model = model.action.desiredAcceleration
     self.model_accels.append(a_model)
-    self.plan_gap = lead.dRel - plan_stop if plan_stop is not None and lead.present else 0.0
 
-    if room <= 0.0 or v_ego >= ROLL_IN_SPEED:
-      self.release, self.plan_gap_min = Release.none, None
+    rolling_in = room > 0.0 and v_ego < ROLL_IN_SPEED
+    if not rolling_in:
+      self.release, self.plan_gap_min = Release.none, math.inf
+    if not (rolling_in and agreed and lead.vLead <= EARN_MIN_SPEED and self.release == Release.none):
+      # the model has its request back at once
+      self.authority, self.plan_gap = 0.0, 0.0
+      return a_e2e, should_stop_e2e
 
-    rolling_in = room > 0.0 and v_ego < ROLL_IN_SPEED and lead.vLead <= EARN_MIN_SPEED and sensors_agree(lead, model_lead)
-    if rolling_in and self.release == Release.none:
-      if plan_stop is not None:
-        self.plan_gap_min = self.plan_gap if self.plan_gap_min is None else min(self.plan_gap_min, self.plan_gap)
-      if a_model - max(self.model_accels) < -BRAKE_STEP:
-        self.release = Release.modelBrake
-      elif plan_stop is not None and self.plan_gap - self.plan_gap_min > STOP_POINT_STEP:
-        self.release = Release.stopPoint
-      elif v_ego <= EARN_MIN_SPEED:
-        self.release = Release.standstill
-
-    if not (rolling_in and self.release == Release.none):
-      # the model gets its request back at once
+    plan_stop = plan_stop_distance(model)
+    self.plan_gap = lead.dRel - plan_stop if plan_stop is not None else 0.0
+    if plan_stop is not None:
+      self.plan_gap_min = min(self.plan_gap_min, self.plan_gap)
+    if a_model - max(self.model_accels) < -BRAKE_STEP:
+      self.release = Release.modelBrake
+    elif plan_stop is not None and self.plan_gap - self.plan_gap_min > STOP_POINT_STEP:
+      self.release = Release.stopPoint
+    elif v_ego <= EARN_MIN_SPEED:
+      self.release = Release.standstill
+    if self.release != Release.none:
       self.authority = 0.0
       return a_e2e, should_stop_e2e
 
     self.authority = rate_limit(1.0, self.authority, 0.0, self.dt / RAMP_T)
+    if not ENGAGED:
+      return a_e2e, should_stop_e2e
     floor = min(a_mpc, float(np.clip(ROLL_IN_V - v_ego, -ROLL_IN_ACCEL, ROLL_IN_ACCEL)))
-    return a_e2e + self.authority * (max(a_e2e, floor) - a_e2e), False
+    return a_e2e + self.authority * max(0.0, floor - a_e2e), False
+
+  def fill(self, msg) -> None:
+    msg.authority = float(self.authority)
+    msg.release = self.release
+    msg.planGap = float(self.plan_gap)
