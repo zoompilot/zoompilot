@@ -219,7 +219,7 @@ def text(s: dict | None) -> str:
   parts = []
   if n := s.get("bookmarks"):
     parts.append(_plural(n, "bookmark"))
-  if n := sum((s.get("faults") or {}).values()):
+  if n := sum((s.get("faults") or {}).values()) + (s.get("radar_ended") or 0):
     parts.append(_plural(n, "fault"))
   if n := sum((s.get("alerts") or {}).values()):
     parts.append(_plural(n, "alert"))

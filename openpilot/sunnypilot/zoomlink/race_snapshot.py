@@ -32,6 +32,8 @@ ECHO_SCALE = 0.0315            # CRZ_EVENTS.ACCEL_CMD_ECHO (0.0315, -4)
 BEFORE_NS = 5_000_000_000
 AFTER_NS = 1_000_000_000
 RACE_FAULTS = ("accFaulted",)  # the race lost the PCM's command (Mazda carstate.update_race)
+RADAR_ENDED = "radarEndedCruise"  # the radar ended cruise on its own (below): reported with the race's faults
+PEDAL_CLEAR_S = 1.0            # no pedal this long before it, or the driver ended cruise
 MAX_SNAPSHOTS = 3
 RCT_FIELDS = ("gap_us", "holds", "hold_hits", "hold_misses", "hold_paused", "bus_errors", "read", "read_moves",
               "read_phase", "cal_state", "cal_source")
@@ -113,18 +115,40 @@ def is_race(cp) -> bool:
 
 
 class Race(Feature):
-  """drive_summary's feature for a radar race drive: notes its race faults, then reports it with their snapshots."""
+  """drive_summary's feature for a radar race drive: notes its race faults, then reports it with their snapshots.
+
+  The radar can also end cruise itself, with no fault in openpilot: it drops CRZ_AVAILABLE (cruiseState.available)
+  while cruise is still on, shows FCW_ALARM 6, and offers cruise again ~6 s later. It did so when a hold put the PCM's
+  CRZ_EVENTS behind its frame on some cycles and not others (route ff7df7d6f9c3403b/00000043). Each such drop with no
+  pedal in the PEDAL_CLEAR_S before it counts as a race fault, RADAR_ENDED in the report's faults."""
   NAME = "race"
+  VERSION = 2                    # 2: the radar ending cruise
+  SERVICES = ("carState",)
   REPORT_KEYS = REPORT_KEYS
   detect = staticmethod(is_race)
 
   def __init__(self, drive):
     super().__init__(drive)
     self.faults: list[list] = []   # [qlog, logMonoTime, s into the drive] per race fault
+    self.radar_ended: list[float] = []   # s into the drive per radar-ended cruise
+    self.cruise = (False, False)   # (enabled, available) at the carState before
+    self.pedal_at = -PEDAL_CLEAR_S
 
   def on_alert(self, name: str, fault: bool, at: float, mono: int, qlog: str) -> None:
     if fault and name in RACE_FAULTS:
       self.faults.append([qlog, mono, at])
+
+  def on_msg(self, e, at: float) -> None:
+    cs = e.carState
+    if cs.brakePressed or cs.gasPressed:
+      self.pedal_at = at
+    enabled, available = self.cruise
+    if enabled and available and not cs.cruiseState.available and not cs.accFaulted and at - self.pedal_at > PEDAL_CLEAR_S:
+      self.radar_ended.append(round(at, 1))
+    self.cruise = (cs.cruiseState.enabled, cs.cruiseState.available)
+
+  def summary(self) -> dict:
+    return {"radar_ended": len(self.radar_ended)} if self.radar_ended else {}
 
   def report(self, s: dict, onroad) -> dict:
     """The race-fault count and the first MAX_SNAPSHOTS faults' snapshots. A snapshot whose rlog is gone or cut off
@@ -139,4 +163,10 @@ class Race(Feature):
           snaps.append({"t": at, **snapshot(rlog, mono)})
       except Exception:
         continue
-    return {"race_faults": len(self.faults), "snapshots": snaps}
+    out = {"race_faults": len(self.faults) + len(self.radar_ended), "snapshots": snaps}
+    if self.radar_ended:
+      out["radar_ended"] = len(self.radar_ended)
+      out["faults"] = {**s.get("faults", {}), RADAR_ENDED: len(self.radar_ended)}
+      out["fault_times"] = sorted(s.get("fault_times", []) + [[RADAR_ENDED, at] for at in self.radar_ended],
+                                  key=lambda f: f[1])
+    return out

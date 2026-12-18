@@ -246,9 +246,9 @@ def write_qlog(seg_dir, msgs, name=None):
   (seg_dir / (name or drive_summary.QLOG)).write_bytes(zstandard.ZstdCompressor().compress(dat))
 
 
-def race_qlog(seg_dir, t0, race=True, seconds=10, v=20., brand="mazda"):
+def race_qlog(seg_dir, t0, race=True, seconds=10, v=20., brand="mazda", cruise=lambda i: (False, False, False)):
   """carParams, then seconds of carState at 10 Hz at v m/s with longitudinal active for the second half, and an
-  accFaulted at 8 s."""
+  accFaulted at 8 s. cruise(i): (cruise enabled, cruise available, a pedal pressed) at sample i."""
   from opendbc.car.mazda.values import MazdaSafetyFlags
   from openpilot.cereal import messaging
   msgs = []
@@ -262,6 +262,7 @@ def race_qlog(seg_dir, t0, race=True, seconds=10, v=20., brand="mazda"):
     t = t0 + i * 100_000_000
     cs = messaging.new_message("carState")
     cs.carState.vEgo = v
+    cs.carState.cruiseState.enabled, cs.carState.cruiseState.available, cs.carState.brakePressed = cruise(i)
     cc = messaging.new_message("carControl")
     cc.carControl.longActive = i >= seconds * 5
     sd = messaging.new_message("selfdriveState")
@@ -286,6 +287,33 @@ def test_a_race_drive_reports_its_distance_and_faults_on_its_own(roots):
   assert rep["body"]["route"] == route and rep["body"]["long_m"] == 2 * 100
   assert rep["body"]["race_faults"] == 2
   assert not drive_summary.step(10)
+
+
+def test_the_radar_ending_cruise_counts_as_a_race_fault(roots):
+  # Route ff7df7d6f9c3403b/00000043: cruise still on, the radar drops CRZ_AVAILABLE, no pedal. A brake that ends
+  # cruise, and the availability falling after it, is the driver's.
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "00000030--abcdef0123"
+  segment(roots, route, 0)
+
+  def cruise(i):
+    if i < 20:
+      return True, True, False
+    if i < 40:
+      return i < 23, i < 20 or i >= 35, False   # the radar's: available goes first, at 2.0 s, back at 3.5 s
+    if i < 60:
+      return True, True, False
+    return False, i < 62, 60 <= i < 65          # the driver's: braking at 6.0 s
+  race_qlog(roots / f"{route}--0", 10**12, cruise=cruise)
+  assert drive_summary.step(10)
+  s = drive_summary.load(route)
+  assert s["radar_ended"] == 1 and s["faults"] == {"accFaulted": 1}
+  assert drive_summary.text(s) == "2 faults"
+  [rep] = reports("race")
+  body = rep["body"]
+  assert body["race_faults"] == 2 and body["radar_ended"] == 1
+  assert body["faults"] == {"accFaulted": 1, "radarEndedCruise": 1}
+  assert body["fault_times"] == [["radarEndedCruise", 2.0], ["accFaulted", 8.0]]
 
 
 def test_a_drive_without_the_race_queues_nothing_and_old_summaries_are_read_again(roots):
@@ -448,22 +476,23 @@ def test_a_trim_that_never_learned_has_no_convergence():
 
 def test_a_feature_version_rise_rereads_only_the_drives_it_claims(roots):
   """Summaries from before versions: angle and lateral are new, so each drive's first qlog is read up to carParams.
-  A Toyota is claimed by neither and keeps its counts; the Mazda is reread for lateral alone, the race not reported
-  again."""
+  A Toyota is claimed by neither and keeps its counts; the Mazda is reread for lateral and, since race 2 counts the
+  radar ending cruise, reported again for the race."""
   from openpilot.sunnypilot.zoomlink import drive_summary
   old = {"faults": {"accFaulted": 1}, "alerts": {}, "race": True, "m": 1, "segments": 1}
-  assert drive_summary.stale(old) == [drive_summary.angle_report.Angle, drive_summary.lateral_report.Lateral]
+  assert drive_summary.stale(old) == [drive_summary.race_snapshot.Race, drive_summary.angle_report.Angle,
+                                      drive_summary.lateral_report.Lateral]
   toyota, mazda = "00000031--abcdef0123", "00000032--abcdef0123"
   for route, brand in ((toyota, "toyota"), (mazda, "mazda")):
     segment(roots, route, 0)
     race_qlog(roots / f"{route}--0", 10**12, brand=brand)
     outbox.write(drive_summary.path(route), old)
   assert drive_summary.step(10) and drive_summary.step(10)
-  assert drive_summary.load(toyota) == old | {"v": drive_summary.versions(), "angle": False, "lateral": False, "bookmarks": 0,
-                                         "start": None}
+  assert drive_summary.load(toyota) == old | {"v": drive_summary.versions(), "race": False, "angle": False, "lateral": False,
+                                         "bookmarks": 0, "start": None}
   s = drive_summary.load(mazda)
   assert s["lateral"] and s["race"] and s["v"] == drive_summary.versions()
-  assert [r["kind"] for r in reports()] == ["lateral"] and not drive_summary.step(10)
+  assert sorted(r["kind"] for r in reports()) == ["lateral", "race"] and not drive_summary.step(10)
 
 
 def test_a_lateral_drive_reports_steering_against_its_limits(roots):
