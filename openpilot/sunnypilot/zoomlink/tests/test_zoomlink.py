@@ -202,7 +202,7 @@ def test_drive_summary_counts_each_alert_as_it_comes_on(roots):
   assert drive_summary.text(s) == "2 faults, 2 alerts"
   assert not drive_summary.step(10)     # read once
   [row] = view.rows()
-  assert row.issues == "2 faults, 2 alerts" and "2 faults" in view.tizi_title(row, row.start.date())
+  assert row.issues == "2 faults, 2 alerts" and "2 faults" in view.tizi_title(row)
 
 
 def test_drive_summary_waits_for_a_finished_drive_and_a_clean_one_says_nothing(roots):
@@ -412,7 +412,8 @@ def test_a_feature_version_rise_rereads_only_the_drives_it_claims(roots):
     race_qlog(roots / f"{route}--0", 10**12, brand=brand)
     outbox.write(drive_summary.path(route), old)
   assert drive_summary.step(10) and drive_summary.step(10)
-  assert drive_summary.load(toyota) == old | {"v": drive_summary.versions(), "angle": False, "lateral": False}
+  assert drive_summary.load(toyota) == old | {"v": drive_summary.versions(), "angle": False, "lateral": False, "bookmarks": 0,
+                                         "start": None}
   s = drive_summary.load(mazda)
   assert s["lateral"] and s["race"] and s["v"] == drive_summary.versions()
   assert [r["kind"] for r in reports()] == ["lateral"] and not drive_summary.step(10)
@@ -452,3 +453,59 @@ def test_a_lateral_drive_reports_steering_against_its_limits(roots):
                               "flags": ["alert", "pressed", "sat"], "tq": 150, "end": "driver"}]
   [rep] = reports("lateral")
   assert rep["body"]["episode_count"] == 1 and rep["body"]["lat_m"] == 118 and rep["body"]["cells"] == lat["cells"]
+
+
+def bookmark_qlog(seg_dir, t0, wall_s, bookmarks):
+  """initData with the clock at wall_s (0: not set), a selfdriveState, and this many userBookmarks, 1 s apart."""
+  from openpilot.cereal import messaging
+  init = messaging.new_message("initData")
+  init.initData.wallTimeNanos = wall_s * 10**9
+  msgs = [(t0, messaging.new_message("selfdriveState")), (t0 + 10**9, init)]
+  for i in range(bookmarks):
+    msgs.append((t0 + (i + 2) * 10**9, messaging.new_message("userBookmark")))
+  write_qlog(seg_dir, msgs)
+
+
+def test_a_drive_counts_its_bookmarks_and_starts_at_its_first_set_clock(roots):
+  """The first segment's clock was not set yet: the start comes from the second, wound back to the first message."""
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "00000034--abcdef0123"
+  segment(roots, route, 0)
+  segment(roots, route, 1)
+  bookmark_qlog(roots / f"{route}--0", 10**12, 0, 2)
+  bookmark_qlog(roots / f"{route}--1", 10**12 + 60 * 10**9, 1_780_000_000, 1)
+  assert drive_summary.step(10)
+  s = drive_summary.load(route)
+  assert s["bookmarks"] == 3 and s["start"] == 1_780_000_000 - 61
+  assert drive_summary.text(s) == "3 bookmarks"
+  [row] = view.rows()
+  assert row.start.timestamp() == 1_780_000_000 - 61 and row.issues == "3 bookmarks"
+
+
+def test_summaries_from_before_bookmarks_are_read_again_once(roots):
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "00000035--abcdef0123"
+  segment(roots, route, 0)
+  bookmark_qlog(roots / f"{route}--0", 10**12, 1_780_000_000, 1)
+  old = {"faults": {}, "alerts": {}, "segments": 1, "v": {F.NAME: F.VERSION for F in drive_summary.FEATURES}}
+  outbox.write(drive_summary.path(route), old)
+  assert drive_summary.stale(old) == []
+  assert drive_summary.step(10) and not drive_summary.step(10)
+  s = drive_summary.load(route)
+  assert s == old | {"v": drive_summary.versions(), "bookmarks": 1, "start": 1_780_000_000 - 1}
+  assert not reports()
+
+
+def test_times_show_in_the_zone_the_server_sent(roots):
+  import datetime
+  from openpilot.sunnypilot.zoomlink import drive_summary, local_time
+  route = "00000036--abcdef0123"
+  segment(roots, route, 0)
+  bookmark_qlog(roots / f"{route}--0", 10**12, 1_780_000_000 + 1, 0)   # 2026-05-28 20:26:40 UTC
+  drive_summary.step(10)
+  assert local_time.zone() == local_time.UTC and view.rows()[0].clock() == "8:26 pm"
+  assert not local_time.save("Not/AZone") and not local_time.save(None) and not local_time.save("../../etc/passwd")
+  assert local_time.save("America/Los_Angeles") and not local_time.save("America/Los_Angeles")
+  [row] = view.rows()
+  assert row.clock() == "1:26 pm" and row.start.utcoffset() == datetime.timedelta(hours=-7)
+  assert row.start.tzinfo == local_time.zone()

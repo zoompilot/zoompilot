@@ -5,13 +5,14 @@ This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
 What the "send a drive" pages show, without any UI: one row per drive on the device, newest first, and whether it
-was picked. The tizi and mici pages only draw these, through one DriveList each.
+was picked. The tizi and mici pages only draw these, through one DriveList each. Times are in the user's zone
+(local_time), and so is "today".
 """
 import datetime
 import time
 from dataclasses import dataclass
 
-from openpilot.sunnypilot.zoomlink import drive_summary, drives, outbox
+from openpilot.sunnypilot.zoomlink import drive_summary, drives, local_time, outbox
 
 MAX_ROWS = 60
 REFRESH_S = 1.0
@@ -24,10 +25,10 @@ class Row:
   minutes: int
   state: str        # "new", "sending" or "sent"
   pct: int          # of segments sent, while sending
-  issues: str = ""  # "2 faults, 5 alerts", empty when clean or not read yet
+  issues: str = ""  # "1 bookmark, 2 faults, 5 alerts", empty when there are none or it is not read yet
 
-  def day(self, today: datetime.date) -> str:
-    d = self.start.date()
+  def day(self) -> str:
+    d, today = self.start.date(), datetime.datetime.now(self.start.tzinfo).date()
     if d == today:
       return "today"
     if d == today - datetime.timedelta(days=1):
@@ -40,6 +41,7 @@ class Row:
 
 def rows(log_root: str | None = None) -> list[Row]:
   sending, sent = outbox.picked()
+  tz = local_time.zone()
   out = []
   for d in drives.list_drives(MAX_ROWS, log_root):
     state, pct = "new", 0
@@ -49,8 +51,9 @@ def rows(log_root: str | None = None) -> list[Row]:
       pct = int(100 * len(item.get("done", [])) / max(1, item.get("total") or len(d.segments)))
     elif d.route in sent:
       state = "sent"
-    out.append(Row(d.route, datetime.datetime.fromtimestamp(d.start), len(d.segments), state, pct,
-                   drive_summary.text(drive_summary.load(d.route))))
+    s = drive_summary.load(d.route)
+    start = (s or {}).get("start") or d.start   # the folder's time until the drive is read: off by up to a minute
+    out.append(Row(d.route, datetime.datetime.fromtimestamp(start, tz), len(d.segments), state, pct, drive_summary.text(s)))
   return out
 
 
@@ -83,17 +86,17 @@ class DriveList:
 
 
 # mici: the card's subtitle
-def mici_subtitle(r: Row, today: datetime.date) -> str:
+def mici_subtitle(r: Row) -> str:
   if r.state == "sending":
     return f"sending {r.pct}%"
   if r.state == "sent":
-    return f"{r.day(today)}, sent"
-  return f"{r.day(today)}, {r.minutes} min" + (f"\n{r.issues}" if r.issues else "")
+    return f"{r.day()}, sent"
+  return f"{r.day()}, {r.minutes} min" + (f"\n{r.issues}" if r.issues else "")
 
 
 # tizi: the row's title and button
-def tizi_title(r: Row, today: datetime.date) -> str:
-  return f"{r.day(today).capitalize()} {r.start.strftime('%-I:%M %p')}, {r.minutes} min" + (f", {r.issues}" if r.issues else "")
+def tizi_title(r: Row) -> str:
+  return f"{r.day().capitalize()} {r.start.strftime('%-I:%M %p')}, {r.minutes} min" + (f", {r.issues}" if r.issues else "")
 
 
 def tizi_button(r: Row) -> str:
@@ -105,5 +108,5 @@ def megabytes(r: Row) -> int:
   return round(drives.size(r.route) / 1e6)
 
 
-def confirm_text(r: Row, today: datetime.date) -> str:
-  return f"{r.day(today)} {r.clock()}, {r.minutes} min, {megabytes(r)} MB"
+def confirm_text(r: Row) -> str:
+  return f"{r.day()} {r.clock()}, {r.minutes} min, {megabytes(r)} MB"

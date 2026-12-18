@@ -7,8 +7,6 @@ See the LICENSE.md file in the root directory for more details.
 Settings > Cloud on the tizi (comma 3X): everything that leaves the device in one panel. Send a Drive (zoomlink),
 sunnylink and Firehose open as pages inside it with a Back button, and the support name a user gives on Discord.
 """
-import datetime
-
 import raylib_nb as rl
 
 from openpilot.selfdrive.ui.layouts.settings.firehose import FirehoseLayout
@@ -42,8 +40,7 @@ class DrivesPage(Widget):
   def _refresh(self, force: bool = False):
     if not self._drives.poll(force):
       return
-    today = datetime.date.today()
-    self._labels = {route: (view.tizi_title(r, today), tr(view.tizi_button(r))) for route, r in self._drives.rows.items()}
+    self._labels = {route: (view.tizi_title(r), tr(view.tizi_button(r))) for route, r in self._drives.rows.items()}
     if self._drives.changed:
       self._scroller._items.clear()
       for route in self._drives.rows:
@@ -61,7 +58,7 @@ class DrivesPage(Widget):
         outbox.send_drive(route)
         self._refresh(force=True)
 
-    text = "<h1>" + tr("Send this drive to zoompilot?") + "</h1><p>" + view.confirm_text(r, datetime.date.today()) + "</p><p>" + \
+    text = "<h1>" + tr("Send this drive to zoompilot?") + "</h1><p>" + view.confirm_text(r) + "</p><p>" + \
            tr("Drive logs include your car's VIN and where you drove.") + "</p>"
     gui_app.push_widget(ConfirmDialog(text, tr("Send"), rich=True, callback=done))
 

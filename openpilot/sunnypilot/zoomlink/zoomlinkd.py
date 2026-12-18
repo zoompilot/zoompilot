@@ -8,7 +8,8 @@ See the LICENSE.md file in the root directory for more details.
 zoomlinkd: sends to zoompilot's server whenever there is a connection.
 
 - check-in: right after boot, again when the car fingerprint changes, then as often as the server says (daily).
-  It carries the version, device and car, which is how the install base is counted.
+  It carries the version, device and car, which is how the install base is counted. The reply carries the user's
+  time zone (local_time).
 - the outbox: reports first, then the segments of the drives users picked, one request at a time.
 
 It never touches anything the car needs. A failed request just waits and tries again; the server can tell it to
@@ -24,7 +25,7 @@ from openpilot.common.hardware import HARDWARE
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.version import get_build_metadata
-from openpilot.sunnypilot.zoomlink import drive_summary, drives, fingerprint, identity, outbox
+from openpilot.sunnypilot.zoomlink import drive_summary, drives, fingerprint, identity, local_time, outbox
 from openpilot.sunnypilot.zoomlink.api import ZoomlinkApi
 from openpilot.sunnypilot.zoomlink.view import MAX_ROWS
 
@@ -134,6 +135,8 @@ def main() -> None:
         last_checkin, sent_hash = now, fp_hash
         enabled = bool(resp.get("enabled", True))
         interval = int(resp.get("checkin_interval_s", interval))
+        if local_time.save(tz := resp.get("timezone")):
+          cloudlog.info(f"zoomlink: time zone {tz}")
 
       if enabled:   # one request per pass, so a new check-in is never stuck behind a long drive
         send = {True: send_report, False: send_drive_segment}

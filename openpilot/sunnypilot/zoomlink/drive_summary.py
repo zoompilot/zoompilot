@@ -4,10 +4,12 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-How many faults and alerts a drive had, for the "send a drive" list and the drive's report. Read once from a
+How many faults, alerts and bookmarks a drive had, and when it started, for the "send a drive" list and the drive's
+report. Read once from a
 finished drive's qlogs (selfdriveState at 10 Hz there) and kept in <zoomlink root>/routes/<route>.json: a finished
 drive never changes. An alert counts when it comes on: alertType is "<event>/<event type>", so a fault is an alert of
-a disengaging type (they show only while engaged) and an alert is a warning.
+a disengaging type (they show only while engaged) and an alert is a warning. A bookmark is one userBookmark message
+(one per press). The start is the first set clock in the drive's initData, wound back to its first message.
 
 On a drive a feature claims from carParams (race_snapshot.Race: Mazda's radar race; angle_report.Angle: the angle EPS
 firmware; lateral_report.Lateral: a Mazda's steering against its limits) the same pass also measures the drive
@@ -28,8 +30,9 @@ QLOG = "qlog.zst"
 FAULT_TYPES = (ET.IMMEDIATE_DISABLE, ET.SOFT_DISABLE)
 ALERT_TYPES = (ET.WARNING,)
 MAX_GAP_NS = 1_000_000_000  # carState gaps longer than this (a missing segment) add no distance
-BASE = ("selfdriveState", "carParams")
-MEASURE = ("carState", "carControl", "initData")
+BASE = ("selfdriveState", "carParams", "userBookmark", "initData")
+MEASURE = ("carState", "carControl")
+BASE_VERSION = 2   # 2: bookmarks and the start on every drive
 FEATURES = (race_snapshot.Race, angle_report.Angle, lateral_report.Lateral)
 
 _loaded: dict[str, dict] = {}     # finished drives' summaries, read once per process
@@ -45,15 +48,18 @@ def path(route: str) -> str:
 
 
 def count(qlogs: list[str], features=FEATURES) -> tuple[dict, list]:
-  """Over the qlogs in order (an unreadable one is skipped): ({"faults": {event: n}, "alerts": {event: n}, "v", and
-  per feature whether the drive was one}, the features that claimed it). On a claimed drive the summary also has the
-  distance in m driven ("m"), with openpilot's longitudinal ("long_m") and lateral ("lat_m") active, "fault_times":
-  [[event, s into the drive]], the build and start time from initData, and each feature's own fields."""
+  """Over the qlogs in order (an unreadable one is skipped): ({"faults": {event: n}, "alerts": {event: n},
+  "bookmarks": n, "start": unix s or None (the clock was never set), "v", and per feature whether the drive was one}, the
+  features that claimed it). On a claimed drive the summary also has the distance in m driven ("m"), with openpilot's
+  longitudinal ("long_m") and lateral ("lat_m") active, "fault_times": [[event, s into the drive]], the build from
+  initData, and each feature's own fields."""
   faults: dict[str, int] = {}
   alerts: dict[str, int] = {}
   fault_times: list[list] = []
   dist = dict.fromkeys(("m", "long_m", "lat_m"), 0.)
   info: dict = {}
+  bookmarks = 0
+  start: int | None = None
   drive = Drive()
   feats = [F(drive) for F in features]
   active: list | None = None          # unknown until carParams: measured meanwhile, then only on a claimed drive
@@ -95,16 +101,19 @@ def count(qlogs: list[str], features=FEATURES) -> tuple[dict, list]:
           last_cs = mono
         elif w == "carControl":
           drive.long_active, drive.lat_active = e.carControl.longActive, e.carControl.latActive
-        elif w == "initData":
-          info = {"git_commit": e.initData.gitCommit[:10], "git_branch": e.initData.gitBranch}
-          if e.initData.wallTimeNanos > 1_600_000_000 * 10**9:   # a set clock
-            info["start"] = e.initData.wallTimeNanos // 10**9
+        elif w == "userBookmark":
+          bookmarks += 1
+        elif w == "initData":   # one per segment: the build from the first, the start from the first set clock
+          info = info or {"git_commit": e.initData.gitCommit[:10], "git_branch": e.initData.gitBranch}
+          if start is None and e.initData.wallTimeNanos > 1_600_000_000 * 10**9:
+            start = (e.initData.wallTimeNanos - (mono - t0)) // 10**9
         for f in subs.get(w, ()):
           f.on_msg(e, (mono - t0) * 1e-9)
     except Exception:
       continue    # a cut-off or corrupt segment: the rest still counts
   active = active or []
-  summary = {"faults": faults, "alerts": alerts, "v": versions(), **{f.NAME: f in active for f in feats}}
+  summary = {"faults": faults, "alerts": alerts, "bookmarks": bookmarks, "start": start, "v": versions(),
+             **{f.NAME: f in active for f in feats}}
   if active:
     summary |= {k: round(v) for k, v in dist.items()} | info | {"fault_times": fault_times}
     for f in active:
@@ -122,7 +131,8 @@ def _subscribers(feats) -> dict[str, list]:
 
 
 def versions(features=FEATURES) -> dict:
-  return {F.NAME: F.VERSION for F in features}
+  return {"base": BASE_VERSION, **{F.NAME: F.VERSION for F in features}}
+
 
 
 def stale(old: dict) -> list:
@@ -156,8 +166,8 @@ def load(route: str) -> dict | None:
 
 
 def step(limit: int, log_root: str | None = None, onroad=lambda: False) -> bool:
-  """Summarize the newest finished drive that has none yet, or whose summary predates a feature's version. True when
-  it wrote one. Run offroad only: the qlogs of an hour's drive take a few seconds of CPU; onroad() stops a feature's
+  """Summarize the newest finished drive that has none yet, or whose summary predates a feature's version or
+  BASE_VERSION. True when it wrote one. Run offroad only: the qlogs of an hour's drive take a few seconds of CPU; onroad() stops a feature's
   rlog reads once the car starts."""
   global _idle_mtime
   log_root = log_root or Paths.log_root()
@@ -171,15 +181,19 @@ def step(limit: int, log_root: str | None = None, onroad=lambda: False) -> bool:
   for d in drives.list_drives(limit, log_root):
     old = load(d.route)
     todo = FEATURES if old is None else stale(old)
-    if not todo:
+    rebase = old is not None and (old.get("v") or {}).get("base", 1) < BASE_VERSION
+    if not todo and not rebase:
       continue
     qlogs = finished(d.route, log_root)
     if qlogs is None:
       pending = True
       continue
-    if old is not None and (not qlogs or not claimed(qlogs[0], todo)):
-      # an older summary keeps its counts: its qlogs are gone, or no feature that rose claims the drive
+    if old is not None and (not qlogs or not todo or not claimed(qlogs[0], todo)):
+      # an older summary keeps its feature fields: its qlogs are gone, or no feature that rose claims the drive. Its
+      # base counts are read again while the qlogs are there, without the features' costlier messages
       s = old | {"v": versions(), **{F.NAME: False for F in todo}}
+      if rebase and qlogs:
+        s |= count(qlogs, ())[0]
     else:
       s, active = count(qlogs)
       s["segments"] = len(qlogs)
@@ -199,10 +213,12 @@ def _plural(n: int, word: str) -> str:
 
 
 def text(s: dict | None) -> str:
-  """'2 faults, 5 alerts'; empty for a clean drive or one not read yet."""
+  """'1 bookmark, 2 faults, 5 alerts'; empty for a clean drive or one not read yet."""
   if not s:
     return ""
   parts = []
+  if n := s.get("bookmarks"):
+    parts.append(_plural(n, "bookmark"))
   if n := sum((s.get("faults") or {}).values()):
     parts.append(_plural(n, "fault"))
   if n := sum((s.get("alerts") or {}).values()):

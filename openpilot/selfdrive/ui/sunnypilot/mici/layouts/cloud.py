@@ -7,7 +7,6 @@ See the LICENSE.md file in the root directory for more details.
 Settings > cloud on the mici (comma 4): send a drive (zoomlink), sunnylink and firehose in one place, and the support
 name a user gives on Discord. The drive list and send page draw sunnypilot/zoomlink/view.py, as the tizi does.
 """
-import datetime
 import time
 
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton
@@ -21,14 +20,12 @@ from openpilot.system.ui.widgets.scroller import NavScroller
 class SendDrivePageMici(NavScroller):
   def __init__(self, row: view.Row, back_to: Widget):
     super().__init__()
-    today = datetime.date.today()
-
     def send():
       outbox.send_drive(row.route)
       gui_app.pop_widgets_to(back_to)
 
     self._scroller.add_widgets([
-      GreyBigButton(row.clock(), f"{row.day(today)}\n{row.minutes} min, {view.megabytes(row)} MB"),
+      GreyBigButton(row.clock(), f"{row.day()}\n{row.minutes} min, {view.megabytes(row)} MB"),
       GreyBigButton("", tr("includes your VIN\nand where you drove")),
       BigConfirmationCircleButton(tr("send\ndrive"), gui_app.texture("icons_mici/setup/driver_monitoring/dm_check.png", 64, 64), send),
     ])
@@ -57,11 +54,10 @@ class DrivesLayoutMici(NavScroller):
         self._cards[route] = card
       self._scroller._items.clear()
       self._scroller.add_widgets(list(self._cards.values()) or [self._empty])
-    today = datetime.date.today()
     for route, card in self._cards.items():
       r = self._drives.rows[route]
       card.set_text(r.clock())
-      card.set_value(view.mici_subtitle(r, today))
+      card.set_value(view.mici_subtitle(r))
 
   def _open(self, route: str):
     if self._drives.is_new(route):
