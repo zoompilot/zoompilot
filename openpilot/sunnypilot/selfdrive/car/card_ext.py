@@ -118,6 +118,8 @@ class CardExt:
     CS_SP.zoompilot.stockGapBars = int(getattr(self.car_state, "gap_bars", 0))
     # the EPS re-arming after the car's lane keep came back on, on the brands that track it
     CS_SP.zoompilot.lkasArming = bool(getattr(self.car_state, "lkas_arming", False))
+    # the car's own key-off, on the brands whose carstate reads one
+    CS_SP.zoompilot.keyOff = bool(getattr(self.car_state, "key_off", False))
     # an angle EPS's state, on the brands whose carstate has one
     fill_angle_eps(CS_SP.zoompilot.angleEps, self.car_state, self.controller)
     # the PCM's coast line, on the brands whose carstate models it (logged only)

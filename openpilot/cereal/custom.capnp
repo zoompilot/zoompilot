@@ -739,6 +739,9 @@ struct CarStateZP @0xc879af11c43cb400 {
   # Why the radar race's monitor (Mazda carstate update_race) says the race is lost, while it does: the PCM's
   # radar-cruise inhibit, its echo showing the radar's command, or a frozen echo. none otherwise and on other cars.
   raceLost @9 :RaceLost;
+  # The car has reported key-off (Mazda: 0x9E left the run state), ahead of panda's ignitionCan
+  # sample. Nothing raised from then until the device is offroad is a fault: selfdrived drops it.
+  keyOff @10 :Bool;
 
   struct CoastModel {
     # a known gear: the line below means something
