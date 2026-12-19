@@ -243,6 +243,20 @@ def test_a_first_drive_starts_from_where_that_part_has_read_on_other_cars(report
   assert link.params.get(SEED_KEY) == BURST << 16
 
 
+def test_a_pcm_that_reads_anew_at_every_power_up_waits_every_drive(reports):
+  # the SHBT-188K2-F read 6.7 ms after 0xFD on one drive and 13.8 on the next: the last drive's read is not handed over,
+  # so the drive waits and its first answer is the hold's
+  stored = {**RECORD, "pcm": "SHBT-188K2-F", "phase": 6710, "lo": 6506, "width": 409, "drives": 2}
+  link = Link(pcm=b"SHBT-188K2-F", **{STORE_KEY: stored})
+  assert SEED_KEY not in link.params.values
+  assert link.step(telemetry(NEEDED)) == (True, True)
+  assert link.read.state == "waiting"
+  assert link.step(telemetry(DONE, MEASURED, TIMED, phase=13837, lo=13705, width=264, seen=1)) == (False, False)
+  assert link.read.state == "measured"
+  assert link.params.get(STORE_KEY)["phase"] == 13837   # still kept and reported, for what the last drive found
+  assert reports[-1][1]["was"] == stored
+
+
 def test_another_pcms_read_is_not_this_cars():
   link = Link(**{STORE_KEY: {**RECORD, "pcm": "PXM7-188K2-E"}, SEED_KEY: 5})
   assert SEED_KEY not in link.params.values

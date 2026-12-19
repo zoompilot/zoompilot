@@ -6,6 +6,7 @@ zoompilot v2026.12.19
   * A stopped car stays stopped if openpilot disengages while the radar is still in ACC.
   * One bus error no longer pauses Radar Active.
   * Radar Active verified on PYKB PCMs.
+  * Radar Active calibrates fresh every drive on SHBT PCMs (Mazda6 diesel), since they move their timing each start.
 * Mazda alpha longitudinal: dash bars 2 and 3 are both standard personality now, 4 is relaxed.
 * Mazda angle steering EPS firmware (experimental)
   * Flashes angle EPS V5.2: holds lane center better at highway speeds.

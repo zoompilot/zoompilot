@@ -25,6 +25,7 @@ The PCM may place its read anew at power-up, so every drive measures. This is ca
 
 - a part every measurement in the fleet has put at one read starts a car's first drive from there (PART_READS): the
   drive still waits for its own measurement, but one that gives up leaves the hold where that part reads, not on the burst
+- a part whose read moves at every power-up (FRESH_PCMS) is handed nothing: each drive waits for its own measurement
 
 It fails open. A panda that does not report the measurement (older firmware, no telemetry) or that gave up on it
 races as it did before, on the burst's hold and the echo's backstop (panda race_read.h).
@@ -50,6 +51,10 @@ EVERY_PCMS = ("PX2H-188K2", "PX2D-188K2", "PW8G-188K2")
 # measured (drives 0). A PX2G places its read anew at power-up (burst on 17 measurements, 9 ms before 0xFD on 4), and
 # the burst is where any part starts anyway.
 PART_READS = {"PXFG-188K2": 15984, "PXM7-188K2": 15984, "PX2K-188K2": 15984, "PYKB-188K2": 5984}
+# Parts that place their read anew at every power-up, on any whole ms against 0xFD and none of the slot's reads
+# (SHBT-188K2-F, the SH07-188K2-W code: mazda_re modules/pcm/race_vs_pcm_SHBT.md; 6.7 ms after 0xFD on one drive, 13.8
+# on the next). A stored read is not this drive's, and handed over it holds back the drive's own until a second stop.
+FRESH_PCMS = ("SHBT-188K2",)
 PART_WIDTH = 600      # held for as widely as a seed may be
 SAME_US = 1500        # two timed reads this close count as one read measured again (drives in a row, for the report)
 PERIOD_US = 20000     # the radar's frame
@@ -136,10 +141,13 @@ class RaceRead:
     stored = self.stored
     # by its part number, whatever read an older drive stored, unless the car has lost a race under Every
     self.listed = self.pcm is not None and self.pcm.startswith(EVERY_PCMS) and not (stored or {}).get("lost")
-    seed = {"kind": READ_EVERY, "phase": 0} if self.listed else stored
-    if seed is None and self.pcm is not None:
+    if self.listed:
+      seed = {"kind": READ_EVERY, "phase": 0}
+    elif self.pcm is None or self.pcm.startswith(FRESH_PCMS):
+      seed = None
+    else:
       phase = next((at for part, at in PART_READS.items() if self.pcm.startswith(part)), None)
-      seed = None if phase is None else {"kind": READ_TIMED, "phase": phase, "width": PART_WIDTH, "drives": 0}
+      seed = stored or (None if phase is None else {"kind": READ_TIMED, "phase": phase, "width": PART_WIDTH, "drives": 0})
     # raced on before this drive has measured: any read but one kept from a lost race (drives 0)
     self.trusted = seed is not None and seed.get("drives", 1) > 0
     if seed is not None:
