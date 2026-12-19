@@ -30,7 +30,6 @@ class DesireHelper:
     self.alc = AutoLaneChangeController(self)
     self.lane_turn_controller = LaneTurnController(self)
     self.lane_turn_direction = TurnDirection.none
-    self.turn_frames = 0
     self.turn_repulse = 98
 
   @staticmethod
@@ -46,7 +45,9 @@ class DesireHelper:
 
     # Lane turn controller update
     self.lane_turn_controller.update_lane_turn(blindspot_left=carstate.leftBlindspot, blindspot_right=carstate.rightBlindspot,
-                                               left_blinker=carstate.leftBlinker, right_blinker=carstate.rightBlinker, v_ego=v_ego)
+                                               left_blinker=carstate.leftBlinker, right_blinker=carstate.rightBlinker, v_ego=v_ego,
+                                               steering_pressed=lateral_active and carstate.steeringPressed,
+                                               steering_torque=carstate.steeringTorque, steering_angle_deg=carstate.steeringAngleDeg)
     self.lane_turn_direction = self.lane_turn_controller.get_turn_direction()
 
     # only count steering presses that start after engaging
@@ -104,10 +105,9 @@ class DesireHelper:
     self.prev_one_blinker = one_blinker and lateral_active
 
     if self.lane_turn_direction != TurnDirection.none:
-      self.turn_frames += 1
-      self.desire = TURN_DESIRES[self.lane_turn_direction] if self.turn_frames % self.turn_repulse else log.Desire.none
+      renew = self.lane_turn_controller.guard.renew(self.turn_repulse)
+      self.desire = log.Desire.none if renew else TURN_DESIRES[self.lane_turn_direction]
     else:
-      self.turn_frames = 0
       self.desire = log.Desire.none
       if self.lane_change_state == LaneChangeState.laneChangeStarting:
         if self.lane_change_direction == LaneChangeDirection.left:
