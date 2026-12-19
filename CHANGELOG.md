@@ -1,3 +1,17 @@
+zoompilot v2026.12.19
+=====================
+* Mazda alpha longitudinal, Radar Active
+  * Fewer cruise faults, including the radar dropping cruise on PW67 PCMs.
+  * Tapping the gas at a stop no longer creeps toward the car ahead. It brakes right away.
+  * A stopped car stays stopped if openpilot disengages while the radar is still in ACC.
+  * One bus error no longer pauses Radar Active.
+  * Radar Active verified on PYKB PCMs.
+* Mazda alpha longitudinal: dash bars 2 and 3 are both standard personality now, 4 is relaxed.
+* Mazda angle steering EPS firmware (experimental)
+  * Flashes angle EPS V5.2: holds lane center better at highway speeds.
+  * Fewer false "not steering" alerts.
+* Cloud: drive list shows your local time and counts bookmarks.
+
 zoompilot v2026.12.17
 =====================
 * Mazda alpha longitudinal
