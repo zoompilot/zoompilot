@@ -52,9 +52,10 @@ EVERY_PCMS = ("PX2H-188K2", "PX2D-188K2", "PW8G-188K2")
 # the burst is where any part starts anyway.
 PART_READS = {"PXFG-188K2": 15984, "PXM7-188K2": 15984, "PX2K-188K2": 15984, "PYKB-188K2": 5984}
 # Parts that place their read anew at every power-up, on any whole ms against 0xFD and none of the slot's reads
-# (SHBT-188K2-F, the SH07-188K2-W code: mazda_re modules/pcm/race_vs_pcm_SHBT.md; 6.7 ms after 0xFD on one drive, 13.8
-# on the next). A stored read is not this drive's, and handed over it holds back the drive's own until a second stop.
-FRESH_PCMS = ("SHBT-188K2",)
+# (SHBT-188K2-F, the SH07-188K2-W code, which SH08-188K2-W shares: mazda_re modules/pcm/race_vs_pcm_SHBT.md; 6.7 ms
+# after 0xFD on one drive, 13.8 on the next). A stored read is not this drive's, and handed over it holds back the
+# drive's own until a second stop.
+FRESH_PCMS = ("SHBT-188K2", "SH07-188K2", "SH08-188K2")
 PART_WIDTH = 600      # held for as widely as a seed may be
 SAME_US = 1500        # two timed reads this close count as one read measured again (drives in a row, for the report)
 PERIOD_US = 20000     # the radar's frame

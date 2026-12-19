@@ -257,6 +257,12 @@ def test_a_pcm_that_reads_anew_at_every_power_up_waits_every_drive(reports):
   assert reports[-1][1]["was"] == stored
 
 
+def test_the_pcms_on_the_same_code_are_handed_nothing_either():
+  for pcm in ("SH07-188K2-W", "SH08-188K2-W"):
+    link = Link(pcm=pcm.encode(), **{STORE_KEY: {**RECORD, "pcm": pcm, "phase": 6710, "drives": 2}})
+    assert SEED_KEY not in link.params.values
+
+
 def test_another_pcms_read_is_not_this_cars():
   link = Link(**{STORE_KEY: {**RECORD, "pcm": "PXM7-188K2-E"}, SEED_KEY: 5})
   assert SEED_KEY not in link.params.values
