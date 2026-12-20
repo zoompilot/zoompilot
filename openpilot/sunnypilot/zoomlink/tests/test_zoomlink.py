@@ -316,7 +316,14 @@ def test_the_radar_ending_cruise_counts_as_a_race_fault(roots):
   assert body["fault_times"] == [["radarEndedCruise", 2.0], ["accFaulted", 8.0]]
 
 
-def test_a_drive_without_the_race_queues_nothing_and_old_summaries_are_read_again(roots):
+@pytest.fixture
+def mazda_features(monkeypatch):
+  """Only the features a Mazda claims: lane_turn claims every car, so with it no drive goes unclaimed."""
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  monkeypatch.setattr(drive_summary, "FEATURES", tuple(F for F in drive_summary.FEATURES if F.NAME != "lane_turn"))
+
+
+def test_a_drive_without_the_race_queues_nothing_and_old_summaries_are_read_again(roots, mazda_features):
   from openpilot.sunnypilot.zoomlink import drive_summary
   route = "0000002e--abcdef0123"
   segment(roots, route, 0)
@@ -474,7 +481,7 @@ def test_a_trim_that_never_learned_has_no_convergence():
   assert a.summary()["trim_converge_s"] == 0.
 
 
-def test_a_feature_version_rise_rereads_only_the_drives_it_claims(roots):
+def test_a_feature_version_rise_rereads_only_the_drives_it_claims(roots, mazda_features):
   """Summaries from before versions: angle and lateral are new, so each drive's first qlog is read up to carParams.
   A Toyota is claimed by neither and keeps its counts; the Mazda is reread for lateral and, since race 2 counts the
   radar ending cruise, reported again for the race."""
@@ -585,3 +592,146 @@ def test_times_show_in_the_zone_the_server_sent(roots):
   [row] = view.rows()
   assert row.clock() == "1:26 pm" and row.start.utcoffset() == datetime.timedelta(hours=-7)
   assert row.start.tzinfo == local_time.zone()
+
+
+def lane_turn_qlog(seg_dir, seconds, plan, on=True, car=lambda t: {}, brand="toyota"):
+  """A drive at 5 m/s with the car and controls at 10 Hz and the planner at 2 Hz. plan(t): the planner's (state,
+  direction, trigger, turn forecast, and optionally overridden), the desire sent, the big model running and the vision
+  curve control holding the speed; car(t): carState and controlsState fields off their defaults (pressed, torque, curvature, lat_active)."""
+  import json
+  from openpilot.cereal import messaging
+  t0 = 10**12
+  init = messaging.new_message("initData")
+  entries = {"LaneTurnDesire": b"1" if on else b"0", "LaneTurnValue": b"25.0",
+             "ModelManager_ActiveBundle": json.dumps({"displayName": "Small One"}).encode(),
+             "ModelManager_ActiveBundleChestnut": json.dumps({"displayName": "Big One"}).encode(), "DongleId": b"x"}
+  es = init.initData.params.init("entries", len(entries))
+  for e, (k, v) in zip(es, entries.items(), strict=True):
+    e.key, e.value = k, v
+  cp = messaging.new_message("carParams")
+  cp.carParams.brand = brand
+  msgs = [(t0, init), (t0, cp)]
+  for i in range(seconds * 10):
+    t, at = t0 + i * 100_000_000, i / 10
+    c = {"pressed": False, "torque": 0., "curvature": 0., "lat_active": True} | car(at)
+    cc = messaging.new_message("carControl")
+    cc.carControl.latActive = c["lat_active"]
+    cs = messaging.new_message("carState")
+    cs.carState.vEgo, cs.carState.steeringPressed, cs.carState.steeringTorque = 5., c["pressed"], c["torque"]
+    ctl = messaging.new_message("controlsState")
+    ctl.controlsState.curvature = c["curvature"]
+    msgs += [(t, cc), (t, cs), (t, ctl)]
+    if i % 5 == 0:
+      (state, direction, trigger, prob, *overridden), sent, big, vision = plan(at)
+      sp = messaging.new_message("modelDataV2SP")
+      sp.modelDataV2SP.laneTurnDirection = sent
+      lt = sp.modelDataV2SP.zoompilot.laneTurn
+      lt.state, lt.direction, lt.trigger, lt.turnProb, lt.overridden = state, direction, trigger, prob, any(overridden)
+      dm = messaging.new_message("drivingModelData")
+      dm.drivingModelData.big = big
+      lp = messaging.new_message("longitudinalPlanSP")
+      lp.longitudinalPlanSP.longitudinalPlanSource = "sccVision" if vision else "cruise"
+      msgs += [(t, dm), (t, lp), (t, sp)]
+  write_qlog(seg_dir, msgs)
+
+
+OFF = ("off", "none", "none", 0.)
+
+
+def test_a_lane_turn_drive_reports_its_turns_and_the_blinkers_that_were_none(roots):
+  """A left turn on the big model: the desire sent on arming at 2 s, the planner firing on the forecast at 6 s, the
+  turn starting at 8 s and half round by 10 s, with the desire sent on to 13 s and the vision control holding the speed
+  12-14 s;
+  the driver held against it for a second on the approach. Then a right blinker on the small model that was no turn."""
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "00000040--abcdef0123"
+  segment(roots, route, 0)
+
+  def plan(t):
+    if 2 <= t < 14:
+      p = ("done" if t >= 10 else "fired" if t >= 6 else "armed", "turnLeft", "forecast" if t >= 6 else "none", 0.7 if t >= 6 else 0.1)
+      return p, "turnLeft" if t < 13 else "none", True, 12 <= t < 14
+    if 20 <= t < 23:
+      return ("armed", "turnRight", "none", 0.), "turnRight", False, False
+    return OFF, "none", t < 15, False
+
+  def car(t):
+    return {"pressed": 3 <= t < 4, "torque": -120. if 3 <= t < 4 else 0., "curvature": -0.1 if 8.05 <= t < 12 else 0.}
+
+  lane_turn_qlog(roots / f"{route}--0", 30, plan, car=car)
+  assert drive_summary.step(10)
+  lt = drive_summary.load(route)["lane_turn"]
+  assert (lt["on"], lt["mph"], lt["model"], lt["big_model"], lt["episode_count"]) == (True, 20., "Small One", "Big One", 2)
+  assert lt["episodes"] == [
+    {"t": 2.0, "side": "L", "big": True, "kph": 18, "turn": True, "trig": "forecast", "plan_m": 10, "sent": True, "sent_m": 30,
+     "fight_s": 1.0, "peak": 0.7, "override": False, "after_s": 3.0, "vision_s": 2.0},
+    {"t": 20.0, "side": "R", "big": False, "kph": 18, "turn": False, "trig": "", "plan_m": None, "sent": True, "sent_m": None,
+     "fight_s": 0.0, "peak": 0.0, "override": False, "after_s": 0.0, "vision_s": 0.0}]
+  left, right = lt["groups"]["Lb"], lt["groups"]["Rs"]
+  assert (left["turns"], left["nonturns"], left["fought"], left["fight_s"], left["after_s"], left["vision_s"]) == (1, 0, 1, 1.0, 3.0, 2.0)
+  assert (left["trig"], left["plan"], left["sent"], left["peak"]) == ([1, 0], [0, 0, 1, 0, 0], [0, 0, 0, 0, 1], [0, 0, 0, 0, 1, 0])
+  assert (right["turns"], right["nonturns"], right["nt_sent"], right["nt_plan"], right["nt_peak"]) == (0, 1, 1, 0, [1, 0, 0, 0, 0, 0])
+  [rep] = reports("lane_turn")
+  assert rep["body"]["route"] == route and rep["body"]["groups"] == lt["groups"] and rep["body"]["bins"] == {"lead_m": [8, 15, 25],
+                                                                                                         "peak": [0.1, 0.25, 0.4, 0.6, 0.8]}
+
+
+def test_a_lane_turn_pulse_after_the_turn_started_counts_as_none(roots):
+  """The setting off: the planner fires only once the car is turning, and the driver's torque with the turn is no fight.
+  A waiting car fires at a stop and turns from it; a turn the driver's override held the desire back on."""
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  late, held = "00000041--abcdef0123", "00000042--abcdef0123"
+  segment(roots, late, 0)
+  segment(roots, held, 0)
+
+  def late_plan(t):
+    if 2 <= t < 9:
+      return ("done" if t >= 8 else "fired" if t >= 5 else "armed", "turnRight", "waiting" if t >= 5 else "none", 0.2), "none", False, False
+    return OFF, "none", False, False
+
+  lane_turn_qlog(roots / f"{late}--0", 12, late_plan, on=False,
+                 car=lambda t: {"pressed": 2 <= t < 4, "torque": -150., "curvature": 0.1 if 4 <= t < 8 else 0.})
+
+  def held_plan(t):
+    if 2 <= t < 10:
+      return ("done" if t >= 9 else "fired", "turnLeft", "forecast", 0.9, 3 <= t < 5), "turnLeft" if t < 3 or 5 <= t < 9 else "none", True, False
+    return OFF, "none", True, False
+
+  lane_turn_qlog(roots / f"{held}--0", 12, held_plan, car=lambda t: {"curvature": -0.1 if 6 <= t < 9 else 0.})
+  assert drive_summary.step(10) and drive_summary.step(10)
+  lt = drive_summary.load(late)["lane_turn"]
+  g = lt["groups"]["Rs"]
+  assert lt["on"] is False and (g["turns"], g["plan"], g["sent"], g["trig"], g["fought"], g["peak"]) == (1, [1, 0, 0, 0, 0], [0] * 5, [0, 0], 0,
+                                                                                                    [0, 1, 0, 0, 0, 0])
+  g = drive_summary.load(held)["lane_turn"]["groups"]["Lb"]
+  assert (g["turns"], g["overrides"], g["plan"], g["sent"]) == (1, 1, [0, 0, 0, 1, 0], [0, 0, 0, 1, 0])
+  assert len(reports("lane_turn")) == 2
+
+
+def test_a_drive_with_no_blinker_under_the_setting_sends_no_lane_turn_report(roots):
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "00000043--abcdef0123"
+  segment(roots, route, 0)
+  lane_turn_qlog(roots / f"{route}--0", 5, lambda t: (OFF, "none", False, False))
+  assert drive_summary.step(10)
+  lt = drive_summary.load(route)["lane_turn"]
+  assert lt["episode_count"] == 0 and lt["groups"] == {} and not reports("lane_turn")
+
+
+def test_a_blinker_off_before_the_turn_is_half_round_is_still_a_turn(roots):
+  """The blinker goes off 1 s into the turn, with the planner not yet done: the car turning on past 45 deg makes it a
+  turn, and a second blinker with the car going straight on stays none."""
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "00000044--abcdef0123"
+  segment(roots, route, 0)
+
+  def plan(t):
+    if 2 <= t < 5 or 12 <= t < 14:
+      return ("fired" if 3 <= t < 5 else "armed", "turnRight", "forecast" if 3 <= t < 5 else "none", 0.5), "none", False, False
+    return OFF, "none", False, False
+
+  lane_turn_qlog(roots / f"{route}--0", 20, plan, on=False, car=lambda t: {"curvature": 0.1 if 4.05 <= t < 8 else 0.})
+  assert drive_summary.step(10)
+  lt = drive_summary.load(route)["lane_turn"]
+  assert [(e["turn"], e["plan_m"], e["trig"]) for e in lt["episodes"]] == [(True, 5, "forecast"), (False, None, "")]
+  assert (lt["groups"]["Rs"]["turns"], lt["groups"]["Rs"]["nonturns"], lt["groups"]["Rs"]["plan"]) == (1, 1, [0, 1, 0, 0, 0])

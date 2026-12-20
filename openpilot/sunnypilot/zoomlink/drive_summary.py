@@ -12,7 +12,8 @@ a disengaging type (they show only while engaged) and an alert is a warning. A b
 (one per press). The start is the first set clock in the drive's initData, wound back to its first message.
 
 On a drive a feature claims from carParams (race_snapshot.Race: Mazda's radar race; angle_report.Angle: the angle EPS
-firmware; lateral_report.Lateral: a Mazda's steering against its limits) the same pass also measures the drive
+firmware; lateral_report.Lateral: a Mazda's steering against its limits; lane_turn_report.LaneTurn: every car's
+turns under a blinker) the same pass also measures the drive
 (carState vEgo, carControl longActive / latActive for the parts openpilot held the speed / steered), notes when each
 fault came on, hands the feature its messages and alerts, and the feature queues the drive's report on its own, so
 those miles and faults reach the server without anyone sending the drive. Each feature has a version: a summary from
@@ -24,7 +25,7 @@ import os
 from openpilot.common.hardware.hw import Paths
 from openpilot.sunnypilot.selfdrive.selfdrived.events_base import ET
 from openpilot.sunnypilot.zoomlink.feature import Drive
-from openpilot.sunnypilot.zoomlink import angle_report, drives, lateral_report, logstream, outbox, race_snapshot
+from openpilot.sunnypilot.zoomlink import angle_report, drives, lane_turn_report, lateral_report, logstream, outbox, race_snapshot
 
 QLOG = "qlog.zst"
 FAULT_TYPES = (ET.IMMEDIATE_DISABLE, ET.SOFT_DISABLE)
@@ -33,7 +34,7 @@ MAX_GAP_NS = 1_000_000_000  # carState gaps longer than this (a missing segment)
 BASE = ("selfdriveState", "carParams", "userBookmark", "initData")
 MEASURE = ("carState", "carControl")
 BASE_VERSION = 2   # 2: bookmarks and the start on every drive
-FEATURES = (race_snapshot.Race, angle_report.Angle, lateral_report.Lateral)
+FEATURES = (race_snapshot.Race, angle_report.Angle, lateral_report.Lateral, lane_turn_report.LaneTurn)
 
 _loaded: dict[str, dict] = {}     # finished drives' summaries, read once per process
 _idle_mtime: float | None = None  # the log folder's mtime when every drive in it had a summary
@@ -47,7 +48,7 @@ def path(route: str) -> str:
   return os.path.join(routes_dir(), f"{os.path.basename(route)}.json")
 
 
-def count(qlogs: list[str], features=FEATURES) -> tuple[dict, list]:
+def count(qlogs: list[str], features=None) -> tuple[dict, list]:
   """Over the qlogs in order (an unreadable one is skipped): ({"faults": {event: n}, "alerts": {event: n},
   "bookmarks": n, "start": unix s or None (the clock was never set), "v", and per feature whether the drive was one}, the
   features that claimed it). On a claimed drive the summary also has the distance in m driven ("m"), with openpilot's
@@ -61,6 +62,7 @@ def count(qlogs: list[str], features=FEATURES) -> tuple[dict, list]:
   bookmarks = 0
   start: int | None = None
   drive = Drive()
+  features = FEATURES if features is None else features
   feats = [F(drive) for F in features]
   active: list | None = None          # unknown until carParams: measured meanwhile, then only on a claimed drive
   services = logstream.Services(BASE + MEASURE + tuple(s for f in feats for s in f.SERVICES))
@@ -96,6 +98,7 @@ def count(qlogs: list[str], features=FEATURES) -> tuple[dict, list]:
           if last_cs is not None and 0 < mono - last_cs < MAX_GAP_NS:
             d = abs(drive.v) * (mono - last_cs) * 1e-9
             dist["m"] += d
+            drive.dist = dist["m"]
             dist["long_m"] += d * drive.long_active
             dist["lat_m"] += d * drive.lat_active
           last_cs = mono
@@ -130,8 +133,8 @@ def _subscribers(feats) -> dict[str, list]:
   return subs
 
 
-def versions(features=FEATURES) -> dict:
-  return {"base": BASE_VERSION, **{F.NAME: F.VERSION for F in features}}
+def versions() -> dict:
+  return {"base": BASE_VERSION, **{F.NAME: F.VERSION for F in FEATURES}}
 
 
 
@@ -139,7 +142,7 @@ def stale(old: dict) -> list:
   """The features whose version rose since this summary was written (a summary from before versions: race 1 if it
   had the race fields, else nothing)."""
   seen = old.get("v") if isinstance(old.get("v"), dict) else ({"race": 1} if "race" in old else {})
-  return [F for F in FEATURES if seen.get(F.NAME, 0) < F.VERSION]
+  return [F for F in FEATURES if seen.get(F.NAME, 0 if F.BACKFILL else F.VERSION) < F.VERSION]
 
 
 def claimed(qlog: str, features) -> list:

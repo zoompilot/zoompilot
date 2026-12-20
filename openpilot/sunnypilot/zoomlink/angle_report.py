@@ -59,7 +59,6 @@ class Angle(Feature):
     self.trim_max = 0.
     self.learn_s: float | None = None  # learning seconds since the first LEARN, None before it
     self.trim_path: list[tuple[float, float]] = []   # (learn_s, trim) at each change of the trim from the first LEARN
-    self.last_at: float | None = None
 
   def on_msg(self, e, at: float) -> None:
     eps = e.carStateSP.zoompilot.angleEps
@@ -68,8 +67,7 @@ class Angle(Feature):
       self.held = (e.logMonoTime, self.state)
     if not self.firmware and eps.firmwareBuild:
       self.firmware = f"{eps.firmwareBuild}/{eps.firmwareCalId}"
-    dt = 0. if self.last_at is None else at - self.last_at
-    self.last_at = at
+    dt = self.dt(at, MAX_DT_S)
     if eps.firmwareBuild >= TRIM_BUILD:
       self._trim(eps.thetaTrim, eps.thetaTrimLearn, dt)
 
@@ -77,7 +75,7 @@ class Angle(Feature):
     self.trim = trim
     self.trim_max = max(self.trim_max, abs(trim))
     if learn:
-      self.learn_s = 0. if self.learn_s is None else self.learn_s + (dt if 0 < dt <= MAX_DT_S else 0.)
+      self.learn_s = 0. if self.learn_s is None else self.learn_s + dt
     if self.learn_s is not None and (not self.trim_path or self.trim_path[-1][1] != trim):
       self.trim_path.append((self.learn_s, trim))
 

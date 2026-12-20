@@ -54,7 +54,6 @@ class Lateral(Feature):
     self.mode = ""
     self.cells: dict[str, list[float]] = {}
     self.flags = NO_FLAGS
-    self.last: float | None = None
     self.ep: dict | None = None
     self.episodes: list[dict] = []
     self.episode_count = 0
@@ -76,9 +75,8 @@ class Lateral(Feature):
 
   def _sample(self, cs, at: float) -> None:
     d = self.drive
-    dt = 0. if self.last is None else at - self.last
-    self.last = at
-    if not d.lat_active or not 0 < dt <= MAX_DT_S:
+    dt = self.dt(at, MAX_DT_S)
+    if not d.lat_active or not dt:
       self._end("driver" if d.pressed else "off")
       return
     v2 = d.v * d.v

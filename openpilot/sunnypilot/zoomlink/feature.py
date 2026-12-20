@@ -13,10 +13,10 @@ from openpilot.sunnypilot.zoomlink import outbox
 
 class Drive:
   """The drive as drive_summary last read it: features read this instead of parsing the same messages again."""
-  __slots__ = ("alert", "lat_active", "long_active", "pressed", "torque", "v")
+  __slots__ = ("alert", "dist", "lat_active", "long_active", "pressed", "torque", "v")
 
   def __init__(self):
-    self.v = self.torque = 0.
+    self.v = self.torque = self.dist = 0.   # dist: m driven so far
     self.pressed = self.long_active = self.lat_active = False
     self.alert = ""    # selfdriveState.alertType: "<event>/<event type>", "" when none
 
@@ -24,11 +24,20 @@ class Drive:
 class Feature:
   NAME = ""
   VERSION = 1                 # a rise reads again every drive it claims, while its qlogs are there
+  BACKFILL = True             # False: drives summarized before the feature existed have nothing for it, and are not read again
   SERVICES: tuple = ()        # read on top of drive_summary's, once the feature has claimed the drive
   REPORT_KEYS: tuple = ()     # summary fields its report carries
 
   def __init__(self, drive: Drive):
     self.drive = drive
+    self._last: dict[str, float] = {}
+
+  def dt(self, at: float, limit: float, stream: str = "") -> float:
+    """Seconds since the stream's sample before this one: 0. at the first, and across a gap longer than limit (a
+    missing segment), which adds no time."""
+    dt = at - self._last.get(stream, at)
+    self._last[stream] = at
+    return dt if 0 < dt <= limit else 0.
 
   @staticmethod
   def detect(cp) -> bool:
