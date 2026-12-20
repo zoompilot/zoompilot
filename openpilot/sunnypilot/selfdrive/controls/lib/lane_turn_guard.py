@@ -14,8 +14,10 @@ desire went on regardless.
 
 - Driver override: torque against the turn on the approach, before the car has started turning,
   drops the desire on that side until the car stops, the driver starts the turn, or the blinker
-  goes off. Cancelling mid-turn is avoided: with no desire, Blendful's lane centring would act on
-  an intersection turn.
+  goes off. It cannot take back a pulse already sent: that edge stays in the model's desire input
+  for about 5 s. It stops the renewals, clears the alert and gives Blendful back the lane.
+  Dropping it mid-turn is avoided: with no desire, Blendful's lane centring would act on an
+  intersection turn.
 - Renewal: the pulse is re-sent each time it would leave the model's desire input, but only
   while waiting: stopped or creeping. 90% of turns start within 4.9 s of rolling from the arm or
   the last stop; past that, a fifth of the fighting happened after a rolling renewal, and turns
