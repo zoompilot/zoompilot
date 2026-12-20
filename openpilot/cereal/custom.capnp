@@ -579,6 +579,33 @@ struct ModelDataV2ZP @0xb99ad9cc1f2c3736 {
     unavailable @4;
     ready @5;      # link up, engine loaded, waiting for a window to switch
   }
+
+  # The turn the blinker asks for, timed from the model's own forecast
+  # (sunnypilot/selfdrive/controls/lib/lane_turn_planner.py). Logged whether or not Lane Turn
+  # Desire is on, and not yet what DesireHelper sends: laneTurnDirection is.
+  laneTurn @1 :LaneTurnPlan;
+
+  struct LaneTurnPlan {
+    state @0 :State;
+    direction @1 :ModelDataV2SP.TurnDirection;  # the blinker's side unless state is off
+    trigger @2 :Trigger;                        # what fired it
+    turnProb @3 :Float32;        # the model's forecast of a turn to the blinker's side, 2 s ahead
+    laneChangeProb @4 :Float32;  # and of a lane change to that side
+    headingDeg @5 :Float32;      # heading gained toward the turn since arming
+
+    enum State {
+      off @0;
+      armed @1;  # blinker on under the speed setting: nothing sent
+      fired @2;  # the pulse goes to the model
+      done @3;   # the turn is made: nothing more until the blinker goes off
+    }
+
+    enum Trigger {
+      none @0;
+      forecast @1;  # the model sees the turn coming
+      waiting @2;   # stopped or creeping with no queue ahead
+    }
+  }
 }
 
 # zoompilot's own onroad events, raised and logged by selfdrived beside sunnypilot's
