@@ -8,15 +8,13 @@ Lane Turn Desire guard, through DesireHelper as modeld drives it: the driver tur
 down on the approach, and the pulse renewed only while stopped. Edges are counted the way modeld
 feeds the model: a desire reaches it only on its rising edge.
 """
-from types import SimpleNamespace
-
 import pytest
 
 from openpilot.cereal import custom, log
-from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_guard import OVERRIDE_TIME, RENEW_SPEED, STOP_SPEED, TURNING_ANGLE
+from openpilot.sunnypilot.selfdrive.controls.lib.tests.test_lane_turn_desire import DummyCarState, set_lane_turn_params
 
 TurnDirection = custom.ModelDataV2SP.TurnDirection
 
@@ -26,15 +24,12 @@ LEFT_TORQUE = 20.  # steering torque and angle are left positive
 
 
 def car_state(v=ROLL, left=True, right=False, pressed=False, torque=0., angle=0.):
-  return SimpleNamespace(vEgo=v, leftBlinker=left, rightBlinker=right, leftBlindspot=False, rightBlindspot=False,
-                         steeringPressed=pressed, steeringTorque=torque, steeringAngleDeg=angle, brakePressed=False)
+  return DummyCarState(vEgo=v, leftBlinker=left, rightBlinker=right, steeringPressed=pressed, steeringTorque=torque, steeringAngleDeg=angle)
 
 
 class TestLaneTurnGuard:
   def setup_method(self):
-    params = Params()
-    params.put_bool("LaneTurnDesire", True)
-    params.put("LaneTurnValue", 20.0)
+    set_lane_turn_params()
     self.dh = DesireHelper()
     self.edges = 0
     self.prev_desire = log.Desire.none

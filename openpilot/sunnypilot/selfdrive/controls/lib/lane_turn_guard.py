@@ -48,16 +48,15 @@ class LaneTurnGuard:
     self.prev_direction = TurnDirection.none
     self.pulse_frames = 0  # frames the pulse has been sent, its rising edge the first
     self.prev_out = TurnDirection.none
-    self.stopped = False
     self.waiting = False
 
   def update(self, direction, left_blinker: bool, right_blinker: bool, v_ego: float, steering_pressed: bool,
              steering_torque: float, steering_angle_deg: float):
     """direction is the turn the blinker and speed ask for; returns the one to send.
     steering_pressed is the driver's press while lateral control is active."""
-    self.stopped = v_ego <= STOP_SPEED
+    stopped = v_ego <= STOP_SPEED
     self.waiting = v_ego <= RENEW_SPEED
-    if (self.stopped or (self.rejected == TurnDirection.turnLeft and not left_blinker) or
+    if (stopped or (self.rejected == TurnDirection.turnLeft and not left_blinker) or
         (self.rejected == TurnDirection.turnRight and not right_blinker)):
       self.rejected = TurnDirection.none
 
@@ -69,7 +68,7 @@ class LaneTurnGuard:
     if self.turning and self.rejected == direction:
       self.rejected = TurnDirection.none  # the driver is taking this turn
 
-    against = side != 0 and steering_pressed and steering_torque * side < 0 and not self.stopped and not self.turning
+    against = side != 0 and steering_pressed and steering_torque * side < 0 and not stopped and not self.turning
     self.against_frames = self.against_frames + 1 if against else 0
     if self.against_frames * DT_MDL >= OVERRIDE_TIME:
       self.rejected = direction
@@ -83,7 +82,7 @@ class LaneTurnGuard:
 
   def renew(self, period: int) -> bool:
     """Called each frame a turn desire is sent: True sends the one-frame gap that gives the model
-    a new rising edge, at most once per period (frames) and only while stopped."""
+    a new rising edge, at most once per period (frames) and only while waiting."""
     if self.waiting and self.pulse_frames >= period:
       self.pulse_frames = 0
       return True

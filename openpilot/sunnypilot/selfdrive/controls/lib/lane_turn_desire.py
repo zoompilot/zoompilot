@@ -54,7 +54,9 @@ class LaneTurnController:
     self.planner.update(carstate.leftBlinker, carstate.rightBlinker, carstate.leftBlindspot, carstate.rightBlindspot, carstate.vEgo,
                         curvature, self.lane_turn_value, lane_changing, model.meta.desirePrediction,
                         lead.prob if lead is not None else 0., lead.x[0] if lead is not None and len(lead.x) else 0.)
-    self.planner.fill(model_sp.zoompilot.laneTurn)
+    plan = model_sp.zoompilot.laneTurn
+    self.planner.fill(plan)
+    plan.overridden = self.enabled and self.planner.side != TurnDirection.none and self.guard.rejected == self.planner.side
 
   def get_turn_direction(self):
     if not self.enabled:

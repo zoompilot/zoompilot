@@ -31,6 +31,7 @@ import math
 
 from openpilot.cereal import custom, log
 from openpilot.common.realtime import DT_MDL
+from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_guard import RENEW_SPEED
 
 TurnDirection = custom.ModelDataV2SP.TurnDirection
@@ -43,42 +44,45 @@ QUEUE_PROB = 0.5  # a model lead this likely and
 QUEUE_DIST = 12.  # m; this close is a queue: the car ahead moves first
 DONE_HEADING = 45.  # deg gained toward the turn since arming: the turn is made
 
-DESIRES = len(log.Desire.schema.enumerants)
 _TURN = {TurnDirection.turnLeft: log.Desire.turnLeft, TurnDirection.turnRight: log.Desire.turnRight}
 _LANE_CHANGE = {TurnDirection.turnLeft: log.Desire.laneChangeLeft, TurnDirection.turnRight: log.Desire.laneChangeRight}
 _CURVATURE_SIGN = {TurnDirection.turnLeft: -1., TurnDirection.turnRight: 1.}  # controlsState.curvature is right positive
 
 
+class TurnHeading:
+  """The heading gained toward a turn, deg, from the lowest point: a swing away first (a wide
+  entry) does not put the turn off."""
+  def __init__(self):
+    self.heading = 0.
+    self.low = 0.
+
+  @property
+  def gain(self) -> float:
+    return self.heading - self.low
+
+  def update(self, curvature_toward: float, v_ego: float, dt: float) -> float:
+    self.heading += math.degrees(curvature_toward * v_ego * dt)
+    self.low = min(self.low, self.heading)
+    return self.gain
+
+
 class LaneTurnPlanner:
   def __init__(self):
-    self.side = TurnDirection.none  # the one blinker that is on
-    self.state = State.off
-    self.trigger = Trigger.none
     self.turn_prob = 0.
     self.lane_change_prob = 0.
-    self.forecast_frames = 0
-    self.armed_once = False  # armed at some point under this blinker
-    self.heading = 0.  # deg toward the turn since first arming
-    self.heading_min = 0.
-    self.done = False
+    self._new_blinker(TurnDirection.none)
 
   @property
   def direction(self):
     return TurnDirection.none if self.state == State.off else self.side
 
-  @property
-  def heading_gain(self) -> float:
-    return self.heading - self.heading_min
-
   def _new_blinker(self, side) -> None:
-    self.side = side
+    self.side = side  # the one blinker that is on
     self.state = State.off
     self.trigger = Trigger.none
     self.forecast_frames = 0
-    self.armed_once = False
-    self.heading = 0.
-    self.heading_min = 0.
-    self.done = False
+    self.armed_once = False  # armed at some point under this blinker
+    self.heading = TurnHeading()  # since first arming
 
   def update(self, left_blinker: bool, right_blinker: bool, blindspot_left: bool, blindspot_right: bool, v_ego: float,
              curvature: float, speed_max: float, lane_changing: bool, desire_prediction, lead_prob: float, lead_dist: float) -> None:
@@ -91,7 +95,7 @@ class LaneTurnPlanner:
     if side != self.side:
       self._new_blinker(side)
 
-    forecast = side != TurnDirection.none and len(desire_prediction) >= DESIRES
+    forecast = side != TurnDirection.none and len(desire_prediction) >= ModelConstants.DESIRE_PRED_WIDTH
     self.turn_prob = float(desire_prediction[_TURN[side]]) if forecast else 0.
     self.lane_change_prob = float(desire_prediction[_LANE_CHANGE[side]]) if forecast else 0.
     self.forecast_frames = self.forecast_frames + 1 if self.turn_prob > FORECAST_MIN else 0
@@ -100,15 +104,13 @@ class LaneTurnPlanner:
 
     blindspot = blindspot_left if side == TurnDirection.turnLeft else blindspot_right
     armed = v_ego < speed_max and not blindspot
-    if self.armed_once:
-      self.heading += math.degrees(_CURVATURE_SIGN[side] * curvature * v_ego * DT_MDL)
-      self.heading_min = min(self.heading_min, self.heading)
-      self.done = self.done or self.heading_gain >= DONE_HEADING
+    if self.armed_once and self.state != State.done and self.heading.update(_CURVATURE_SIGN[side] * curvature, v_ego, DT_MDL) >= DONE_HEADING:
+      self.state = State.done
     self.armed_once = self.armed_once or armed
 
-    if self.done:
-      self.state = State.done
-    elif not armed:
+    if self.state == State.done:
+      return
+    if not armed:
       self.state = State.off
       self.trigger = Trigger.none
     elif self.state != State.fired:
@@ -126,4 +128,4 @@ class LaneTurnPlanner:
     plan.trigger = self.trigger
     plan.turnProb = self.turn_prob
     plan.laneChangeProb = self.lane_change_prob
-    plan.headingDeg = self.heading_gain
+    plan.headingDeg = self.heading.gain

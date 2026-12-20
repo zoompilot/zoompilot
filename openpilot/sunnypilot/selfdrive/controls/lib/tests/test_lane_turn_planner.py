@@ -13,14 +13,16 @@ from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
-from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_planner import LaneTurnPlanner, DESIRES, DONE_HEADING, \
-                                                                          FORECAST_FRAMES, FORECAST_MIN, QUEUE_DIST
+from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_planner import LaneTurnPlanner, DONE_HEADING, FORECAST_FRAMES, \
+                                                                          FORECAST_MIN, QUEUE_DIST
 
 TurnDirection = custom.ModelDataV2SP.TurnDirection
 State = custom.ModelDataV2ZP.LaneTurnPlan.State
 Trigger = custom.ModelDataV2ZP.LaneTurnPlan.Trigger
 
 SPEED_MAX = 8.9  # 20 mph
+DESIRES = ModelConstants.DESIRE_PRED_WIDTH
 LEFT, RIGHT = TurnDirection.turnLeft, TurnDirection.turnRight
 
 
@@ -151,7 +153,7 @@ class TestDone:
     n = turn_frames(5., 0.1, DONE_HEADING)
     states = step(p, n + 5, v=5., curvature=sign * 0.1, **kw)
     assert states[n - 2] == State.fired and states[n] == State.done
-    assert p.heading_gain >= DONE_HEADING
+    assert p.heading.gain >= DONE_HEADING
 
   def test_done_holds_until_the_blinker_goes_off(self):
     p = LaneTurnPlanner()
@@ -163,7 +165,7 @@ class TestDone:
     assert set(step(p, 20, right=True, v=SPEED_MAX + 5.)) == {State.done}
     assert step(p, right=False) == [State.off]
     assert step(p, right=True, v=0.) == [State.fired]
-    assert p.heading_gain == 0.
+    assert p.heading.gain == 0.
 
   def test_a_turn_the_other_way_is_not_done(self):
     p = LaneTurnPlanner()
@@ -183,7 +185,7 @@ class TestDone:
     """A bend toward the blinker's side above the speed is not part of the turn."""
     p = LaneTurnPlanner()
     step(p, turn_frames(15., 0.01, 60.), right=True, v=15., curvature=0.01)
-    assert p.heading_gain == 0.
+    assert p.heading.gain == 0.
     assert step(p, right=True, v=5.) == [State.armed]
 
   def test_heading_keeps_counting_while_not_armed(self):
@@ -198,7 +200,7 @@ class TestDone:
     step(p, right=True, v=0.)
     step(p, turn_frames(5., 0.1, DONE_HEADING) + 1, right=True, v=5., curvature=0.1)
     assert step(p, left=True, v=5.) == [State.armed]
-    assert p.direction == LEFT and p.heading_gain == 0.
+    assert p.direction == LEFT and p.heading.gain == 0.
 
 
 class TestDisarm:
@@ -252,6 +254,17 @@ class TestLog:
     cs, model, sp = self.messages(v=0., left=True)
     dh.lane_turn_controller.update_plan(cs, 0., model, sp)
     assert sp.zoompilot.laneTurn.state == State.armed
+
+  def test_the_drivers_override_is_logged(self):
+    Params().put_bool("LaneTurnDesire", True)
+    dh = DesireHelper()
+    cs, model, sp = self.messages(left=True)
+    dh.lane_turn_controller.guard.rejected = LEFT
+    dh.lane_turn_controller.update_plan(cs, 0., model, sp)
+    assert sp.zoompilot.laneTurn.overridden
+    dh.lane_turn_controller.enabled = False
+    dh.lane_turn_controller.update_plan(cs, 0., model, sp)
+    assert not sp.zoompilot.laneTurn.overridden
 
   def test_the_desire_sent_is_unchanged(self):
     """Log only: with the desire off nothing is sent, whatever the planner decides."""

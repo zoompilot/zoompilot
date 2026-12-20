@@ -592,6 +592,7 @@ struct ModelDataV2ZP @0xb99ad9cc1f2c3736 {
     turnProb @3 :Float32;        # the model's forecast of a turn to the blinker's side, 2 s ahead
     laneChangeProb @4 :Float32;  # and of a lane change to that side
     headingDeg @5 :Float32;      # heading gained toward the turn since arming
+    overridden @6 :Bool;         # Lane Turn Desire on and the driver's torque turned this side down (lane_turn_guard.py)
 
     enum State {
       off @0;
