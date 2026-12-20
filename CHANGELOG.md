@@ -1,3 +1,12 @@
+zoompilot v2026.12.20
+=====================
+* Mazda angle mode (experimental): less drift in highway curves (refit steer ratio).
+* Slow for Curves no longer brakes for a turn you signal, or right after it.
+* Lane turn desire
+  * No longer plans a second turn mid-turn.
+  * Steer against a turn planned too early to stop it.
+* Cloud: drive reports include lane turns, to build a replacement for sunnypilot's lane turn desire.
+
 zoompilot v2026.12.19
 =====================
 * Mazda alpha longitudinal, Radar Active
