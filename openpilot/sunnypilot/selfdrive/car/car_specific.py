@@ -15,6 +15,7 @@ from openpilot.sunnypilot.mads.mads import SET_SPEED_BUTTONS
 from opendbc.sunnypilot.car.stock_ecu import ENGAGES_NORMALLY
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_CTRL
+from openpilot.sunnypilot.selfdrive.car.race_trial import RACE_LOSSES
 from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import FAILED_KEY
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 
@@ -106,6 +107,13 @@ class CarSpecificEventsSP:
         # The car's own collision warning gets openpilot's alert: upstream shows nothing for stockFcw, and the
         # radar's comes with no model or planner warning beside it (route 000001a8 t=416.4).
         events.add(EventName.fcw)
+      if str(CS_SP.zoompilot.raceLost) in RACE_LOSSES:
+        # A lost race (Mazda carstate.update_race) is a cruise fault to the car interface, and upstream's words
+        # for one are "Restart the Car". It clears by itself in a moment: its own event says what is true.
+        # The loss that takes the car off the race (race_trial.py) is raceOff's to tell, below.
+        events.remove(EventName.accFaulted)
+        if CS_SP.zoompilot.stockEcu != StockEcuState.handedBack:
+          events_sp.zp.add(EventNameZP.raceLost)
       if self.eps_flash_locked:
         events.add(EventName.steerUnavailable)
         events_sp.zp.add(EventNameZP.angleEpsFlashLocked)

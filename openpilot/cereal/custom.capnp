@@ -657,6 +657,7 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     angleEpsAtLimit @23;
     raceReadReady @24;
     raceOff @25;
+    raceLost @26;
   }
 }
 

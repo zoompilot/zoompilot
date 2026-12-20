@@ -15,8 +15,8 @@ gave up on one stop in five on cars that never lost a race, and measured the fai
 So the car's own race monitor is the test (Mazda carstate.update_race: the PCM's echo showing the radar's command,
 or frozen). A car that loses TRIAL_LOSSES races within its first TRIAL_M under the race is taken off it:
 
-- for the rest of the drive the race is off and the radar's own cruise keeps the car (CarControlSP.raceOff), with
-  one alert to say so
+- openpilot disengages on that loss, saying so (raceOff)
+- for the rest of the drive the race is off and the car's own cruise is the driver's to set (CarControlSP.raceOff)
 - from the next start the car is on the alpha long interface with the radar teardown (long_mode.HOLD_RACE_FAILED,
   the alpha switch on, RADAR_MODE_TEARDOWN): no radar tracks and no radar emergency braking, which is why the
   switch there says so
@@ -54,11 +54,8 @@ class RaceTrial:
     self.saved = (self.m, self.losses)
     self.over = not read.race or self.m >= TRIAL_M or self.losses >= TRIAL_LOSSES
 
-  def update(self, long_active: bool, v_ego: float, lost_cause: str, CC_SP) -> None:
-    """Once per control frame, on the CarControlSP the controller is about to get."""
-    if self.off:
-      # the radar's own cruise has the car: nothing to measure or wait for
-      CC_SP.raceOff, CC_SP.raceReadNeeded, CC_SP.raceReadMeasure = True, False, False
+  def update(self, long_active: bool, v_ego: float, lost_cause: str) -> None:
+    """Once per frame as the car's state is read, before it is published."""
     if self.over:
       return
     if long_active:
@@ -70,6 +67,12 @@ class RaceTrial:
     self.lost = lost
     self.off = self.losses >= TRIAL_LOSSES
     self.over = self.off or self.m >= TRIAL_M
+
+  def apply(self, CC_SP) -> None:
+    """Once per control frame, on the CarControlSP the controller is about to get."""
+    if self.off:
+      # the car's own cruise from here: nothing to measure or wait for
+      CC_SP.raceOff, CC_SP.raceReadNeeded, CC_SP.raceReadMeasure = True, False, False
 
   def flush(self) -> None:
     """The storing and reporting. On card's params thread: none of it changes what is sent."""

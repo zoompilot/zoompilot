@@ -20,7 +20,7 @@ from openpilot.sunnypilot.selfdrive.car.car_specific import CarSpecificEventsSP
 from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import FAILED_KEY
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeParams
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
-from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import EVENTS_ZP
+from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import EVENTS_ZP, EngagementEvents
 from openpilot.sunnypilot.selfdrive.selfdrived.events_base import ET, AudibleAlert
 
 EventName = log.OnroadEvent.EventName
@@ -55,6 +55,11 @@ def _car_state_sp(state: str):
   CS_SP = messaging.new_message('carStateSP').carStateSP
   CS_SP.zoompilot.stockEcu = state
   return CS_SP
+
+
+def _lines(event) -> dict[str, str]:
+  """An event's own line per alert type (the title of a disable or a no-entry is upstream's)."""
+  return {et: alert.alert_text_2 for et, alert in EVENTS_ZP[event].items()}
 
 
 def _shown(events_sp, state: str) -> list[str]:
@@ -149,6 +154,47 @@ class TestStockEcuUnprompted:
     events = _update(car_events, "handedBack", button=ButtonType.setCruise)
     assert not events.zp.has(EventNameZP.raceOff) and not events.zp.has(EventNameZP.stockEcuNotReady)
 
+  def test_longitudinal_handed_back_disengages_with_its_own_words(self):
+    machine = StateMachine()
+    machine.state = log.SelfdriveState.OpenpilotState.enabled
+    events_sp = EventsSP()
+    events_sp.zp.add(EventNameZP.raceOff)
+    enabled, _ = machine.update(EngagementEvents(Events(), events_sp))
+    assert not enabled and ET.IMMEDIATE_DISABLE in machine.current_alert_types
+    assert _lines(EventNameZP.raceOff) == {ET.IMMEDIATE_DISABLE: "Longitudinal Failed: Use Mazda Cruise", ET.PERMANENT: "Using Mazda cruise this drive"}
+
+  @pytest.mark.parametrize("state, race_lost, cruise_fault, race_lost_event", [
+    ("notNeeded", "radarTaken", False, True),    # a lost race: its own words
+    ("handedBack", "frozen", False, False),      # the one that ended the trial: raceOff's
+    ("notNeeded", "inhibit", True, False),       # the PCM's own inhibit is a cruise fault
+    ("notNeeded", "none", True, False),          # and so is any other
+  ])
+  def test_a_lost_race_is_not_a_cruise_fault(self, state, race_lost, cruise_fault, race_lost_event):
+    CS_SP = _car_state_sp(state)
+    CS_SP.zoompilot.raceLost = race_lost
+    events = Events()
+    events.add(EventName.accFaulted)
+    events_sp = _car_events().update(structs.CarState(), events, CS_SP)
+    assert events.has(EventName.accFaulted) == cruise_fault
+    assert events_sp.zp.has(EventNameZP.raceLost) == race_lost_event
+
+  def test_a_lost_race_ends_and_refuses_engagement(self):
+    events_sp = EventsSP()
+    events_sp.zp.add(EventNameZP.raceLost)
+    machine = StateMachine()
+    machine.state = log.SelfdriveState.OpenpilotState.enabled
+    assert machine.update(EngagementEvents(Events(), events_sp)) == (False, False)
+    pressing = Events()
+    pressing.add(EventName.buttonEnable)
+    assert machine.update(EngagementEvents(pressing, events_sp)) == (False, False) and ET.NO_ENTRY in machine.current_alert_types
+    assert machine.update(EngagementEvents(pressing, EventsSP()))[0]   # the race is back
+    assert _lines(EventNameZP.raceLost) == {ET.IMMEDIATE_DISABLE: "Longitudinal Fault: Engage Again", ET.NO_ENTRY: "Longitudinal Fault"}
+
+  def test_our_other_no_entries_do_not_refuse_engagement(self):
+    events_sp = EventsSP()
+    events_sp.zp.add(EventNameZP.stockLkasOff)
+    assert events_sp.zp.contains(ET.NO_ENTRY) and not EngagementEvents(Events(), events_sp).contains(ET.NO_ENTRY)
+
   def test_boot_straight_into_ready_is_still_told(self):
     # first frame of a session already owned (comma restart onroad adopting a quiet radar)
     assert _update(_car_events(), "ready").zp.has(EventNameZP.stockEcuReady)
@@ -232,10 +278,10 @@ class TestRaceReadWording:
     return {alert.alert_text_1, alert.alert_text_2}
 
   @pytest.mark.parametrize("state, standstill, expected", [
-    ("starting", True, {"Calibrating Radar Race", "Stay stopped"}),
-    ("starting", False, {"Radar Race Not Ready", "Stop to calibrate"}),
-    ("parkToTakeOver", False, {"Radar Race Not Ready", "Stop to calibrate"}),
-    ("stockCruiseOn", False, {"Radar Race Not Ready", "Turn off cruise"}),
+    ("starting", True, {"Calibrating Radar", "Stay stopped"}),
+    ("starting", False, {"Radar Not Ready", "Stop to calibrate"}),
+    ("parkToTakeOver", False, {"Radar Not Ready", "Stop to calibrate"}),
+    ("stockCruiseOn", False, {"Radar Not Ready", "Turn off cruise"}),
   ])
   def test_a_press_names_the_race(self, state, standstill, expected):
     assert self._alert(state, standstill) == expected
@@ -244,7 +290,7 @@ class TestRaceReadWording:
     car_events = _car_events()
     for _ in range(3):
       assert _update(car_events, "starting", standstill=True, race_read="waiting").zp.has(EventNameZP.stockEcuInitializing)
-    for race_read, expected in (("waiting", {"Calibrating Radar Race", "Stay stopped"}), ("none", {"Longitudinal Enabling", "Stay stopped"})):
+    for race_read, expected in (("waiting", {"Calibrating Radar", "Stay stopped"}), ("none", {"Longitudinal Enabling", "Stay stopped"})):
       CS_SP = _car_state_sp("starting")
       CS_SP.zoompilot.raceRead = race_read
       alert = EVENTS_ZP[EventNameZP.stockEcuInitializing][ET.PERMANENT](structs.CarParams(), structs.CarState(), {'carStateSP': CS_SP}, False, 0, None)
@@ -258,7 +304,7 @@ class TestRaceReadWording:
     assert not events_sp.zp.has(EventNameZP.stockEcuReady)
     assert not _update(car_events, "notNeeded", standstill=True, race_read="measured").zp.has(EventNameZP.raceReadReady)
     alert = EVENTS_ZP[EventNameZP.raceReadReady][ET.PERMANENT]
-    assert {alert.alert_text_1, alert.alert_text_2} == {"Radar Race Ready", "Calibrated"}
+    assert {alert.alert_text_1, alert.alert_text_2} == {"Radar Ready", "Calibrated"}
 
   def test_no_line_on_a_drive_that_never_waited(self):
     # a later drive measures silently; a wait that ends without a measurement says nothing either

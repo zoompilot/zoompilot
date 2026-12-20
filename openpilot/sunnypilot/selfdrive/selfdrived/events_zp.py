@@ -17,7 +17,7 @@ from openpilot.common.constants import CV
 from openpilot.common.hardware import HARDWARE
 from openpilot.selfdrive.selfdrived.events import get_display_speed
 from openpilot.sunnypilot.selfdrive.selfdrived.events_base import EventsBase, Priority, ET, Alert, NoEntryAlert, \
-  EngagementAlert, NormalPermanentAlert, AlertCallbackType
+  EngagementAlert, ImmediateDisableAlert, NormalPermanentAlert, AlertCallbackType
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import pcm_machine_owns_sla
 from openpilot.sunnypilot.selfdrive.selfdrived.selfdrived_zp import SelfdrivedZP
 
@@ -53,9 +53,9 @@ STOCK_ECU_ALERT_TEXT = {
 # The same states while the radar race waits for the panda to measure where the PCM reads the radar's frame
 # (a car's first race drive, a few seconds at a stop with the cruise off).
 RACE_READ_ALERT_TEXT = {
-  StockEcuState.STARTING: ("Calibrating Radar Race", "Stay stopped"),
-  StockEcuState.PARK_TO_TAKE_OVER: ("Radar Race Not Ready", "Stop to calibrate"),
-  StockEcuState.STOCK_CRUISE_ON: ("Radar Race Not Ready", "Turn off cruise"),
+  StockEcuState.STARTING: ("Calibrating Radar", "Stay stopped"),
+  StockEcuState.PARK_TO_TAKE_OVER: ("Radar Not Ready", "Stop to calibrate"),
+  StockEcuState.STOCK_CRUISE_ON: ("Radar Not Ready", "Turn off cruise"),
 }
 
 
@@ -243,15 +243,23 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
 
   # the radar race's wait for its read ends in notNeeded, not ready: its own line when the measurement lands
   EventNameZP.raceReadReady: {
-    ET.PERMANENT: NormalPermanentAlert("Radar Race Ready", "Calibrated", duration=2.),
+    ET.PERMANENT: NormalPermanentAlert("Radar Ready", "Calibrated", duration=2.),
   },
 
-  # The car lost its race trial (race_trial.py): the race is off, the radar's own cruise has the car until the
-  # next start. Outlasts the cruise fault's own alert, which the lost race raised a moment before.
+  # The radar race lost the PCM's command (car_specific): the engagement ends and none starts until the race is
+  # back, a moment later.
+  EventNameZP.raceLost: {
+    ET.IMMEDIATE_DISABLE: ImmediateDisableAlert("Longitudinal Fault: Engage Again"),
+    ET.NO_ENTRY: NoEntryAlert("Longitudinal Fault"),
+  },
+
+  # The car lost its race trial (race_trial.py): openpilot disengages on that loss, and the car's own cruise is the
+  # driver's to set until the next start.
   EventNameZP.raceOff: {
-    ET.PERMANENT: Alert("Longitudinal Off", "Mazda cruise until restart",
+    ET.IMMEDIATE_DISABLE: ImmediateDisableAlert("Longitudinal Failed: Use Mazda Cruise"),
+    ET.PERMANENT: Alert("Longitudinal Failed", "Using Mazda cruise this drive",
                         AlertStatus.userPrompt, AlertSize.mid,
-                        Priority.MID, VisualAlert.none, AudibleAlert.prompt, 10.),
+                        Priority.MID, VisualAlert.none, AudibleAlert.none, 10.),
   },
 
   # the takeover landed: the car's own emergency braking went with the radar
@@ -364,6 +372,21 @@ class EventsZP(EventsBase):
 
   def get_event_msg_type(self):
     return custom.OnroadEventZP.Event
+
+
+# Ours that end or refuse an engagement, as an upstream event of the same type does. The rest only word alerts
+# (and steer MADS): a no-entry of theirs must not keep openpilot from engaging. For disable and no-entry types
+# only: onroadEvents carries upstream's events alone, so an override of ours would reach nothing that reads it.
+ENGAGEMENT_EVENTS_ZP = (EventNameZP.raceLost, EventNameZP.raceOff)
+
+
+class EngagementEvents:
+  """What selfdrived asks of the events to engage: upstream's, and ENGAGEMENT_EVENTS_ZP."""
+  def __init__(self, events, events_sp) -> None:
+    self.events, self.zp = events, events_sp.zp
+
+  def contains(self, event_type: str) -> bool:
+    return self.events.contains(event_type) or any(event_type in EVENTS_ZP[e] for e in ENGAGEMENT_EVENTS_ZP if self.zp.has(e))
 
 
 class EventsWithZP(EventsBase):

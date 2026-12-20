@@ -31,7 +31,8 @@ class Drive:
     CC_SP = structs.CarControlSP()
     for _ in range(frames):
       CC_SP = structs.CarControlSP(raceReadNeeded=True, raceReadMeasure=True)   # as the read left it
-      self.trial.update(long_active, v, cause, CC_SP)
+      self.trial.update(long_active, v, cause)
+      self.trial.apply(CC_SP)
     self.trial.flush()
     return CC_SP
 
@@ -63,7 +64,7 @@ def test_one_lost_race_is_kept_and_no_more(drive):
 def test_the_second_lost_race_takes_the_car_off_it(drive, cause):
   drive.lose(cause)
   CC_SP = drive.lose(cause)
-  # the radar's cruise for the rest of the drive, with nothing left for the panda to measure
+  # the car's own cruise for the rest of the drive, with nothing left for the panda to measure
   assert CC_SP.raceOff and not CC_SP.raceReadNeeded and not CC_SP.raceReadMeasure
   # and the alpha interface with the radar teardown from the next start
   assert drive.params.get(HOLD_PARAM) == HOLD_RACE_FAILED and drive.params.get_bool("AlphaLongitudinalEnabled")
