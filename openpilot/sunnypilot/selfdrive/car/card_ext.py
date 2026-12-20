@@ -9,6 +9,7 @@ from opendbc.sunnypilot.car.stock_ecu import StockEcuState
 from openpilot.cereal import custom
 from openpilot.common.params import Params
 from openpilot.sunnypilot.selfdrive.car.race_read import RaceRead
+from openpilot.sunnypilot.selfdrive.car.race_trial import RaceTrial
 from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import StockEcuHandBackServer
 
 ANGLE_EPS_CAUSES = set(custom.CarStateZP.AngleEps.Cause.schema.enumerants)
@@ -100,6 +101,8 @@ class CardExt:
     # A controller racing the stock radar's frames (`radar_race`) has the panda measure where the receiver reads
     # them. Built before card signals pandad, which hands the panda the read an earlier drive measured.
     self.race_read = RaceRead(CP, params, bool(getattr(CI.CC, "radar_race", False)))
+    # and its first drives under the race decide whether the car keeps it (race_trial.py)
+    self.race_trial = RaceTrial(self.race_read)
 
   def update_v_cruise_post(self, CS, CS_SP) -> None:
     helper = self.v_cruise_helper
@@ -135,6 +138,7 @@ class CardExt:
     """Runs just before CI.apply on the converted CarControlSP struct, which it may edit."""
     self.v_cruise_helper.cruise_arbiter.gate_send_button(CC_SP)
     self.race_read.update(CC_SP)
+    self.race_trial.update(CC.longActive, CS.vEgo, getattr(self.car_state, "race_lost_cause", "none"), CC_SP)
     # a state that silences nothing (stock_ecu.py) leaves no stock ECU to hand back
     silenced = getattr(self.controller, "stock_ecu_silenced", True)
     self.handback.update(CC.enabled, self.stock_ecu_state if silenced else StockEcuState.NOT_NEEDED, CC_SP)
@@ -144,3 +148,4 @@ class CardExt:
     # rides card's params thread, keeping param reads off the 100 Hz path
     self.handback.update_params()
     self.race_read.flush()
+    self.race_trial.flush()

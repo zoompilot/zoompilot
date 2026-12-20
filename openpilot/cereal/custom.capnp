@@ -656,6 +656,7 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     angleEpsFlashLocked @22;
     angleEpsAtLimit @23;
     raceReadReady @24;
+    raceOff @25;
   }
 }
 
@@ -818,6 +819,7 @@ struct CarStateZP @0xc879af11c43cb400 {
     restoring @5;
     restored @6;
     failed @7;
+    handedBack @8;
   }
 
   # The card-side cruise arbiter's session, published at carState rate. On non-pcm

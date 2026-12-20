@@ -11,9 +11,8 @@ from opendbc.car.structs import car
 from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR, UNSUPPORTED_LONGITUDINAL_CAR
 from opendbc.car.subaru.values import CAR as SUBARU_CAR, SubaruFlags
 from opendbc.car.toyota.values import CAR as TOYOTA_CAR, ToyotaFlags
-from opendbc.sunnypilot.car.interfaces import has_bsm, has_speed_limit
+from opendbc.sunnypilot.car.interfaces import has_bsm, has_speed_limit, long_offer
 from opendbc.sunnypilot.car.mazda.angle_mode import angle_eps_fitted
-from opendbc.sunnypilot.car.mazda.long_mode import race_offered
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
@@ -51,6 +50,7 @@ CAPABILITY_FIELDS = (
   "toyota_enhanced_bsm_available",
   "toyota_tss2",
   "mazda_race_offered",
+  "mazda_stock_cruise_offered",
   "mazda_angle_eps",
   "custom_model_active",
 )
@@ -78,7 +78,8 @@ CAPABILITY_LABELS: dict[str, str] = {
   "hyundai_alpha_long_available": "Hyundai Alpha Longitudinal available",
   "toyota_enhanced_bsm_available": "Toyota Enhanced BSM available",
   "toyota_tss2": "Toyota TSS2 platform",
-  "mazda_race_offered": "Mazda radar method choice (engine part read, not on the deny list)",
+  "mazda_race_offered": "Mazda radar method choice (alpha longitudinal, engine part read and not on the deny list)",
+  "mazda_stock_cruise_offered": "Mazda with zoompilot longitudinal by default (the switch back to the car's own cruise)",
   "mazda_angle_eps": "Mazda angle EPS fitted (steer by angle or by torque)",
   "custom_model_active": "Non-Default model selected",
 }
@@ -102,6 +103,7 @@ CAR_CAPABILITY_FIELDS = (
   "hyundai_alpha_long_available",
   "toyota_tss2",
   "mazda_race_offered",
+  "mazda_stock_cruise_offered",
   "mazda_angle_eps",
   "toyota_enhanced_bsm_available",
 )
@@ -201,13 +203,14 @@ def generate_capabilities(params: Params | None = None) -> dict:
   if CP_bytes is not None:
     try:
       CP = messaging.log_from_bytes(CP_bytes, car.CarParams)
-      caps["alpha_long_available"] = bool(CP.alphaLongitudinalAvailable)
-      caps["mazda_race_offered"] = race_offered(CP)
+      # as the device's own settings have it (opendbc long_offer): a Mazda's follow its settings as they are now,
+      # not the CarParams on file, which is the last start's
+      offer = long_offer(CP, params.get)
+      caps["alpha_long_available"] = offer.alpha_switch
+      caps["mazda_race_offered"] = offer.radar_method
+      caps["mazda_stock_cruise_offered"] = offer.stock_switch
+      caps["has_longitudinal_control"] = offer.on
       caps["mazda_angle_eps"] = angle_eps_fitted(CP)
-      if CP.alphaLongitudinalAvailable:
-        caps["has_longitudinal_control"] = params.get_bool("AlphaLongitudinalEnabled")
-      else:
-        caps["has_longitudinal_control"] = bool(CP.openpilotLongitudinalControl)
       # CP.steerControlType is the physical control mode (torque / angle / curvature).
       # CP.lateralTuning.which() returns the tuning class (pid / torque / indi)
       # which is a separate concept and is not interchangeable.

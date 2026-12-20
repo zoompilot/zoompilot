@@ -708,9 +708,28 @@
       "sections": [
         {
           "id": "alpha_longitudinal",
-          "title": "Alpha Longitudinal",
+          "title": "Longitudinal",
           "description": "",
           "items": [
+            {
+              "key": "MazdaStockCruise",
+              "widget": "toggle",
+              "needs_onroad_cycle": true,
+              "title": "Use Mazda Cruise (MRCC)",
+              "description": "Off: zoompilot controls the gas and brakes. The radar and the car's emergency braking stay on. On: Mazda's own radar cruise controls them, and zoompilot still steers. Changes only while disengaged.",
+              "visibility": [
+                {
+                  "type": "capability",
+                  "field": "mazda_stock_cruise_offered",
+                  "equals": true
+                }
+              ],
+              "enablement": [
+                {
+                  "type": "not_engaged"
+                }
+              ]
+            },
             {
               "key": "AlphaLongitudinalEnabled",
               "widget": "toggle",
@@ -734,7 +753,7 @@
               "key": "MazdaRadarMode",
               "widget": "multiple_button",
               "title": "Radar Method",
-              "description": "Radar Disabled: the default, tested method. Vision only. Radar Active: keeps the radar on for leads. Beta, less tested. Changes only while the car is off.",
+              "description": "Radar Disabled: the default, tested method. Vision only. Radar Active: keeps the radar on for leads. Not tested on every car. Changes only while the car is off.",
               "options": [
                 {
                   "value": 0,
@@ -742,7 +761,7 @@
                 },
                 {
                   "value": 1,
-                  "label": "Radar Active (BETA)"
+                  "label": "Radar Active"
                 }
               ],
               "visibility": [

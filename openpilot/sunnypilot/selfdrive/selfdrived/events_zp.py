@@ -246,6 +246,14 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.PERMANENT: NormalPermanentAlert("Radar Race Ready", "Calibrated", duration=2.),
   },
 
+  # The car lost its race trial (race_trial.py): the race is off, the radar's own cruise has the car until the
+  # next start. Outlasts the cruise fault's own alert, which the lost race raised a moment before.
+  EventNameZP.raceOff: {
+    ET.PERMANENT: Alert("Longitudinal Off", "Mazda cruise until restart",
+                        AlertStatus.userPrompt, AlertSize.mid,
+                        Priority.MID, VisualAlert.none, AudibleAlert.prompt, 10.),
+  },
+
   # the takeover landed: the car's own emergency braking went with the radar
   EventNameZP.stockEcuReady: {
     ET.PERMANENT: NormalPermanentAlert("Longitudinal Ready", "Car's radar disabled", duration=2.),

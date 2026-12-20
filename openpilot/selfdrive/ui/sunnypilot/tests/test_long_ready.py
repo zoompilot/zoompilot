@@ -43,6 +43,7 @@ OWNED_TABLE = {
   "notNeeded": True, "ready": True,
   "starting": False, "parkToTakeOver": False, "stockCruiseOn": False,
   "restoring": False, "restored": False, "failed": False,
+  "handedBack": False,  # the car's own cruise has longitudinal for the rest of the drive
 }
 
 

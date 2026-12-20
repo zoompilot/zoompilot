@@ -226,6 +226,9 @@ class CarSpecificEventsSP:
     if race_read == RaceRead.measured and self.race_read_prev == RaceRead.waiting:
       events_sp.zp.add(EventNameZP.raceReadReady)
     self.race_read_prev = race_read
+    # longitudinal handed back to the car's cruise for the drive (the radar race's trial, race_trial.py): said once
+    if stock_ecu == StockEcuState.handedBack and self.stock_ecu_prev != StockEcuState.handedBack:
+      events_sp.zp.add(EventNameZP.raceOff)
     if stock_ecu == StockEcuState.ready and self.stock_ecu_prev != StockEcuState.ready:
       events_sp.zp.add(EventNameZP.stockEcuReady)
     self.stock_ecu_prev = stock_ecu

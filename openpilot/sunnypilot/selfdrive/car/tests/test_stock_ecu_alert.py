@@ -128,7 +128,7 @@ class TestStockEcuUnprompted:
     assert _update(car_events, "starting", standstill=True).zp.has(EventNameZP.stockEcuInitializing)
     assert not _update(car_events, "starting", standstill=False).zp.has(EventNameZP.stockEcuInitializing)
 
-  @pytest.mark.parametrize("state", ["notNeeded", "parkToTakeOver", "stockCruiseOn", "ready", "restoring", "restored", "failed"])
+  @pytest.mark.parametrize("state", ["notNeeded", "parkToTakeOver", "stockCruiseOn", "ready", "restoring", "restored", "failed", "handedBack"])
   def test_only_the_starting_state(self, state):
     assert not _update(_car_events(), state, standstill=True).zp.has(EventNameZP.stockEcuInitializing)
 
@@ -140,6 +140,14 @@ class TestStockEcuUnprompted:
     # a returned radar (accFaulted) and a fresh ownership: told again
     _update(car_events, "starting")
     assert _update(car_events, "ready").zp.has(EventNameZP.stockEcuReady)
+
+  def test_longitudinal_handed_back_is_told_once_and_asks_nothing(self):
+    # the radar race taken off the car mid-drive (race_trial.py): one line, then SET engages the car's cruise as ever
+    car_events = _car_events()
+    _update(car_events, "notNeeded")
+    assert _update(car_events, "handedBack").zp.has(EventNameZP.raceOff)
+    events = _update(car_events, "handedBack", button=ButtonType.setCruise)
+    assert not events.zp.has(EventNameZP.raceOff) and not events.zp.has(EventNameZP.stockEcuNotReady)
 
   def test_boot_straight_into_ready_is_still_told(self):
     # first frame of a session already owned (comma restart onroad adopting a quiet radar)
