@@ -9,7 +9,7 @@ from openpilot.cereal import custom, log
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_guard import LaneTurnGuard
-from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_planner import LaneTurnPlanner
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_planner import LaneTurnPlanner, State
 
 TurnDirection = custom.ModelDataV2SP.TurnDirection
 
@@ -26,6 +26,7 @@ class LaneTurnController:
     self.enabled = self.params.get_bool("LaneTurnDesire")
     self.guard = LaneTurnGuard()
     self.planner = LaneTurnPlanner()
+    self.live = False  # the big model is running: the planner times the desire from its forecast
 
   def read_params(self):
     self.enabled = self.params.get_bool("LaneTurnDesire")
@@ -45,10 +46,18 @@ class LaneTurnController:
       self.turn_direction = TurnDirection.turnRight
     else:
       self.turn_direction = TurnDirection.none
+    if self.live and not self.planner.sending(self.guard.prev_out != TurnDirection.none):
+      self.turn_direction = TurnDirection.none
     self.turn_direction = self.guard.update(self.turn_direction, left_blinker, right_blinker, v_ego,
                                             steering_pressed, steering_torque, steering_angle_deg)
 
+  def renew(self, period: int) -> bool:
+    if self.live and self.planner.state == State.done:
+      return False  # no new pulse once the car has turned: it would ask for a second turn
+    return self.guard.renew(period)
+
   def update_plan(self, carstate, curvature: float, model, model_sp) -> None:
+    self.live = model.big
     lead = model.leadsV3[0] if len(model.leadsV3) else None
     lane_changing = self.DH.lane_change_state in (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing)
     self.planner.update(carstate.leftBlinker, carstate.rightBlinker, carstate.leftBlindspot, carstate.rightBlindspot, carstate.vEgo,
