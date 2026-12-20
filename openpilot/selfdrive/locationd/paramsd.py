@@ -225,6 +225,11 @@ def retrieve_initial_vehicle_params(params: Params, CP: car.CarParams, replay: b
           p_initial = np.diag(initial_filter_std)
 
         steer_ratio, stiffness_factor, angle_offset_deg = lp.steerRatio, lp.stiffnessFactor, lp.angleOffsetAverageDeg
+        # The steer ratio was learned against the last route's vehicle model: with another model it starts from the new one
+        model = [[cp.steerRatio, cp.wheelbase, cp.centerToFront, cp.tireStiffnessFrontPerMass, cp.tireStiffnessRearPerMass] for cp in (last_CP, CP)]
+        if not np.allclose(model[0], model[1], rtol=1e-4):
+          cloudlog.info("Vehicle model changed, steer ratio resetting to default")
+          steer_ratio, stiffness_factor, p_initial = CP.steerRatio, 1.0, None
         retrieve_success = True
     except Exception as e:
       cloudlog.error(f"Failed to retrieve initial values: {e}")
