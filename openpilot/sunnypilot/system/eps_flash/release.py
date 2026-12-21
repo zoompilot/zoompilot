@@ -20,6 +20,14 @@ from opendbc.car.mazda.angle import V53_BUILD, V6_BUILD
 V53_RELEASED = False
 V6_RELEASED = False
 
+# V6's images (one build): K-S0 keeps the stock ROM table and never writes block 0x10000; R-S0, R-S1, R-S2 carry the
+# raised ROM table. Only the calibration sets the cave raises (D02 section 7, cave QUAL_SETS 0x0120) are offered R,
+# and only when the set read the same on two reads; every other set, or an unread one, gets K-S0. R-S1 and R-S2 are
+# cal-only images over R-S0, for a unit already on R. The highest stage per set: set 8 (CX-9, CX-8) takes S2 only after
+# a logged S1 drive on a CX-9 (D02 section 7), so it stops at S1 here until that is ruled.
+V6_QUAL_SETS = (5, 8)
+V6_MAX_STAGE = {5: 2, 8: 1}
+
 # the release the flash tool offers and the onroad alert asks for (selfdrived events_zp EPS_UPDATE_TEXT)
 OFFERED_NAME = "V6" if V6_RELEASED else "V5.3" if V53_RELEASED else "V5.2"
 
