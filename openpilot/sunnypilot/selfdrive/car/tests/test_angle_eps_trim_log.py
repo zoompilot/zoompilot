@@ -29,7 +29,8 @@ def frame(addr, b0_6):
 
 def test_trim_from_a_trim_page():
   fb = angle.AngleFeedback()
-  fb.add_frame(angle.FB_SLOW_ADDR, frame(angle.FB_SLOW_ADDR, [angle.LAYOUT_VERSION << 4, 0, 0, 0, angle.BUILD_ID, 0xFA, 0x90]), 0)
+  fb.add_frame(angle.FB_SLOW_ADDR, frame(angle.FB_SLOW_ADDR, [angle.LAYOUT_VERSION << 4, 0, 0, 0, angle.BUILD_ID,
+                                                             *angle.CAL_ID.to_bytes(2, 'big')]), 0)
   counts = (-1229) & 0xFFFF
   page = frame(angle.FB_SLOW_ADDR, [(angle.LAYOUT_VERSION << 4) | 3, angle.Page.TRIM << 5, 0, 0, counts >> 8, counts & 0xFF, 1])
   fb.add_frame(angle.FB_SLOW_ADDR, page, 10_000_000)

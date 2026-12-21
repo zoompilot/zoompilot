@@ -62,6 +62,18 @@ def fill_angle_eps(angle_eps, car_state, controller) -> None:
   trim = getattr(fb, "trim_deg", None)
   angle_eps.thetaTrim = float(trim) if trim is not None else 0.0
   angle_eps.thetaTrimLearn = bool(getattr(fb, "trim_learn", False))
+  # item M's measurement pages (build 0x15 with EN_M), raw, for logs; untouched until the first of them
+  offset, conf, lag = getattr(fb, "coarse_offset", None), getattr(fb, "coarse_conf", None), getattr(fb, "meas_lag", None)
+  ok_b, fine_bad = getattr(fb, "abs_ok_b", None), getattr(fb, "fine_bad_raw", None)
+  if any(v is not None for v in (offset, conf, lag, ok_b, fine_bad)):
+    angle_eps.hasMeasurement = True
+    angle_eps.coarseOffset = int(offset) if offset is not None else 0
+    angle_eps.coarseConf = int(conf) & 0xFFFF if conf is not None else 0
+    angle_eps.lagSample = int(lag) if lag is not None else -128
+    angle_eps.absOkB = int(ok_b) & 0xFF if ok_b is not None else 0
+    angle_eps.fineBad = int(fine_bad) & 0xFF if fine_bad is not None else 0
+    timer = getattr(fb, "pass_timer", None)   # MEAS_PASS (rc4): TCNT_1 counts of 0.8 us into the main tick
+    angle_eps.passTimer = int(timer) & 0xFFFF if timer is not None else 0
 
 
 def fill_coast_model(coast_model, car_state) -> None:

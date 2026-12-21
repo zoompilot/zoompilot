@@ -17,7 +17,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from openpilot.sunnypilot.system.eps_flash import canio, ccp, epsflashd, patch as P, session as S, uds_flash as U, view
+from opendbc.car.mazda import angle as A
+from openpilot.sunnypilot.system.eps_flash import canio, ccp, epsflashd, patch as P, release as R, session as S, uds_flash as U, view
 
 SIZE = P.SIZE
 
@@ -273,6 +274,27 @@ class TestReleases:
     assert {(r["build"], r["name"]) for r in releases} >= {(0x0A, "angle 0A target"), (0x0C, "angle 0C r8q"), (0x10, "V3"), (0x11, "V4"), (0x12, "V5"),
                                                            (0x13, "V5.1"), (0x14, "V5.2")}
 
+  def test_v53_release_is_frozen(self):
+    # FREEZE(V5.3): fails until cal_target_r9g's image hash (session.V53_RESULT_SHA256) and CAL_ID (opendbc
+    # angle.CAL_ID_R9G) are filled in from INTERFACE_CHANGES.md FROZEN, with one releases.json line "V5.3" and one patch
+    # (patches/angle_15_r9g.json, made from that image) that agree with them
+    assert S.V53_RESULT_SHA256 is not None, "V5.3 image not frozen: fill in session.V53_RESULT_SHA256"
+    assert S.V53_RESULT_SHA256 != R9D_TEST_SHA256, "that is cal_target_r9d's test image, superseded by r9g"
+    assert A.CAL_ID_R9G != A.CAL_ID_UNFROZEN, "V5.3 calibration not frozen: fill in opendbc angle.CAL_ID_R9G"
+    v53 = [r for r in S.load_releases() if r["build"] == S.V53_BUILD]
+    assert [(r["name"], r["cal_id"], r["result_sha256"], r["stock_sha256"]) for r in v53] == \
+      [("V5.3", A.CAL_ID_R9G, S.V53_RESULT_SHA256, S.STOCK_SHA256)]
+    patches = [p for _, p in S.load_patches(S.PATCH_DIRS[:1]) if p.get("build") == S.V53_BUILD]
+    assert len(patches) == 1 and P.release_entry(patches[0]) == v53[0] and not patches[0]["test_only"]
+
+  def test_nothing_of_v53_ships_before_its_freeze(self):
+    # until the freeze no V5.3 image, release line or patch, and never r9d's superseded test image
+    shipped = S.load_patches(S.PATCH_DIRS[:1])
+    assert R9D_TEST_SHA256 not in {r["result_sha256"] for r in S.load_releases()} | {p["result_sha256"] for _, p in shipped}
+    if S.V53_RESULT_SHA256 is None:
+      assert not [r for r in S.load_releases() if r["build"] >= S.V53_BUILD]
+      assert not [p for _, p in shipped if _build_of(p) >= S.V53_BUILD]
+
   def test_release_entry(self, stock, m1):
     e = P.release_entry(P.make(stock, m1, "car.bin", for_car=True, build=0x0A, cal_id=0xF272))
     assert e["build"] == 0x0A and e["cal_id"] == 0xF272 and "runs" not in e
@@ -382,11 +404,12 @@ class FakeCcp:
   0x5xxxx; into 0x5FC00-0x5FDFF a RAM pointer; sequential UPLOAD reads through. Drops chosen replies."""
   hardware = False
 
-  def __init__(self, mem: bytes, drop=()):
+  def __init__(self, mem: bytes, drop=(), ram=None):
     self.mem, self.mta, self.q, self.t = mem, 0, [], 0.0
     self.drop = set(drop)
     self.n_upload = 0
     self.cros = []
+    self.ram = dict(ram or {})    # RAM bytes by address (0xFFF8xxxx); 0 where not given
 
   def send(self, arb, d):
     assert arb == ccp.CRO_ID
@@ -404,7 +427,10 @@ class FakeCcp:
       rep[3:7] = self.mta.to_bytes(4, "big")
     elif cmd == ccp.UPLOAD:
       k = d[2]
-      rep[3:3 + k] = self.mem[self.mta:self.mta + k] if self.mta < len(self.mem) else bytes(k)
+      if self.mta >= 0xFFF80000:
+        rep[3:3 + k] = bytes(self.ram.get(self.mta + i, 0) for i in range(k))
+      else:
+        rep[3:3 + k] = self.mem[self.mta:self.mta + k] if self.mta < len(self.mem) else bytes(k)
       self.mta += k
       self.n_upload += 1
       if self.n_upload in self.drop:
@@ -429,9 +455,32 @@ class FakeCcp:
 class TestCcp:
   def test_never_sends_a_write_or_program_command(self):
     rd = ccp.CcpReader(FakeCcp(bytes(16)))
-    for cmd in (0x03, 0x18, 0x10, 0x22, 0x07, 0x05, 0x0E):        # DNLOAD, PROGRAM, CLEAR_MEMORY, ..
+    for cmd in (0x03, 0x18, 0x10, 0x22, 0x05, 0x0E, 0x08, 0x0C, 0x0D):  # DNLOAD, PROGRAM, CLEAR_MEMORY, START_STOP, ..
       with pytest.raises(ccp.CcpError, match="read-only"):
         rd.send([cmd, 0])
+    # DISCONNECT only as end of session: a temporary one leaves the app's connected state for a later resume
+    with pytest.raises(ccp.CcpError, match="end of session"):
+      rd.send([ccp.DISCONNECT, 0, 0x00])
+
+  def test_disconnect_is_end_of_session_to_our_station(self):
+    f = FakeCcp(bytes(16))
+    rd = ccp.CcpReader(f)
+    assert rd.disconnect()
+    assert f.cros == [bytes([ccp.DISCONNECT, 1, 0x01, 0, 0x11, 0x17, 0, 0])]
+
+  def test_disconnect_after_a_cancel_and_without_a_reply(self):
+    # sent even when the session was cancelled; a slave that never answers costs the retries, never an exception
+    f = FakeCcp(bytes(16))
+    f.send = (lambda orig: (lambda a, d: None if d[0] == ccp.DISCONNECT else orig(a, d)))(f.send)
+    logs = []
+    rd = ccp.CcpReader(f, log=logs.append, cancelled=lambda: True)
+    assert not rd.disconnect()
+    assert logs and "DISCONNECT" in logs[0]
+
+    def boom(a, d):
+      raise OSError("bus gone")
+    f.send = boom
+    assert not ccp.CcpReader(f).disconnect()
 
   def test_reads_through_the_alias_window_from_0xff00(self):
     mem = image(2)[:0x60000]
@@ -869,6 +918,7 @@ class TestBackupFirst:
     ctx = ctx_for(tmp_path, f)
     with pytest.raises(S.Abort, match="two code passes differ"):
       S.run_backup(ctx)
+    assert f.cros[-1][0] == ccp.DISCONNECT and f.cros[-1][2] == 0x01   # an aborted backup ends its session too
     assert ctx.store.backups() == []
     assert len([n for n in os.listdir(ctx.store.dumps) if "_code_" in n]) == 2      # both kept for a look
 
@@ -878,10 +928,23 @@ class TestBackupFirst:
     ctx = ctx_for(tmp_path, f)
     e = S.run_backup(ctx)
     assert e["code_sha256"] == P.sha256(stock) and e["code_is"] == "stock" and e["code_proof"] == "known stock image"
+    # CONNECT first, DISCONNECT (end of session) last, once each
+    assert f.cros[0][0] == ccp.CONNECT and f.cros[-1][0] == ccp.DISCONNECT
+    assert sum(c[0] == ccp.DISCONNECT for c in f.cros) == 1 and sum(c[0] == ccp.CONNECT for c in f.cros) == 1
     assert ctx.store.backups() == [e] and "code_2" not in e and "data_2" not in e
     assert sorted(os.listdir(ctx.store.dumps)) == sorted([e["code"], e["data"]])
-    # one code read and one data read: the 2026-12-14 backup's 2064 s of reads becomes about 1000 s
-    assert f.n_upload == -(-0x60000 // 5) + -(-0x8000 // 5)
+    # one code read and one data read: the 2026-12-14 backup's 2064 s of reads becomes about 1000 s (and the assist set's
+    # 1 + 0x18 bytes)
+    assert f.n_upload == -(-0x60000 // 5) + -(-0x8000 // 5) + 1 + -(-0x18 // 5)
+
+  def test_a_cancelled_backup_still_disconnects(self, tmp_path, monkeypatch, stock):
+    monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: dict(APP_STOCK))
+    f = FakeCcp(stock)
+    ctx = ctx_for(tmp_path, f)
+    ctx.cancelled = lambda: f.n_upload > 100
+    with pytest.raises(S.Abort, match="backup stopped"):
+      S.run_backup(ctx)
+    assert f.cros[-1][0] == ccp.DISCONNECT and ctx.store.backups() == []
 
   def test_another_image_is_read_twice_and_recorded_with_both_dumps(self, tmp_path, monkeypatch, stock):
     monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: dict(APP_STOCK))
@@ -1776,3 +1839,198 @@ def test_a_write_drops_the_fingerprint_cache_so_the_new_eps_is_read(tmp_path, mo
 def test_the_page_closes_when_the_car_leaves_park_but_never_under_a_job():
   from openpilot.sunnypilot.system.eps_flash import view as v
   assert v.running({"busy": True}) and not v.running({"busy": False})
+
+
+# ------------------------------------------------------------------ V5.3 and the car's assist set
+
+R9D_TEST_SHA256 = "d2d3180396b80f85f117b14e461095095f20240c14c88caac356e9fbbff42d2c"   # cal_target_r9d, set_mask 0x130
+
+
+def _build_of(p: dict) -> int:
+  return S._build(p)
+
+
+def assist_ram(set_id=5, learn=0, cfg=0x123456, mode=1, off_a=None, off_b=None) -> dict:
+  """The EPS RAM the backup reads for the assist set (session.ASSIST_LEARN, ASSIST_BLOCK), as the stock decode leaves it."""
+  off_a = (set_id - 1) * 0x300 if off_a is None else off_a
+  off_b = (set_id - 1) * 0x80 if off_b is None else off_b
+  block = (cfg.to_bytes(4, "big") + set_id.to_bytes(4, "big") + bytes([mode, 0, 0, 0]) + off_a.to_bytes(4, "big") +
+           bytes(4) + off_b.to_bytes(4, "big"))
+  ram = {S.ASSIST_LEARN: learn}
+  ram.update({S.ASSIST_BLOCK[0] + i: b for i, b in enumerate(block)})
+  return ram
+
+
+def v53_patches(stock, m1):
+  return [("v53.json", P.make(stock, m1, "V5.3", build=0x15, cal_id=A.CAL_ID_R9G))]
+
+
+def backup_with_set(tmp_path, stock, assist_set, why=None) -> S.Store:
+  st = store_with_backup(tmp_path, stock)
+  e = st.backups()[0]
+  e["assist_set"] = assist_set
+  if why is not None:
+    e["assist_set_why"] = why
+  S._write_json(st.backup_path, [e])
+  return st
+
+
+class TestAssistSet:
+  @pytest.fixture(autouse=True)
+  def released(self, monkeypatch):
+    # these test V5.3's install gate itself: as after the release switch (TestReleaseSwitch has the gated state)
+    monkeypatch.setattr(R, "V53_RELEASED", True)
+
+  def test_the_allowed_list_is_the_receivers(self):
+    # every set (owner, 2026-12-20): one constant, shared with the receiver
+    assert S.A.V53_ALLOWED_SETS == A.V53_ALLOWED_SETS == tuple(range(1, 11))
+
+  @pytest.mark.parametrize("set_id", range(1, 11))
+  def test_backup_reads_and_records_the_set(self, tmp_path, monkeypatch, stock, set_id):
+    monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: dict(APP_STOCK))
+    f = FakeCcp(stock, ram=assist_ram(set_id))
+    e = S.run_backup(ctx_for(tmp_path, f))
+    assert e["assist_set"] == set_id and "assist_set_why" not in e
+    assert f.cros[-1][0] == ccp.DISCONNECT
+    # only reads were sent: SET_MTA, SHORT_UP and UPLOAD between CONNECT and DISCONNECT
+    assert {c[0] for c in f.cros} <= {ccp.CONNECT, ccp.SET_MTA, ccp.SHORT_UP, ccp.UPLOAD, ccp.DISCONNECT}
+
+  @pytest.mark.parametrize("kw,why", [({"learn": 1}, "config learn pending"), ({"cfg": 0xFFFFFF}, "configuration erased"),
+                                      ({"mode": 0}, "set not decoded"), ({"set_id": 11}, "out of range"),
+                                      ({"set_id": 0, "off_a": 0, "off_b": 0}, "out of range"), ({"off_a": 0x300}, "decode inconsistent")])
+  def test_an_inconsistent_decode_is_unread(self, tmp_path, monkeypatch, stock, kw, why):
+    monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: dict(APP_STOCK))
+    e = S.run_backup(ctx_for(tmp_path, FakeCcp(stock, ram=assist_ram(**kw))))
+    assert e["assist_set"] is None and why in e["assist_set_why"]
+
+  def test_a_failed_set_read_still_backs_up_and_disconnects(self, tmp_path, monkeypatch, stock):
+    monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: dict(APP_STOCK))
+    f = FakeCcp(stock, ram=assist_ram(5))
+    orig = f.send
+
+    def send(arb, d):
+      # no reply to any SET_MTA into RAM other than MTA0's read-back
+      if d[0] == ccp.SET_MTA and int.from_bytes(d[4:8], "big") >= 0xFFF80000:
+        f.cros.append(bytes(d))
+        return
+      orig(arb, d)
+    f.send = send
+    e = S.run_backup(ctx_for(tmp_path, f))
+    assert e["assist_set"] is None and "read failed" in e["assist_set_why"] and e["code_is"] == "stock"
+    assert f.cros[-1][0] == ccp.DISCONNECT
+
+  @staticmethod
+  def _past_the_check(tmp_path, ctx):
+    """run_flash up to the image plan (stopped there): the lines it logged, and nothing sent."""
+    def past(*a, **k):
+      raise S.Abort("past the set check")
+    import unittest.mock as mock
+    with mock.patch.object(S, "plan_images", past), pytest.raises(S.Abort, match="past the set check"):
+      S.run_flash(ctx, "flash")
+    return ctx.status.snapshot()["lines"]
+
+  @pytest.mark.parametrize("set_id", range(1, 11))
+  def test_every_set_is_offered_v53_without_a_warning(self, tmp_path, stock, m1, set_id):
+    st = backup_with_set(tmp_path, stock, set_id)
+    pl = v53_patches(stock, m1)
+    o = S.offers(APP_STOCK, st, pl, hardware=False)
+    assert o["flash"] and S.v53_set_warning(st, pl[0][1]) is None
+    r = Recorder()
+    ctx = ctx_for(tmp_path, r, pl)
+    ctx.store = st
+    assert not any("assist set" in x for x in self._past_the_check(tmp_path, ctx)) and r.sent == []
+
+  @pytest.mark.parametrize("store", ["no_set_field", "unread", "invalid"])
+  def test_an_unread_or_invalid_set_warns_and_installs(self, tmp_path, stock, m1, store):
+    st = (store_with_backup(tmp_path, stock) if store == "no_set_field" else
+          backup_with_set(tmp_path, stock, None, "read failed") if store == "unread" else
+          backup_with_set(tmp_path, stock, None, "set word 0xb out of range"))
+    pl = v53_patches(stock, m1)
+    o = S.offers(APP_STOCK, st, pl, hardware=False)
+    assert o["flash"] and not o["why"].get("flash")
+    r = Recorder()
+    ctx = ctx_for(tmp_path, r, pl)
+    ctx.store = st
+    lines = self._past_the_check(tmp_path, ctx)
+    assert [x for x in lines if "warning: assist set not read" in x], lines
+
+  def test_the_update_is_offered_whatever_the_set(self, tmp_path, stock, m1, m1b):
+    pl = [("a.json", P.make(stock, m1, "V5.2", build=0x14, cal_id=0xFA90)),
+          ("b.json", P.make(stock, m1b, "V5.3", build=0x15, cal_id=A.CAL_ID_R9G))]
+    held = {**APP_M1, "result_sha256": pl[0][1]["result_sha256"], "build": 0x14}
+    for i, (s_, why) in enumerate(((2, None), (None, "read failed"), (8, None))):
+      o = S.offers(held, backup_with_set(tmp_path / str(i), stock, s_, why), pl, hardware=False)
+      assert o["update"] and o["update_to"] == 0x15
+
+  def test_an_older_release_has_no_set_warning(self, tmp_path, stock, m1):
+    st = backup_with_set(tmp_path, stock, None, "read failed")
+    pl = [("p", P.make(stock, m1, "V5.2", build=0x14, cal_id=0xFA90))]
+    assert S.v53_set_warning(st, pl[0][1]) is None
+    o = S.offers(APP_STOCK, st, pl, hardware=False)
+    assert o["flash"] and "assist_set" not in o
+
+  def test_the_newest_read_set_counts(self, tmp_path, stock):
+    st = backup_with_set(tmp_path, stock, 5)
+    st.add_backup({"ts": "t2", "code": "c1.bin", "code_sha256": "x", "code_ok": True, "assist_set": None,
+                   "assist_set_why": "read failed"})
+    assert S.recorded_assist_set(st) == (5, "")
+
+  def test_no_install_confirmation_for_the_set(self):
+    # the flash-time refusal and its "install anyway" are gone: the daemon and the session take no such flag
+    import inspect
+    assert "set_unknown_ok" not in inspect.signature(S.run_flash).parameters
+    assert not hasattr(S, "v53_set_gate") and not hasattr(epsflashd.Daemon, "set_unknown_ok")
+
+
+# ------------------------------------------------------------------ the V5.3 release switch
+
+REAL_STOCK = "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c"
+
+
+def real_store(tmp_path, assist_set=5) -> S.Store:
+  """A unit with a verified stock backup of the real stock image (no dump file: offers reads none)."""
+  st = S.Store(str(tmp_path), "VIN1")
+  st.add_backup({"ts": "t", "code": "c1.bin", "code_sha256": REAL_STOCK, "code_ok": True, "assist_set": assist_set})
+  return st
+
+
+class TestReleaseSwitch:
+  @pytest.fixture
+  def shipped(self):
+    """The shipped patches with a V5.3 one: the frozen patches/angle_15_r9g.json, or before the freeze V5.2's runs under
+    V5.3's build and name."""
+    shipped = S.load_patches(S.PATCH_DIRS[:1])
+    if any(p.get("build") == 0x15 for _, p in shipped):
+      return shipped
+    v52 = next(p for _, p in shipped if p.get("build") == 0x14)
+    v53 = {**v52, "name": "V5.3", "build": 0x15, "cal_id": A.CAL_ID_R9G, "result_sha256": "53" * 32}
+    return [*shipped, ("angle_15.json", v53)]
+
+  def held(self, shipped, build):
+    p = next(p for _, p in shipped if p.get("build") == build)
+    return {**APP_M1, "result_sha256": p["result_sha256"], "build": build}
+
+  def test_the_switch_is_off(self):
+    from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import EPS_UPDATE_TEXT
+    assert R.V53_RELEASED is False and R.OFFERED_NAME == "V5.2" and "V5.2" in EPS_UPDATE_TEXT
+
+  def test_gated_install_and_update_offer_v52(self, tmp_path, shipped):
+    assert S.usable_patch(shipped, REAL_STOCK, hardware=True)[0][1]["name"] == "V5.2"
+    o = S.offers(APP_STOCK, real_store(tmp_path), shipped, hardware=True)
+    assert o["flash"] and o["patch"]["name"] == "V5.2"
+    o = S.offers(self.held(shipped, 0x13), real_store(tmp_path / "b"), shipped, hardware=True)
+    assert o["update"] and o["update_to"] == 0x14
+
+  def test_gated_v53_unit_is_recognised_and_never_downgraded(self, tmp_path, shipped):
+    # an EPS already on V5.3 (the owner's test car): restore offered, no "update" back to V5.2
+    o = S.offers(self.held(shipped, 0x15), real_store(tmp_path), shipped, hardware=True)
+    assert not o["update"] and o["why"]["update"] == "already the newest release" and o["restore"]
+
+  def test_released_offers_v53_to_every_car(self, tmp_path, monkeypatch, shipped):
+    monkeypatch.setattr(R, "V53_RELEASED", True)
+    assert S.usable_patch(shipped, REAL_STOCK, hardware=True)[0][1]["name"] == "V5.3"
+    o = S.offers(self.held(shipped, 0x14), real_store(tmp_path), shipped, hardware=True)
+    assert o["update"] and o["update_to"] == 0x15
+    for i, s_ in enumerate((3, None)):
+      o = S.offers(APP_STOCK, real_store(tmp_path / str(i), assist_set=s_), shipped, hardware=True)
+      assert o["flash"] and o["patch"]["name"] == "V5.3"

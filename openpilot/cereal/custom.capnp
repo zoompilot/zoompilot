@@ -726,6 +726,21 @@ struct CarStateZP @0xc879af11c43cb400 {
     # page came from a learning tick (>= 55 km/h, AngleFeedback.trim_learn), false once it is older than two of its periods.
     thetaTrim @17 :Float32;
     thetaTrimLearn @18 :Bool;
+    # EPS build 0x15 with item M (V5.3; opendbc AngleFeedback, measurement pages on page TRIM's slot, SET 11-14), raw as
+    # sent, latest value of each, for logs (zoomlink's angle report). hasMeasurement: at least one measurement page this
+    # ignition; until then the others are untouched (zero). coarseOffset: the coarse latch's offset (M_OFFSET, 1/16 deg,
+    # motor sign: M_REL minus it is the coarse-only absolute angle). coarseConf: its confidence word (ABS_OK_W).
+    # lagSample: SAS minus the coarse angle on the page's own tick, 1/16 deg, saturated at +-127, -128 while the SAS was
+    # invalid (and before the first sample). absOkB / fineBad: the flag bytes the lag pages carry (ABS_OK_B on LAG_A,
+    # FINE_BAD on LAG_F). passTimer: the cave's pass timer (SET 15, EPS rc4 on), TCNT_1 counts of 0.8 us from the main
+    # tick's start to the page's build (a 4 ms tick is 5000), 0 before the first such page.
+    hasMeasurement @19 :Bool;
+    coarseOffset @20 :Int16;
+    coarseConf @21 :UInt16;
+    lagSample @22 :Int8;
+    absOkB @23 :UInt8;
+    fineBad @24 :UInt8;
+    passTimer @25 :UInt16;
 
     # opendbc angle.Cause, mapped by name (card_ext.py); a cause this schema does not name yet
     # (a later EPS revision) is logged as other; the EPS's own code is in epsReason either way
@@ -755,6 +770,11 @@ struct CarStateZP @0xc879af11c43cb400 {
       plausibility @22;
       yawCheck @23;
       senderCheck @24;
+      # EPS build 0x15 (V5.3): why it handed steering back (page TRIM / MOTOR flags)
+      authLost @25;
+      motorMode @26;
+      service @27;
+      setInvalid @28;
     }
   }
 

@@ -152,7 +152,7 @@ def test_new_delay_for_the_same_firmware_restarts_the_estimate():
   # an estimate learnt under one delay is not restored under another, for the same firmware: v5.1's estimate learnt at
   # 0.40 does not survive the move to 0.18, which starts from 0.38
   from opendbc.car.mazda import angle
-  assert angle.STEER_ACTUATOR_DELAY == V51[2] and V51[0] in angle.BUILDS and angle.CAL_ID == V51[1]
+  assert angle.STEER_ACTUATOR_DELAY == V51[2] and V51[0] in angle.BUILDS and angle.CAL_ID_R9C == V51[1]
   params = FakeParams()
   drive(params, V51_OLD, learn=0.62, cp_delay=NEW_CP_DELAY)
   assert drive(params, V51_OLD, cp_delay=NEW_CP_DELAY)[0] == (0.62, True)

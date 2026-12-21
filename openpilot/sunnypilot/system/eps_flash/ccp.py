@@ -6,8 +6,13 @@ See the LICENSE.md file in the root directory for more details.
 
 Read-only, keyless CCP backup of the KSD5 EPS through its running application (CRO 0x6B0, DTO 0x6B1),
 after sh2a-eps-emu mazda/flash/tools/ccp_eps_backup.py and the restart rule of ccp/eps_ccp_flash.py
-(ea4a458). Commands sent: CONNECT, GET_VERSION, EXCHANGE_ID, SET_MTA, UPLOAD, SHORT_UP. Every frame
+(ea4a458). Commands sent: CONNECT, GET_VERSION, EXCHANGE_ID, SET_MTA, UPLOAD, SHORT_UP, DISCONNECT. Every frame
 goes through CcpReader.send, which refuses any other command code (READ_ONLY).
+
+Every session ends with a permanent DISCONNECT (disconnect()). The app keeps its connected bit (0xFFF80010 0x20) until
+DISCONNECT or power-off, and EPS firmware V5.3 hands steering back to stock while it is set (its SERVICE flag): without
+it a backup leaves angle steering off for the rest of that ignition. In the app's slave (KSD5 FUN_00039dfa, case 7)
+DISCONNECT always clears 0x20; type 0 (temporary) sets 0x10, any other type stops DAQ and re-locks.
 
 Reads are sequential UPLOADs of 5 bytes. UPLOAD advances MTA0 itself, so a lost reply is never resent
 in place: the read restarts with a SET_MTA, and SET_MTA is only sent where the application does not
@@ -21,7 +26,8 @@ address that was set.
 CRO_ID, DTO_ID = 0x6B0, 0x6B1
 STATION = 0x1711
 CONNECT, SET_MTA, UPLOAD, SHORT_UP, EXCHANGE_ID, GET_VERSION = 0x01, 0x02, 0x04, 0x0F, 0x17, 0x1B
-READ_ONLY = frozenset({CONNECT, SET_MTA, UPLOAD, SHORT_UP, EXCHANGE_ID, GET_VERSION})
+DISCONNECT, DISCONNECT_END = 0x07, 0x01   # DISCONNECT, end of session (permanent): writes nothing
+READ_ONLY = frozenset({CONNECT, SET_MTA, UPLOAD, SHORT_UP, EXCHANGE_ID, GET_VERSION, DISCONNECT})
 RAM_MTA0 = 0xFFF80014
 UPLOAD_BYTES = 5          # the most one UPLOAD returns: an 8-byte DTO less PID, ERR and CTR
 ALIAS_LO, ALIAS_HI, ALIAS_RESTART = 0x10000, 0x40000, 0xFF00
@@ -67,6 +73,8 @@ class CcpReader:
       raise CcpError(f"refusing CCP command {frame[0]:#04x}: this client is read-only")
     if frame[0] in (UPLOAD, SHORT_UP) and frame[2] > UPLOAD_BYTES:
       raise CcpError("UPLOAD size > 5")
+    if frame[0] == DISCONNECT and frame[2] != DISCONNECT_END:
+      raise CcpError("DISCONNECT is only sent as end of session")
     self.ctr = (self.ctr + 1) & 0xFF
     frame[1] = self.ctr
     while self.t.recv(0) is not None:   # drain stale replies
@@ -74,10 +82,10 @@ class CcpReader:
     self.t.send(CRO_ID, bytes(frame))
     return self.ctr
 
-  def xfer(self, body, retries=None) -> bytes:
+  def xfer(self, body, retries=None, cancellable=True) -> bytes:
     """One CRO, its CRM. retries: resend with a new counter after a timeout (idempotent commands only)."""
     for _ in range(self.retries if retries is None else retries):
-      if self.cancelled():
+      if cancellable and self.cancelled():
         raise Cancelled("cancelled")
       c = self.send(body)
       deadline = self.t.now() + self.timeout_s
@@ -98,6 +106,16 @@ class CcpReader:
 
   def connect(self) -> None:
     self.xfer([CONNECT, 0, STATION & 0xFF, STATION >> 8], retries=4)
+
+  def disconnect(self) -> bool:
+    """End the session (DISCONNECT, end of session). Sent however the session ended, a cancel included; never
+    raises. True when the slave acknowledged it."""
+    try:
+      self.xfer([DISCONNECT, 0, DISCONNECT_END, 0, STATION & 0xFF, STATION >> 8], retries=4, cancellable=False)
+      return True
+    except Exception as e:   # in a finally: never hide what ended the session
+      self.log(f"CCP DISCONNECT: {e}")
+      return False
 
   def version(self):
     d = self.xfer([GET_VERSION, 0, 2, 1])
