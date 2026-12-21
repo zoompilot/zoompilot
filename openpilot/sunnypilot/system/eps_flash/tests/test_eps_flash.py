@@ -2012,7 +2012,7 @@ class TestReleaseSwitch:
 
   def test_the_switch_is_off(self):
     from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import EPS_UPDATE_TEXT
-    assert R.V53_RELEASED is False and R.OFFERED_NAME == "V5.2" and "V5.2" in EPS_UPDATE_TEXT
+    assert R.V53_RELEASED is False and R.V6_RELEASED is False and R.OFFERED_NAME == "V5.2" and "V5.2" in EPS_UPDATE_TEXT
 
   def test_gated_install_and_update_offer_v52(self, tmp_path, shipped):
     assert S.usable_patch(shipped, REAL_STOCK, hardware=True)[0][1]["name"] == "V5.2"
@@ -2025,6 +2025,21 @@ class TestReleaseSwitch:
     # an EPS already on V5.3 (the owner's test car): restore offered, no "update" back to V5.2
     o = S.offers(self.held(shipped, 0x15), real_store(tmp_path), shipped, hardware=True)
     assert not o["update"] and o["why"]["update"] == "already the newest release" and o["restore"]
+
+  def test_v6_waits_for_its_own_switch(self, tmp_path, monkeypatch, shipped):
+    # a V6 patch beside V5.3's: V5.3's switch never offers it, for install or update; only V6_RELEASED does
+    v53 = next(p for _, p in shipped if p.get("build") == 0x15)
+    v6 = {**v53, "name": "V6", "build": A.V6_BUILD, "cal_id": A.CAL_IDS_V6[0], "result_sha256": "66" * 32}
+    pl = [*shipped, ("angle_16.json", v6)]
+    assert S.usable_patch(pl, REAL_STOCK, hardware=True)[0][1]["name"] == "V5.2"
+    monkeypatch.setattr(R, "V53_RELEASED", True)
+    assert S.usable_patch(pl, REAL_STOCK, hardware=True)[0][1]["name"] == "V5.3"
+    o = S.offers(self.held(pl, 0x15), real_store(tmp_path), pl, hardware=True)
+    assert not o["update"] and o["why"]["update"] == "already the newest release"
+    monkeypatch.setattr(R, "V6_RELEASED", True)
+    assert S.usable_patch(pl, REAL_STOCK, hardware=True)[0][1]["name"] == "V6"
+    o = S.offers(self.held(pl, 0x15), real_store(tmp_path / "b"), pl, hardware=True)
+    assert o["update"] and o["update_to"] == A.V6_BUILD
 
   def test_released_offers_v53_to_every_car(self, tmp_path, monkeypatch, shipped):
     monkeypatch.setattr(R, "V53_RELEASED", True)
