@@ -741,6 +741,37 @@ struct CarStateZP @0xc879af11c43cb400 {
     absOkB @23 :UInt8;
     fineBad @24 :UInt8;
     passTimer @25 :UInt16;
+    # The largest pass timer this ignition (AngleFeedback.pass_timer_max, counts as passTimer; D05 M10), 0 before the first.
+    passTimerMax @26 :UInt16;
+    # EPS build 0x16 (V6; opendbc AngleFeedback.limit and angle_v6.LimitWatch), for logs only (zoomlink's angle report):
+    # nothing on the car side acts on any of it. hasLimit: at least one LIMIT page (0x6B3 page 6, on the TRIM slot's
+    # sub-pages 3 and 5) this ignition; until then the four after it are untouched (zero). limitSetId: the assist set the EPS
+    # decoded; limitEnvK: its envelope gain env_k (sent >> 2, so 273 reads 272; 0 envelope off); limitFlags: the page's byte 6
+    # as sent (bit 0 RAISED, 1 C6_OK, 2 ZONE, 3 TWIN, 5:4 REL_X, 6 RATE). limitPages: LIMIT pages this ignition; zonePages,
+    # twinPages, ratePages: those with each flag; flagPagesHandsOff: those with any of the three while no hand was on the wheel.
+    hasLimit @27 :Bool;
+    limitSetId @28 :UInt8;
+    limitEnvK @29 :UInt16;
+    limitFlags @30 :UInt8;
+    limitPages @31 :UInt32;
+    zonePages @32 :UInt32;
+    twinPages @33 :UInt32;
+    ratePages @34 :UInt32;
+    flagPagesHandsOff @35 :UInt32;
+    # The ceiling (u, the EPS table's unit) and slew (0x241 counts/s) a V6 image applies at the SPEED page's speed, from its
+    # CAL_ID's D03 rows and RAISED (angle_v6.applied_limit, applied_slew); 0 while unknown (no SPEED page, not a V6 image).
+    appliedLimit @36 :UInt16;
+    appliedSlew @37 :UInt16;
+    # The EPS's speed (SPEED page SPD_USED) minus carState vEgoRaw, km/h, at the latest SPEED page, and the largest |value| this
+    # ignition: a cross-check, any build; hasSpeedCheck false (both zero) before the first SPEED page.
+    hasSpeedCheck @38 :Bool;
+    epsSpeedDiff @39 :Float32;
+    epsSpeedDiffMax @40 :Float32;
+    # The wheel rate (0x082 over 50 ms) while the EPS steers, against 1.5 x rate_row(v) + 5 deg/s (D02 section 5): excursions
+    # above it this ignition, those with no hand on the wheel, and the largest rate as a share of that line (1.0 = on it).
+    wheelRateExcursions @41 :UInt32;
+    wheelRateExcursionsHandsOff @42 :UInt32;
+    wheelRateRatioMax @43 :Float32;
 
     # opendbc angle.Cause, mapped by name (card_ext.py); a cause this schema does not name yet
     # (a later EPS revision) is logged as other; the EPS's own code is in epsReason either way

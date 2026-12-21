@@ -29,6 +29,21 @@ drive, whose "angle" report is queued on its own like the race's. Everything is 
   - pass_timer_max_us, pass_timer_p99_us: the largest and the 99th percentile pass timer (TCNT_1 counts of 0.8 us from the
     EPS's main tick start to the page's build; a 4 ms tick is 5000 counts), us; None without a pass-timer page (passTimer 0:
     before the first, or an EPS before rc4)
+- pass_timer_peak_us: the largest pass timer the EPS read this ignition (angleEps.passTimerMax, every MEAS_PASS page, not
+  only the 10 Hz samples above), us; None without a pass-timer page
+- eps_limit: V6's LIMIT page (EPS build 0x16, angleEps.hasLimit and the fields after it), None on a drive without one. Counts are
+  the carstate's own over the ignition (every page, not the samples); shares are over the samples that had a page:
+  - pages, zone_pages, twin_pages, rate_pages: LIMIT pages, and those with ZONE / TWIN / RATE; flag_pages_hands_off: those
+    with any of the three while no hand was on the wheel
+  - set_ids: the assist sets the EPS decoded; env_k: [min, max] of its envelope gain; rel_x_max: the largest REL_X
+  - raised_share, c6_ok_share: share of samples with RAISED / C6_OK
+  - applied_limit_u, applied_slew: [min, max] of the ceiling (u) and slew (0x241 counts/s) the image applies at the EPS's
+    speed (angle_v6.applied_limit / applied_slew, from the CAL_ID's D03 rows), None if never known
+- speed_check: the EPS's speed (SPEED page SPD_USED) minus carState vEgoRaw, any build: diff_kph [min, max, last] over the
+  samples, abs_max_kph the carstate's largest |value| over every page; None before a SPEED page
+- wheel_rate: the wheel rate (0x082 over 50 ms) while the EPS steered, against 1.5 x rate_row(v) + 5 deg/s, any build:
+  excursions above it, hands_off those with no hand on the wheel, ratio_max the largest rate as a share of the line; None
+  on a drive the EPS never steered with fresh feedback
 """
 from collections import Counter
 
@@ -38,7 +53,7 @@ from openpilot.sunnypilot.zoomlink.feature import Feature
 # upstream's steering faults, the silent self-clearing one, and the angle EPS's own (EventNameZP.angleEps*)
 STEER_EVENTS = ("steerTempUnavailable", "steerTempUnavailableSilent", "steerUnavailable")
 REPORT_KEYS = ("m", "lat_m", "angle_faults", "eps_firmware", "trim_deg", "trim_max_deg", "trim_converge_s", "meas",
-               "git_commit", "git_branch", "start")
+               "pass_timer_peak_us", "eps_limit", "speed_check", "wheel_rate", "git_commit", "git_branch", "start")
 CAUSE_HOLD_NS = 1_000_000_000   # an alert takes the EPS cause shown up to this long before it: lateral drops the cause
 CAUSES = {v: k for k, v in custom.CarStateZP.AngleEps.Cause.schema.enumerants.items()}
 NO_STATE = (0, 0, 0, False)
@@ -61,7 +76,7 @@ def is_angle_event(name: str) -> bool:
 
 class Angle(Feature):
   NAME = "angle"
-  VERSION = 3                 # 2: the THETA trim; 3: item M's measurements (meas)
+  VERSION = 4                 # 2: the THETA trim; 3: item M's measurements (meas); 4: V6's limit, speed and rate checks
   SERVICES = ("carStateSP",)
   REPORT_KEYS = REPORT_KEYS
   detect = staticmethod(is_angle)
@@ -84,6 +99,18 @@ class Angle(Feature):
     self.fine_bad_n = 0
     self.pass_timers: Counter = Counter()   # pass-timer samples by value (counts), passTimer 0 left out
     self.last_lag = 0
+    self.pass_peak = 0               # passTimerMax, counts
+    self.limit_n = 0                 # carStateSP samples with a LIMIT page seen
+    self.limit_counts = [0] * 5      # pages, zone, twin, rate, flag hands-off (the carstate's counts: the largest)
+    self.set_ids: set[int] = set()
+    self.env_k: list[int] | None = None
+    self.rel_x_max = 0
+    self.raised_n = 0
+    self.c6_ok_n = 0
+    self.applied: list[list[int] | None] = [None, None]   # [min, max] of appliedLimit, appliedSlew
+    self.speed_diff: list[float] | None = None
+    self.speed_abs_max = 0.
+    self.rate = [0, 0, 0.]           # wheelRateExcursions, ...HandsOff, wheelRateRatioMax: the largest
 
   def on_msg(self, e, at: float) -> None:
     eps = e.carStateSP.zoompilot.angleEps
@@ -97,6 +124,49 @@ class Angle(Feature):
       self._trim(eps.thetaTrim, eps.thetaTrimLearn, dt)
     if eps.hasMeasurement:
       self._meas(eps.coarseOffset, eps.coarseConf, eps.lagSample, eps.absOkB, eps.fineBad, eps.passTimer)
+    self.pass_peak = max(self.pass_peak, eps.passTimerMax)
+    if eps.hasLimit:
+      self._limit(eps.limitSetId, eps.limitEnvK, eps.limitFlags, (eps.limitPages, eps.zonePages, eps.twinPages, eps.ratePages,
+                                                                 eps.flagPagesHandsOff), eps.appliedLimit, eps.appliedSlew)
+    if eps.hasSpeedCheck:
+      self._speed(eps.epsSpeedDiff, eps.epsSpeedDiffMax)
+    self.rate = [max(self.rate[0], eps.wheelRateExcursions), max(self.rate[1], eps.wheelRateExcursionsHandsOff),
+                 max(self.rate[2], eps.wheelRateRatioMax)]
+
+  def _limit(self, set_id: int, env_k: int, flags: int, counts: tuple, applied_limit: int, applied_slew: int) -> None:
+    self.limit_n += 1
+    self.limit_counts = [max(a, b) for a, b in zip(self.limit_counts, counts, strict=True)]
+    self.set_ids.add(set_id)
+    self.env_k = [env_k, env_k] if self.env_k is None else [min(self.env_k[0], env_k), max(self.env_k[1], env_k)]
+    self.rel_x_max = max(self.rel_x_max, (flags >> 4) & 3)
+    self.raised_n += bool(flags & 0x01)
+    self.c6_ok_n += bool(flags & 0x02)
+    for i, v in enumerate((applied_limit, applied_slew)):
+      if v:
+        self.applied[i] = [v, v] if self.applied[i] is None else [min(self.applied[i][0], v), max(self.applied[i][1], v)]
+
+  def _speed(self, diff: float, abs_max: float) -> None:
+    self.speed_diff = [diff] * 3 if self.speed_diff is None else [min(self.speed_diff[0], diff), max(self.speed_diff[1], diff), diff]
+    self.speed_abs_max = max(self.speed_abs_max, abs_max)
+
+  def limit(self) -> dict | None:
+    if not self.limit_n:
+      return None
+    pages, zone, twin, rate, hands_off = self.limit_counts
+    return {"pages": pages, "zone_pages": zone, "twin_pages": twin, "rate_pages": rate, "flag_pages_hands_off": hands_off,
+            "set_ids": sorted(self.set_ids), "env_k": self.env_k, "rel_x_max": self.rel_x_max,
+            "raised_share": round(self.raised_n / self.limit_n, 4), "c6_ok_share": round(self.c6_ok_n / self.limit_n, 4),
+            "applied_limit_u": self.applied[0], "applied_slew": self.applied[1]}
+
+  def speed_check(self) -> dict | None:
+    if self.speed_diff is None:
+      return None
+    return {"diff_kph": [round(v, 2) for v in self.speed_diff], "abs_max_kph": round(self.speed_abs_max, 2)}
+
+  def wheel_rate(self) -> dict | None:
+    if not self.rate[2]:
+      return None
+    return {"excursions": self.rate[0], "hands_off": self.rate[1], "ratio_max": round(self.rate[2], 3)}
 
   def _meas(self, offset: int, conf: int, lag: int, abs_ok_b: int, fine_bad: int, pass_timer: int = 0) -> None:
     self.meas_n += 1
@@ -172,4 +242,6 @@ class Angle(Feature):
     seen = self.trim is not None
     return {"angle_faults": self.faults, "eps_firmware": self.firmware, "trim_deg": round(self.trim, 4) if seen else None,
             "trim_max_deg": round(self.trim_max, 4) if seen else None,
-            "trim_converge_s": round(converge, 1) if converge is not None else None, "meas": self.meas()}
+            "trim_converge_s": round(converge, 1) if converge is not None else None, "meas": self.meas(),
+            "pass_timer_peak_us": round(self.pass_peak * PASS_TIMER_US, 1) if self.pass_peak else None, "eps_limit": self.limit(),
+            "speed_check": self.speed_check(), "wheel_rate": self.wheel_rate()}

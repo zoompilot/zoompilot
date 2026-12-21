@@ -524,7 +524,7 @@ def test_an_angle_drive_reports_its_measurements(roots):
   from openpilot.cereal import messaging
   from openpilot.sunnypilot.zoomlink import drive_summary
   from openpilot.sunnypilot.zoomlink.angle_report import Angle
-  assert Angle.VERSION == 3
+  assert Angle.VERSION == 4
   route = "00000037--abcdef0123"
   segment(roots, route, 0)
   t0 = 10**12
@@ -554,6 +554,62 @@ def test_an_angle_drive_reports_its_measurements(roots):
   assert s["meas"] == want
   [rep] = reports("angle")
   assert rep["body"]["meas"] == want
+
+
+def test_an_angle_drive_without_v6_fields():
+  """A drive before V6 (or before the EPS sent any of it): the four V6 keys are None."""
+  from openpilot.sunnypilot.zoomlink.angle_report import Angle
+  from openpilot.sunnypilot.zoomlink.feature import Drive
+  s = Angle(Drive()).summary()
+  assert (s["pass_timer_peak_us"], s["eps_limit"], s["speed_check"], s["wheel_rate"]) == (None, None, None, None)
+
+
+def test_an_angle_drive_reports_v6_limits(roots):
+  """A V6 drive (build 0x16): LIMIT pages from 1 s in (RAISED from 2 s, a ZONE burst, set 5 then 8), the EPS speed check
+  on every sample from 0.5 s, two wheel-rate excursions, a pass-timer peak only the ignition max carries. The report has
+  the carstate's counts (the largest), the shares over the samples with a page, and the ranges."""
+  from opendbc.car.mazda.values import MazdaFlags
+  from openpilot.cereal import messaging
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "00000038--abcdef0123"
+  segment(roots, route, 0)
+  t0 = 10**12
+  m = messaging.new_message("carParams")
+  m.carParams.brand = "mazda"
+  m.carParams.flags = int(MazdaFlags.ANGLE_EPS)
+  msgs = [(t0, m)]
+  for i in range(50):
+    t = t0 + i * 100_000_000
+    cs = messaging.new_message("carState")
+    cs.carState.vEgo = 20.
+    sp = messaging.new_message("carStateSP")
+    eps = sp.carStateSP.zoompilot.angleEps
+    eps.firmwareBuild, eps.firmwareCalId = 0x16, 0x6222
+    eps.passTimerMax = 0 if i < 5 else 3000 if i < 20 else 5100
+    if i >= 10:
+      eps.hasLimit = True
+      eps.limitSetId = 5 if i < 40 else 8
+      eps.limitEnvK = 512 if i < 30 else 128
+      eps.limitFlags = (0x01 if i >= 20 else 0) | 0x02 | (0x04 | 0x20 if 30 <= i < 33 else 0)
+      eps.limitPages, eps.zonePages, eps.flagPagesHandsOff = 2 * (i - 9), min(max(i - 29, 0), 3), min(max(i - 29, 0), 1)
+      eps.appliedLimit, eps.appliedSlew = (1951, 1414) if i >= 20 else (1250, 909)
+    if i >= 5:
+      eps.hasSpeedCheck = True
+      eps.epsSpeedDiff, eps.epsSpeedDiffMax = (0.5 if i % 2 else -1.0), 1.5
+    eps.wheelRateExcursions, eps.wheelRateExcursionsHandsOff = (0 if i < 25 else 1 if i < 35 else 2), 0
+    eps.wheelRateRatioMax = 0. if i < 3 else 0.8 if i < 25 else 1.42
+    msgs += [(t, cs), (t, sp)]
+  write_qlog(roots / f"{route}--0", msgs)
+  assert drive_summary.step(10)
+  s = drive_summary.load(route)
+  want_limit = {"pages": 80, "zone_pages": 3, "twin_pages": 0, "rate_pages": 0, "flag_pages_hands_off": 1, "set_ids": [5, 8],
+                "env_k": [128, 512], "rel_x_max": 2, "raised_share": 0.75, "c6_ok_share": 1.0,
+                "applied_limit_u": [1250, 1951], "applied_slew": [909, 1414]}
+  want = {"pass_timer_peak_us": 4080.0, "eps_limit": want_limit, "speed_check": {"diff_kph": [-1.0, 0.5, 0.5], "abs_max_kph": 1.5},
+          "wheel_rate": {"excursions": 2, "hands_off": 0, "ratio_max": 1.42}}
+  assert {k: s[k] for k in want} == want
+  [rep] = reports("angle")
+  assert {k: rep["body"][k] for k in want} == want
 
 
 def test_a_feature_version_rise_rereads_only_the_drives_it_claims(roots, mazda_features):
