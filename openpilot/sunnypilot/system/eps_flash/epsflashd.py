@@ -433,6 +433,7 @@ class Daemon:
     self.result: dict | None = None
     self.action: str | None = None
     self.stage: int | None = None     # a V6 stage the command asked for ({"cmd": "update", "stage": 1}); none on the page
+    self.rom: str | None = None       # a V6 ROM variant the command asked for ({"cmd": "update", "rom": "R"}); none on the page
     self.error: str | None = None
     self.rpm: tuple[float, float] | None = None     # (monotonic, rpm) of the last ENGINE_DATA
     self.car = Car(DRIVE_FRESH_S)                   # gear and speed, for the page to close out of park
@@ -641,7 +642,8 @@ class Daemon:
         e = S.run_backup(ctx)
         out = {"ok": True, "msg": f"backup {e['ts']}: code {e['code_is']}"}
       elif step in ("flash", "restore", "update"):
-        asked = {"stage": self.stage} if self.stage is not None and step in ("flash", "update") else {}
+        asked = {k: v for k, v in (("stage", self.stage), ("rom", self.rom)) if v is not None} \
+          if step in ("flash", "update") else {}
         j = S.run_flash(ctx, step, **asked)
         out = {"ok": True, "msg": f"{step} done: {j['target_f188']}"}
       elif step == "recover_restore":
@@ -729,6 +731,7 @@ class Daemon:
       self.action = c
       stage = cmd.get("stage")
       self.stage = stage if isinstance(stage, int) and not isinstance(stage, bool) else None
+      self.rom = cmd.get("rom") if cmd.get("rom") in ("K", "R") else None
       self.worker = threading.Thread(target=self._run, args=(c,), daemon=True)
       self.worker.start()
 
@@ -743,6 +746,8 @@ class Daemon:
     d["gates_backup"] = self.gates(S.VOLTAGE_BACKUP_MV)
     d["gates_erase"] = self.gates(S.VOLTAGE_ERASE_MV, keyed=True)
     d["key_refused"] = self.key_refused() is not None
+    # every block this unit refused to erase (locks.json, D11 K1); None: a refusal with no block named
+    d["locked_blocks"] = sorted({str(e.get("block")) if e.get("block") else "unit" for e in store.locks()})
     v = [x for _, x in self.volts]
     d["battery_v"] = round(min(v) / 1000, 2) if v else None
     d["engine"] = self.engine()

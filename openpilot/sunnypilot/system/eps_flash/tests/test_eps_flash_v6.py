@@ -26,7 +26,7 @@ from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import APP_M1, A
 SIZE = P.SIZE
 STOCK_TABLE = (1724, 1724, 1552, 1379, 862, 862, 862, 862, 862)     # 0x5666C = 0x1D12C on the stock image
 AXIS = (20, 40, 60, 80, 100, 120, 160, 200, 240)
-RAISED = (2208, 2208, 1900, 1900, 1900, 1470, 1200, 1130, 900)       # V6_IMPL_SPEC V6-B1 (D02's table)
+RAISED = (2208, 2208, 1900, 1720, 1360, 1300, 1095, 862, 862)       # D09's ROM R table (D02's V6-B1 table superseded)
 V6 = A.V6_BUILD
 NOCAN = SimpleNamespace(hardware=False, sleep=lambda s: None)    # a transport no test here sends on
 
@@ -320,7 +320,7 @@ class TestChoice:
     b[0x30020] ^= 1
     bad = [*[c for c in pl if c[1] is not r1], ("r1bad.json", P.make(stock, checksums.fix(bytes(b)), "V6 R-S1", build=V6,
                                                                      cal_id=0x6111, rom="R", stage=1))]
-    with pytest.raises(S.Abort, match="cal-only"):
+    with pytest.raises(S.Abort, match="outside its allowed bytes"):
       S.plan_images(ctx_with(tmp_path, st, bad), "update", r0["result_sha256"], stage=1)
 
 

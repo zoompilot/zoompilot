@@ -12,6 +12,7 @@ uploaded), one directory per unit:
   backup.json        every backup: two code passes, two data passes, their sha256, what the code is
   dumps/             the passes themselves (copy them off the device)
   journal.json       the last flash or restore: direction, source and target sha, phase
+  locks.json         every erase the unit refused (block, kind): kept across later flashes, never removed by the kit
   erase_cycles.json  erase count per block (the flasher refuses past 90; the part guarantees 100)
   logs/              one log per session, named by its start time
 
@@ -33,7 +34,10 @@ In the boot, only Resume and Restore are offered, unless the last stop was the d
   journal started from, refuses an image if anything outside the kit blocks (0x10000 and 0x30000-0x5FFFF) differs,
   and rewrites only the kit blocks that differ and took an erase, 0x50000 always (the CANExplorer kit's
   restore-changed, flash_kit_cx5/kit/uds_flash_canexplorer.py). The image it completes is the one the unit ran
-  before: the old release after an update or a restore, the own dump after an install.
+  before: the old release after an update or a restore, the own dump after an install. When no image fits because
+  the refused erase itself changed its block (not NRC 0x72), that block's erase is tried once more (repair_retry).
+A refused erase is kept in locks.json. A refusal at block 0x10000 locks that block only: an image that needs it
+rewritten is refused, everything else stays offered (lock_blocks_image). Any other refusal locks the whole unit.
 Every image written passes block1.problems() first (the V6 seal and block 0x10000 rules), before any frame that
 can lead to an erase. Block order is the VBF's: 0x50000 (validity word) erased first and written last, so a V6
 image's block 0x10000 is erase #2 and write #1.
@@ -106,6 +110,19 @@ KIT_BLOCKS = ((0x10000, 0x20000), (0x30000, 0x40000), (0x40000, 0x50000), (0x500
 POWER_CYCLE = ("The EPS stays in its boot (no power steering). Switch the ignition off, wait 10 s, switch it on, " +
                "then come back here")
 
+# What a V6-to-V6 change may write (D11 K4). A stage change R-Sx -> R-Sy: V6-B9's calibration blocks and the SUM-16
+# word only. K-S0 -> R-S0: those, the two ceiling table copies (the monitor's at 0x1D12C, the application's at 0x5666C)
+# and the CRC-B word (block1.MAY_CHANGE). Ends exclusive.
+V6_STAGE_RANGES = ((0x4F00C, 0x50000), (0x57B00, 0x57B40), (0x5BF00, 0x5BF0C), (0x5FF80, 0x5FF82))
+K_TO_R_RANGES = (*B1.MAY_CHANGE, B1.APP_TABLE, *V6_STAGE_RANGES)
+
+# A refused erase (D11 K1, K2): its kind, as _lock_refusal tells it. "unknown" (a refusal from a journal written before
+# locks.json, or an unreadable locks.json) counts as a whole-unit lock, as does any refusal not of block 0x10000.
+REFUSAL_KINDS = ("nrc72", "nrc", "driver")
+LOCK_BLOCK = "0x10000"
+LOCKED_UNIT = "a block refused its erase"
+LOCKED_BLOCK1 = "block 0x10000 refused its erase: this image needs it rewritten"
+
 
 class Abort(Exception):
   """Stops the session with a message for the page. fatal: an erase had started; the unit sits in its boot and
@@ -159,6 +176,33 @@ class Store:
     self.journal_path = os.path.join(self.unit_dir, "journal.json")
     self.cycles_path = os.path.join(self.unit_dir, "erase_cycles.json")
     self.key_refusal_path = os.path.join(self.unit_dir, "key_refused.json")
+    self.locks_path = os.path.join(self.unit_dir, "locks.json")
+
+  # Every erase this unit refused (D11 K1): {"block", "kind", "direction", "source_sha256", "target_sha256", "ts"}, ts the
+  # refused run's journal ts. Kept across every later flash (the journal is not: set_journal overwrites it); the kit
+  # never removes an entry.
+  def locks(self) -> list[dict]:
+    """The lock record. A journal with a refusal (lock_refusal, or a Repair's locked) that the record does not hold,
+    written before the record existed, is added to it once, kind "unknown" (a whole-unit lock). A record that exists but
+    cannot be read counts as one unknown refusal."""
+    out = _read_json(self.locks_path, None)
+    if out is None or not isinstance(out, list) or not all(isinstance(e, dict) for e in out):
+      if os.path.exists(self.locks_path):
+        return [{"block": None, "kind": "unknown", "why": "locks.json unreadable"}]
+      out = []
+    j = self.journal() or {}
+    if j.get("lock_refusal") or j.get("locked"):
+      key = j.get("refusal_ts") or j.get("ts")
+      if not any(e.get("ts") == key for e in out):
+        e = {"block": j.get("refused_block"), "kind": "unknown", "direction": j.get("direction"),
+             "source_sha256": j.get("source_sha256"), "target_sha256": j.get("target_sha256"), "ts": key, "migrated": True}
+        out.append(e)
+        _write_json(self.locks_path, out)
+    return out
+
+  def add_lock(self, entry: dict) -> None:
+    cur = _read_json(self.locks_path, None)
+    _write_json(self.locks_path, (cur if isinstance(cur, list) else []) + [entry])
 
   # The EPS refused a security key (NRC 0x35/0x36/0x37 to 27): each try costs an attempt, and on the owner's car two
   # wrong keys left it refusing programming for a long time. No key is sent again until the car has been off.
@@ -353,12 +397,17 @@ def stage_name(p: dict) -> str:
 
 
 def usable_patch(patches, stock_sha: str, hardware: bool, store: Store | None = None, held_sha: str | None = None,
-                 stage: int | None = None):
+                 stage: int | None = None, rom: str | None = None, explicit: bool | None = None):
   """The patch Install and Update write: the newest offered build (highest build) for this stock image. Test-only
   patches never go to a hardware transport, and a release not yet released (release.offered) is never offered. Two
   patches with the same newest build are refused, except V6, one build with several images, picked by _v6_pick from
-  the unit's calibration set (store), the release it holds (held_sha) and an explicit stage."""
-  cands = [(path, p) for path, p in patches if p["stock_sha256"] == stock_sha and R.offered(_build(p))]
+  the unit's calibration set (store), the release it holds (held_sha), an explicit stage and an explicit ROM variant
+  (rom, "K" or "R"). explicit: the command named a rom or a stage (the default when either is given; the page's own
+  offers pass False). Before V6 is released only an explicit command may take it (release.offered, D11 K5), and an
+  explicit command never falls back to an older build."""
+  if explicit is None:
+    explicit = rom is not None or stage is not None
+  cands = [(path, p) for path, p in patches if p["stock_sha256"] == stock_sha and R.offered(_build(p), explicit)]
   if hardware:
     cands = [(path, p) for path, p in cands if not p["test_only"]]
   if not cands:
@@ -366,25 +415,33 @@ def usable_patch(patches, stock_sha: str, hardware: bool, store: Store | None = 
   top = max(_build(p) for _, p in cands)
   newest = [c for c in cands if _build(c[1]) == top]
   if top >= A.V6_BUILD:
-    return _v6_pick(newest, patches, store, held_sha, stage)
+    return _v6_pick(newest, patches, store, held_sha, stage, rom)
+  if explicit:
+    return None, "V6 is not offered here: a rom or a stage needs V6 released or " + R.V6_TEST_FILE
   if len(newest) != 1:
     return None, f"{len(newest)} patches for this image: keep one"
   return newest[0], None
 
 
-def _v6_pick(v6, patches, store: Store | None, held_sha: str | None, stage: int | None):
+def _v6_pick(v6, patches, store: Store | None, held_sha: str | None, stage: int | None, rom: str | None = None):
   """V6's image for this unit. A unit not on V6 gets S0: R-S0 when its set is qualified (qualified_set), else K-S0,
-  which never writes block 0x10000. A unit on R-Sx moves only to the stage asked for (stage), within
-  release.V6_MAX_STAGE for its set; a unit on K-S0 has no other image. The default never raises a stage: S1 and S2
-  are asked for by name (the staging protocol, D01), and so is a step back."""
+  which never writes block 0x10000; rom asks for one of them by name (R only on a qualified set). A unit on K-S0 has no
+  other image, except R-S0 asked for by rom on a qualified set (the K-S0 -> R-S0 update, D11 K3). A unit on R-Sx moves
+  only to the stage asked for (stage), within release.V6_MAX_STAGE for its set, and never back to K. The default never
+  raises a stage or changes the ROM: S1, S2 and R are asked for by name (the staging protocol, D01, D11), and so is a
+  step back."""
   if any(p.get("rom") not in P.ROMS or not isinstance(p.get("stage"), int) for _, p in v6):
     return None, "a V6 patch without its ROM variant and stage: keep it out"
   s, why = qualified_set(store) if store is not None else (None, "no backup")
   held = patch_by_result(patches, held_sha)
   held = held[1] if held is not None and _v6(held[1]) else None
   if held is not None and held.get("rom") == "K":
-    return None, "K-S0 is the only V6 image for this unit"
-  if held is not None:
+    if rom != "R" or stage not in (None, 0) or s is None:
+      return None, "K-S0 is the only V6 image for this unit"
+    want = ("R", 0)
+  elif held is not None:
+    if rom == "K":
+      return None, "R to K: Restore stock, then install"
     if s is None:
       return None, f"the set is not qualified now ({why}): restore only"
     if stage is None:
@@ -395,7 +452,9 @@ def _v6_pick(v6, patches, store: Store | None, held_sha: str | None, stage: int 
   else:
     if stage not in (None, 0):
       return None, "S0 first"
-    want = ("R", 0) if s is not None else ("K", 0)
+    if rom == "R" and s is None:
+      return None, "the set is not qualified: K-S0 only"
+    want = (rom, 0) if rom is not None else ("R", 0) if s is not None else ("K", 0)
   m = [c for c in v6 if (c[1]["rom"], c[1]["stage"]) == want]
   if len(m) != 1:
     return None, f"{len(m)} patches for V6 {want[0]}-S{want[1]}: keep one"
@@ -403,13 +462,57 @@ def _v6_pick(v6, patches, store: Store | None, held_sha: str | None, stage: int 
 
 
 def v6_stages(patches, store: Store, held_sha: str | None, hardware: bool) -> list[int]:
-  """The stages a unit on an R image may be moved to (offers()["stages"]), its own excluded."""
+  """The stages a unit on an R image may be moved to (offers()["stages"]), its own excluded, and none whose image a
+  refused erase rules out (lock_blocks_image). The page's own list: never explicit, so nothing before V6 is released."""
   out = []
   for k in P.STAGES:
-    cand, _ = usable_patch(patches, STOCK_SHA256, hardware, store, held_sha, k)
-    if cand is not None and cand[1]["result_sha256"] != held_sha:
+    cand, _ = usable_patch(patches, STOCK_SHA256, hardware, store, held_sha, k, explicit=False)
+    if cand is not None and _v6(cand[1]) and cand[1]["result_sha256"] != held_sha and \
+       _lock_why(store, patches, held_sha, cand[1]) is None:
       out.append(k)
   return out
+
+
+# ------------------------------------------------------------------ refused erases (D11 K2)
+
+def lock_scope(store: Store) -> str | None:
+  """None: no erase was ever refused. LOCK_BLOCK: only block 0x10000 refused (NRC or driver, the block known): that block
+  alone is locked. "unit": any other refusal, or one whose block or kind is unknown: the whole unit is locked."""
+  locks = store.locks()
+  if not locks:
+    return None
+  if all(e.get("block") == LOCK_BLOCK and e.get("kind") in REFUSAL_KINDS for e in locks):
+    return LOCK_BLOCK
+  return "unit"
+
+
+def lock_blocks_image(store: Store, held_img: bytes, target_img: bytes) -> str | None:
+  """Why the lock record rules out writing target_img over held_img (pure, no CAN), or None. A whole-unit lock rules
+  out every image; a block 0x10000 lock every image whose block 0x10000 differs from the one the unit holds (an R
+  install, an R image to stock). held_img: the release the unit holds applied to its own dump, or the own dump."""
+  scope = lock_scope(store)
+  if scope is None:
+    return None
+  if scope != LOCK_BLOCK:
+    return LOCKED_UNIT
+  a, b = B1.BLOCK1
+  return LOCKED_BLOCK1 if bytes(target_img[a:b]) != bytes(held_img[a:b]) else None
+
+
+def _lock_why(store: Store, patches, held_sha: str | None, target: dict | None) -> str | None:
+  """lock_blocks_image for offers(): the unit holds the release held_sha names (None: its own stock dump); target is a
+  patch, or None for Restore stock. Images are built only when a refusal is on record. An image that cannot be built
+  counts as locked."""
+  if lock_scope(store) is None:
+    return None
+  try:
+    own = store.read_dump(store.restore_entry(result_shas(patches)))
+    held = patch_by_result(patches, held_sha) if held_sha is not None else None
+    held_img = own if held_sha is None else P.apply(held[1], own)
+    tgt_img = own if target is None else P.apply(target, own)
+  except (Abort, P.PatchError, TypeError, KeyError, OSError):
+    return LOCKED_UNIT
+  return lock_blocks_image(store, held_img, tgt_img)
 
 
 def _newer(patches, cand: dict, held_sha: str | None) -> bool:
@@ -633,16 +736,20 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool) -
     elif not out["restore"]:
       out["why"]["restore"] = "its nine entries do not equal a known patch result (read EPS checks them)"
     out["why"]["flash"] = "the EPS already runs a modified image"
-    if out["restore"] and (store.journal() or {}).get("locked"):
-      # a repair could only complete the old release: restoring stock needs the block that refused its erase
-      out["restore"] = False
-      out["why"]["restore"] = "a block refused its erase: stock cannot be written"
+    scope = lock_scope(store)
+    if out["restore"] and scope is not None:
+      # a refused erase (locks.json): restoring stock needs every block it writes erasable. With only block 0x10000
+      # locked, a release that keeps it stock (K-S0, V5.x) still restores; an R image does not
+      why = _lock_why(store, patches, identity.get("result_sha256"), None)
+      if why is not None:
+        out["restore"] = False
+        out["why"]["restore"] = "a block refused its erase: stock cannot be written" if why == LOCKED_UNIT else why
     # update: a known older release -> the newest patch, built from the unit's own stock backup (never patch on patch)
     cand, why = usable_patch(patches, STOCK_SHA256, hardware, store, identity.get("result_sha256"))
     held_p = patch_by_result(patches, identity.get("result_sha256"))
     if held_p is not None and _v6(held_p[1]) and held_p[1].get("rom") == "R" and trusted(identity):
       out["stages"] = v6_stages(patches, store, identity.get("result_sha256"), hardware)
-    if (store.journal() or {}).get("locked"):
+    if scope not in (None, LOCK_BLOCK):
       out["why"]["update"] = "a block refused its erase: no update"
     elif not trusted(identity):
       out["why"]["update"] = "the EPS holds neither stock nor a known release"
@@ -652,6 +759,8 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool) -
       out["why"]["update"] = why
     elif cand[1]["result_sha256"] == identity.get("result_sha256") or not _newer(patches, cand[1], identity.get("result_sha256")):
       out["why"]["update"] = "already the newest release"
+    elif (lock := _lock_why(store, patches, identity.get("result_sha256"), cand[1])) is not None:
+      out["why"]["update"] = lock
     else:
       out["update"] = True
       out["update_to"] = cand[1].get("build")
@@ -664,12 +773,15 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool) -
   elif stock_backup is None:
     out["why"]["flash"] = ("back up first" if latest is None else
                            "this unit's dump is not the stock image the patch applies to: never flashed")
-  elif (store.journal() or {}).get("locked"):
+  elif lock_scope(store) not in (None, LOCK_BLOCK):
     out["why"]["flash"] = "a block refused its erase: no install"
   else:
     cand, why = usable_patch(patches, STOCK_SHA256, hardware, store)
+    lock = _lock_why(store, patches, None, cand[1]) if cand is not None else None
     if cand is None:
       out["why"]["flash"] = why
+    elif lock is not None:
+      out["why"]["flash"] = lock
     else:
       p = cand[1]
       out["flash"] = True
@@ -904,12 +1016,32 @@ def _low_battery(ctx: Ctx) -> bool:
 
 # ------------------------------------------------------------------ flash / restore / resume
 
+def v6_change_outside(old: dict, new: dict, src: bytes, tgt: bytes) -> str | None:
+  """Why a V6-to-V6 update writes bytes it may not (D11 K4), else None. A stage change (R -> R) may differ from its
+  source only inside V6_STAGE_RANGES, K-S0 -> R-S0 only inside K_TO_R_RANGES; no other V6 pair is an update."""
+  pair = (old.get("rom"), new.get("rom"))
+  allowed = {("R", "R"): V6_STAGE_RANGES, ("K", "R"): K_TO_R_RANGES}.get(pair)
+  if allowed is None:
+    return f"a V6 change {pair[0]} -> {pair[1]} is not an update"
+  if len(src) != len(tgt):
+    return "a V6 change outside its allowed bytes (the images differ in size): refusing"
+  # both images with every allowed byte blanked must be equal
+  s, t = bytearray(src), bytearray(tgt)
+  for a, b in allowed:
+    s[a:b] = t[a:b] = bytes(b - a)
+  if s == t:
+    return None
+  bad = next(i for i in range(0, len(s), 0x100) if s[i:i + 0x100] != t[i:i + 0x100])
+  bad += next(i for i in range(0x100) if s[bad + i] != t[bad + i])
+  return f"a V6 change outside its allowed bytes (0x{bad:05X}): refusing"
+
+
 def plan_images(ctx: Ctx, direction: str, old_sha: str | None = None, stage: int | None = None,
-                target_sha: str | None = None) -> tuple[bytes, bytes, str]:
+                target_sha: str | None = None, rom: str | None = None) -> tuple[bytes, bytes, str]:
   """(source, target, what) for direction 'flash' (stock dump -> patched), 'restore' (patched -> own dump) or
   'update' (old release -> new release, both built from the own stock dump; old_sha names the old release).
   target_sha: the image a resumed flash or update was writing (the journal's), used as it is, never picked again.
-  stage: the V6 stage asked for (usable_patch). A restore's source is the image the unit holds, named by old_sha
+  stage, rom: the V6 stage and ROM variant asked for (usable_patch). A restore's source is the image the unit holds, named by old_sha
   (identify_full's verified result, or the journal): never a guess among the patches on the device, since V6 images
   differ from the V5 ones in block 0x10000."""
   rs = result_shas(ctx.patches)
@@ -927,7 +1059,8 @@ def plan_images(ctx: Ctx, direction: str, old_sha: str | None = None, stage: int
       if cand is None:
         raise Abort("the image this flash was writing is no longer on the device: restore stock")
     else:
-      cand, why = usable_patch(ctx.patches, STOCK_SHA256, hw, ctx.store, old_sha if direction == "update" else None, stage)
+      cand, why = usable_patch(ctx.patches, STOCK_SHA256, hw, ctx.store, old_sha if direction == "update" else None, stage,
+                               rom)
       if cand is None:
         raise Abort(why)
   if direction == "update":
@@ -940,8 +1073,8 @@ def plan_images(ctx: Ctx, direction: str, old_sha: str | None = None, stage: int
       src, tgt = P.apply(old[1], own_img), P.apply(cand[1], own_img)
     except P.PatchError as e:
       raise Abort(str(e)) from e
-    if _v6(old[1]) and _v6(cand[1]) and src[:0x40000] != tgt[:0x40000]:
-      raise Abort("a V6 stage change is cal-only, but these two images differ below 0x40000: refusing")
+    if _v6(old[1]) and _v6(cand[1]) and (why := v6_change_outside(old[1], cand[1], src, tgt)) is not None:
+      raise Abort(why)
     return src, tgt, f"update {os.path.basename(old[0])} -> {os.path.basename(cand[0])}"
   if direction == "flash":
     path, p = cand
@@ -987,11 +1120,13 @@ def image_guard(ctx: Ctx, tgt: bytes) -> None:
 
 
 def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = False, stage: int | None = None,
-              window=None) -> dict:
-  """Install ('flash'), 'update' or 'restore', or with resume finish the journal's one. stage: the V6 stage asked
-  for. window: recovery of a unit that answers nothing (recover_and_resume): a call that catches the boot's start-up
-  window across an ignition cycle; it runs after everything is built and checked, right before the flasher, so the
-  boot's 5 s session timer is not spent on the device's own work."""
+              window=None, rom: str | None = None) -> dict:
+  """Install ('flash'), 'update' or 'restore', or with resume finish the journal's one. stage, rom: the V6 stage and
+  ROM variant asked for (an explicit command, usable_patch). A refused erase on record (locks.json) that rules out
+  this target stops it before identify and before any frame that can lead to an erase (lock_blocks_image). window:
+  recovery of a unit that answers nothing (recover_and_resume): a call that catches the boot's start-up window across
+  an ignition cycle; it runs after everything is built and checked, right before the flasher, so the boot's 5 s
+  session timer is not spent on the device's own work."""
   st = ctx.status
   if direction not in ("flash", "restore", "update"):
     raise Abort(direction)
@@ -1007,11 +1142,15 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
     raise Abort("this unit's dump is not the stock image: never flashed")
   if direction in ("flash", "update") and not (resume or recovered):
     # V5.3 does not steer while the EPS reads the car's assist set word as invalid: a warning in the log, never a refusal
-    cand, _ = usable_patch(ctx.patches, STOCK_SHA256, getattr(ctx.tr, "hardware", True), ctx.store, None, stage)
+    cand, _ = usable_patch(ctx.patches, STOCK_SHA256, getattr(ctx.tr, "hardware", True), ctx.store, None, stage, rom)
     warning = v53_set_warning(ctx.store, cand[1] if cand else None)
     if warning is not None:
       st.line(f"warning: {warning}")
   j0 = ctx.store.journal() or {}
+  # a refusal still waiting for its Release or Repair is left to the boot check below; one they closed is on record
+  pending = bool(j0.get("lock_refusal")) and j0.get("phase") not in ("done", "released")
+  if not pending and lock_scope(ctx.store) not in (None, LOCK_BLOCK):
+    raise Abort(f"{LOCKED_UNIT}: nothing sent")      # whole-unit lock: no image may be written, whatever it holds
   if resume or recovered:
     old_sha, target_sha = _resume_shas(direction, j0)
     # a resumed restore rewrites every block the journal's VBF wrote too: it may hold either image there
@@ -1026,7 +1165,13 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
       old_sha = held.get("result_sha256")
     st.step("held", "done")
   st.step("backup", "run")
-  src, tgt, what = plan_images(ctx, direction, old_sha, stage, target_sha)
+  src, tgt, what = plan_images(ctx, direction, old_sha, stage, target_sha, rom)
+  if not pending:
+    # offers() may have been bypassed (a command): the lock record is checked again on the images themselves
+    lock = lock_blocks_image(ctx.store, src, tgt)
+    if lock is not None:
+      st.line(f"not flashing: {lock}")
+      raise Abort(f"{lock}: nothing sent")
   st.step("backup", "done")
   st.step("image", "run")
   image_guard(ctx, tgt)
@@ -1203,16 +1348,22 @@ def _on_event(ctx: Ctx, j: dict, direction: str = "flash"):
   return on_event
 
 
-def _lock_refusal(e, f, ff00: int | None = None) -> str | None:
-  """'first' / 'later' when the driver refused an erase: NRC 0x72 to 31 01 FF00 (a lock bit, or the FCU), or, with
-  ff00 the block whose FF00 was in flight, any negative answer or error status to it. A timeout is not a refusal (a
-  power cut: Resume). 'first' only when nothing was erased in this session (0x50000 refused: Release)."""
-  refused = isinstance(e, U.NegativeResponse) and "NRC 0x72 to SID 0x31" in str(e)
-  if ff00 is not None and not isinstance(e, U.Timeout):
-    refused |= (isinstance(e, U.NegativeResponse) and e.sid == 0x31) or str(e).startswith("FF00 erase:")
-  if refused:
-    return "later" if f.erased_session else "first"
-  return None
+def _lock_refusal(e, f, ff00: int | None = None) -> tuple[str | None, str | None]:
+  """('first' | 'later', kind) when the driver refused an erase, else (None, None): NRC 0x72 to 31 01 FF00 (a lock bit,
+  or the FCU; kind "nrc72"), or, with ff00 the block whose FF00 was in flight, any other negative answer to 31 (kind
+  "nrc") or an error status to it ("FF00 erase:", kind "driver"). A timeout is not a refusal (a power cut: Resume).
+  'first' only when nothing was erased in this session (0x50000 refused: Release)."""
+  kind = None
+  if isinstance(e, U.NegativeResponse) and "NRC 0x72 to SID 0x31" in str(e):
+    kind = "nrc72"
+  elif ff00 is not None and not isinstance(e, U.Timeout):
+    if isinstance(e, U.NegativeResponse) and e.sid == 0x31:
+      kind = "nrc"
+    elif str(e).startswith("FF00 erase:"):
+      kind = "driver"
+  if kind is not None:
+    return ("later" if f.erased_session else "first"), kind
+  return None, None
 
 
 def _run_flasher(ctx: Ctx, f, j: dict, fn, on_event=None) -> None:
@@ -1231,13 +1382,20 @@ def _run_flasher(ctx: Ctx, f, j: dict, fn, on_event=None) -> None:
     j["error"] = err
     j["erased_blocks"] = [f"0x{a:05X}" for a in sorted(f.erased_session)]
     ff00 = getattr(on_event, "state", {}).get("ff00") if on_event is not None else None
-    lock = _lock_refusal(e, f, ff00)
+    lock, kind = _lock_refusal(e, f, ff00)
     if lock:
       j["lock_refusal"] = lock
       j["refused_block"] = f"0x{ff00:05X}" if ff00 is not None else None
+      j["refusal_kind"] = kind
+      j["refusal_ts"] = j.get("ts")
       if ff00 is not None and on_event.part(ff00):
         st.plain(f"The EPS refused to erase {on_event.part(ff00)}.")
     ctx.store.set_journal(j)
+    if lock:
+      # the lock record outlives this journal (D11 K1): written after it, so a crash between the two is migrated
+      ctx.store.add_lock({"block": j["refused_block"], "kind": kind, "direction": j.get("direction"),
+                          "source_sha256": j.get("source_sha256"), "target_sha256": j.get("target_sha256"),
+                          "ts": j["refusal_ts"]})
   if not erased:
     # no "Writ": after S3 (5 s without requests) the boot restarts the unchanged application
     ctx.sleep(6.0)
@@ -1488,6 +1646,26 @@ def repair_pick(cands, unit_of, erasable: set[int], log=lambda line: None):
   return None
 
 
+def repair_retry(store: Store, j0: dict, cands, unit_of) -> int | None:
+  """The refused block whose erase Repair tries once more (D11 K6), or None. Only when the refusal was not NRC 0x72
+  (kind "nrc" or "driver": the driver may have started the erase) and left that block differing from every candidate
+  (the refused erase changed it, so no image is reachable without it), and only once per refusal (refused_retry)."""
+  if j0.get("refused_retry") or not j0.get("refused_block"):
+    return None
+  kind = j0.get("refusal_kind")
+  if kind is None:
+    key = j0.get("refusal_ts") or j0.get("ts")
+    kind = next((e.get("kind") for e in store.locks() if e.get("ts") == key), None)
+  if kind not in ("nrc", "driver"):
+    return None
+  a = int(j0["refused_block"], 16)
+  e = next((e for e in KIT_BLOCKS if e[0] == a), None)
+  if e is None:
+    return None
+  crcs = [unit_of(img)[e] for _, img in cands]
+  return a if all(got != want for got, want in crcs) else None
+
+
 def repair_changed(ctx: Ctx, recovered: bool = False) -> dict:
   """A later erase was refused (lock bit): CRC all nine entries once, then complete an image the unit can still
   reach: only kit blocks (0x10000, 0x30000-0x5FFFF) may differ, and only those that took an erase (this run's, or a
@@ -1509,6 +1687,12 @@ def repair_changed(ctx: Ctx, recovered: bool = False) -> dict:
   cands = repair_candidates(ctx.patches, own, stock_img, j0)
   unit = crc_entries(ctx, stock_img)
   pick = repair_pick(cands, lambda img: compare_crcs(unit, img), erasable, st.line)
+  retried = None
+  if pick is None:
+    retried = repair_retry(ctx.store, j0, cands, lambda img: compare_crcs(unit, img))
+    if retried is not None:
+      st.line(f"the refused erase changed 0x{retried:05X} ({j0.get('refusal_kind')}): trying its erase once more")
+      pick = repair_pick(cands, lambda img: compare_crcs(unit, img), erasable | {retried}, st.line)
   if pick is None:
     raise Abort("no image can be completed without the refused block: send the log (nothing erased)", fatal=True)
   name, dump, changed = pick
@@ -1525,7 +1709,11 @@ def repair_changed(ctx: Ctx, recovered: bool = False) -> dict:
        "source_sha256": sha256(dump), "target_sha256": sha256(dump), "target_f188": tgt_pn, "phase": "started",
        "resume": True, "locked": True, "repair": [f"0x{a:05X}" for a, _ in changed], "lock_refusal": "later",
        "refused_block": j0.get("refused_block"), "erasable": [f"0x{a:05X}" for a in sorted(erasable)],
+       "refusal_kind": j0.get("refusal_kind"), "refusal_ts": j0.get("refusal_ts") or j0.get("ts"),
        "ts": time.strftime("%Y%m%d-%H%M%S")}
+  if retried is not None or j0.get("refused_retry"):
+    # once per refusal: the retried block stays out of "erasable", so a Repair after this one never tries it again
+    j["refused_retry"] = True
   ctx.store.set_journal(j)
   ctx.set_lock(True)
   st.steps(flash_steps("restore"))
