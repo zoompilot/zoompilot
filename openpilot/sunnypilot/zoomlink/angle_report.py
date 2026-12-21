@@ -39,10 +39,13 @@ drive, whose "angle" report is queued on its own like the race's. Everything is 
   - raised_share, c6_ok_share: share of samples with RAISED / C6_OK
   - applied_limit_u, applied_slew: [min, max] of the ceiling (u) and slew (0x241 counts/s) the image applies at the EPS's
     speed (angle_v6.applied_limit / applied_slew, from the CAL_ID's D03 rows), None if never known
+  - ceiling_over: {frames, max_steps}: 0x241 frames beyond the applied ceiling as the EPS quantizes it, while the EPS steered
+    and in its release tail, and the largest excess in raw steps (angleEps.ceilingOverFrames / ceilingOverMax, D11 H2)
 - speed_check: the EPS's speed (SPEED page SPD_USED) minus carState vEgoRaw, any build: diff_kph [min, max, last] over the
   samples, abs_max_kph the carstate's largest |value| over every page; None before a SPEED page
 - wheel_rate: the wheel rate (0x082 over 50 ms) while the EPS steered, against 1.5 x rate_row(v) + 5 deg/s, any build:
-  excursions above it, hands_off those with no hand on the wheel, ratio_max the largest rate as a share of the line; None
+  excursions above it, hands_off those with no hand on the wheel, ratio_max the largest rate as a share of the line;
+  stop_hands_off the hands-off excursions above D02 section 10's stop line, 1.5 x rate_row(v) with no offset (D11 H3); None
   on a drive the EPS never steered with fresh feedback
 """
 from collections import Counter
@@ -110,7 +113,8 @@ class Angle(Feature):
     self.applied: list[list[int] | None] = [None, None]   # [min, max] of appliedLimit, appliedSlew
     self.speed_diff: list[float] | None = None
     self.speed_abs_max = 0.
-    self.rate = [0, 0, 0.]           # wheelRateExcursions, ...HandsOff, wheelRateRatioMax: the largest
+    self.rate = [0, 0, 0., 0]        # wheelRateExcursions, ...HandsOff, wheelRateRatioMax, ...StopExcursionsHandsOff
+    self.ceiling = [0, 0]            # ceilingOverFrames, ceilingOverMax: the largest
 
   def on_msg(self, e, at: float) -> None:
     eps = e.carStateSP.zoompilot.angleEps
@@ -131,7 +135,8 @@ class Angle(Feature):
     if eps.hasSpeedCheck:
       self._speed(eps.epsSpeedDiff, eps.epsSpeedDiffMax)
     self.rate = [max(self.rate[0], eps.wheelRateExcursions), max(self.rate[1], eps.wheelRateExcursionsHandsOff),
-                 max(self.rate[2], eps.wheelRateRatioMax)]
+                 max(self.rate[2], eps.wheelRateRatioMax), max(self.rate[3], eps.wheelRateStopExcursionsHandsOff)]
+    self.ceiling = [max(self.ceiling[0], eps.ceilingOverFrames), max(self.ceiling[1], eps.ceilingOverMax)]
 
   def _limit(self, set_id: int, env_k: int, flags: int, counts: tuple, applied_limit: int, applied_slew: int) -> None:
     self.limit_n += 1
@@ -156,7 +161,8 @@ class Angle(Feature):
     return {"pages": pages, "zone_pages": zone, "twin_pages": twin, "rate_pages": rate, "flag_pages_hands_off": hands_off,
             "set_ids": sorted(self.set_ids), "env_k": self.env_k, "rel_x_max": self.rel_x_max,
             "raised_share": round(self.raised_n / self.limit_n, 4), "c6_ok_share": round(self.c6_ok_n / self.limit_n, 4),
-            "applied_limit_u": self.applied[0], "applied_slew": self.applied[1]}
+            "applied_limit_u": self.applied[0], "applied_slew": self.applied[1],
+            "ceiling_over": {"frames": self.ceiling[0], "max_steps": self.ceiling[1]}}
 
   def speed_check(self) -> dict | None:
     if self.speed_diff is None:
@@ -166,7 +172,8 @@ class Angle(Feature):
   def wheel_rate(self) -> dict | None:
     if not self.rate[2]:
       return None
-    return {"excursions": self.rate[0], "hands_off": self.rate[1], "ratio_max": round(self.rate[2], 3)}
+    return {"excursions": self.rate[0], "hands_off": self.rate[1], "ratio_max": round(self.rate[2], 3),
+            "stop_hands_off": self.rate[3]}
 
   def _meas(self, offset: int, conf: int, lag: int, abs_ok_b: int, fine_bad: int, pass_timer: int = 0) -> None:
     self.meas_n += 1

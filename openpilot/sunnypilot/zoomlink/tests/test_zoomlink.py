@@ -598,15 +598,17 @@ def test_an_angle_drive_reports_v6_limits(roots):
       eps.epsSpeedDiff, eps.epsSpeedDiffMax = (0.5 if i % 2 else -1.0), 1.5
     eps.wheelRateExcursions, eps.wheelRateExcursionsHandsOff = (0 if i < 25 else 1 if i < 35 else 2), 0
     eps.wheelRateRatioMax = 0. if i < 3 else 0.8 if i < 25 else 1.42
+    eps.wheelRateStopExcursionsHandsOff = 0 if i < 30 else 1
+    eps.ceilingOverFrames, eps.ceilingOverMax = (0, 0) if i < 40 else (i - 39, 2)
     msgs += [(t, cs), (t, sp)]
   write_qlog(roots / f"{route}--0", msgs)
   assert drive_summary.step(10)
   s = drive_summary.load(route)
   want_limit = {"pages": 80, "zone_pages": 3, "twin_pages": 0, "rate_pages": 0, "flag_pages_hands_off": 1, "set_ids": [5, 8],
                 "env_k": [128, 512], "rel_x_max": 2, "raised_share": 0.75, "c6_ok_share": 1.0,
-                "applied_limit_u": [1250, 1951], "applied_slew": [909, 1414]}
+                "applied_limit_u": [1250, 1951], "applied_slew": [909, 1414], "ceiling_over": {"frames": 10, "max_steps": 2}}
   want = {"pass_timer_peak_us": 4080.0, "eps_limit": want_limit, "speed_check": {"diff_kph": [-1.0, 0.5, 0.5], "abs_max_kph": 1.5},
-          "wheel_rate": {"excursions": 2, "hands_off": 0, "ratio_max": 1.42}}
+          "wheel_rate": {"excursions": 2, "hands_off": 0, "ratio_max": 1.42, "stop_hands_off": 1}}
   assert {k: s[k] for k in want} == want
   [rep] = reports("angle")
   assert {k: rep["body"][k] for k in want} == want

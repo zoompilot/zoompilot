@@ -22,7 +22,8 @@ from opendbc.car.mazda.angle_v6 import LimitWatch
 
 FIELDS = ("passTimerMax", "hasLimit", "limitSetId", "limitEnvK", "limitFlags", "limitPages", "zonePages", "twinPages", "ratePages",
           "flagPagesHandsOff", "appliedLimit", "appliedSlew", "hasSpeedCheck", "epsSpeedDiff", "epsSpeedDiffMax",
-          "wheelRateExcursions", "wheelRateExcursionsHandsOff", "wheelRateRatioMax")
+          "wheelRateExcursions", "wheelRateExcursionsHandsOff", "wheelRateRatioMax", "ceilingOverFrames", "ceilingOverMax",
+          "wheelRateStopExcursionsHandsOff")
 
 
 def fill(fb, watch=None):
@@ -71,8 +72,8 @@ def test_limit_page_and_watch():
   assert a.hasLimit and (a.limitSetId, a.limitEnvK, a.limitFlags) == (5, 512, 0x45)
   assert (a.limitPages, a.zonePages, a.twinPages, a.ratePages, a.flagPagesHandsOff) == (1, 1, 0, 1, 1)
   assert a.hasSpeedCheck and a.epsSpeedDiff == pytest.approx(-1.) and a.epsSpeedDiffMax == pytest.approx(1.)
-  # R-S1 raised at 40 km/h (raw 80): its D03 row
-  assert (a.appliedLimit, a.appliedSlew) == (1379, 1115)
+  # R-S1 raised at 40 km/h (raw 80): its D07 row (C1, stock rows to 40 km/h, the stock slew)
+  assert (a.appliedLimit, a.appliedSlew) == (1379, 909)
   page(fb, 30_000_000, angle.Page.TRIM, [0x12, 0x34, angle.MEAS_PASS << 1], 3)
   page(fb, 40_000_000, angle.Page.TRIM, [0x01, 0x00, angle.MEAS_PASS << 1], 4)
   # passTimerMax from the first MEAS_PASS page on; passTimer stays with the other measurement pages (none here), as before
@@ -86,3 +87,10 @@ def test_a_watch_that_turned_itself_off():
   page(fb, 20_000_000, angle.Page.LIMIT, [5, 128, 0x01], 2)
   a = fill(fb, watch)
   assert a.hasLimit and a.limitPages == 0 and not a.hasSpeedCheck
+
+
+def test_the_ceiling_and_stop_line_counters_are_copied():
+  fb, watch = v6_feedback(), LimitWatch()
+  watch.ceiling_over_frames, watch.ceiling_over_max, watch.rate_excursions_stop_hands_off = 7, 40000, 3
+  a = fill(fb, watch)
+  assert (a.ceilingOverFrames, a.ceilingOverMax, a.wheelRateStopExcursionsHandsOff) == (7, 0x7FFF, 3)

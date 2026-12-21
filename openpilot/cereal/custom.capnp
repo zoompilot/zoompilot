@@ -772,6 +772,14 @@ struct CarStateZP @0xc879af11c43cb400 {
     wheelRateExcursions @41 :UInt32;
     wheelRateExcursionsHandsOff @42 :UInt32;
     wheelRateRatioMax @43 :Float32;
+    # 0x241's applied command against the ceiling, frame by frame (D11 H2): frames whose step (LKAS_EFFECTIVE / 4) is beyond
+    # the applied limit as the EPS quantizes it ((L + 1) x 5912 >> 15), at the lower of the last two SPEED pages' speeds,
+    # while the EPS steers and in the 0.9 s release tail; and the largest excess in raw steps. V6 images only.
+    ceilingOverFrames @44 :UInt32;
+    ceilingOverMax @45 :Int16;
+    # The wheel-rate excursions above D02 section 10's stop line, 1.5 x rate_row(v) with no offset, with no hand on the wheel
+    # (D11 H3); same window and excursion logic as wheelRateExcursions.
+    wheelRateStopExcursionsHandsOff @46 :UInt32;
 
     # opendbc angle.Cause, mapped by name (card_ext.py); a cause this schema does not name yet
     # (a later EPS revision) is logged as other; the EPS's own code is in epsReason either way

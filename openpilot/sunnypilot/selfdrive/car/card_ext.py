@@ -96,6 +96,9 @@ def fill_angle_eps(angle_eps, car_state, controller) -> None:
   angle_eps.wheelRateExcursions = int(watch.rate_excursions)
   angle_eps.wheelRateExcursionsHandsOff = int(watch.rate_excursions_hands_off)
   angle_eps.wheelRateRatioMax = float(watch.rate_ratio_max)
+  angle_eps.ceilingOverFrames = int(watch.ceiling_over_frames)
+  angle_eps.ceilingOverMax = max(-0x8000, min(0x7FFF, int(watch.ceiling_over_max)))
+  angle_eps.wheelRateStopExcursionsHandsOff = int(watch.rate_excursions_stop_hands_off)
 
 
 def fill_coast_model(coast_model, car_state) -> None:
