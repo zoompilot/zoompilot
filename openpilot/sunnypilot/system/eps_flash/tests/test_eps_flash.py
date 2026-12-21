@@ -2029,7 +2029,9 @@ class TestReleaseSwitch:
   def test_v6_waits_for_its_own_switch(self, tmp_path, monkeypatch, shipped):
     # a V6 patch beside V5.3's: V5.3's switch never offers it, for install or update; only V6_RELEASED does
     v53 = next(p for _, p in shipped if p.get("build") == 0x15)
-    v6 = {**v53, "name": "V6", "build": A.V6_BUILD, "cal_id": A.CAL_IDS_V6[0], "result_sha256": "66" * 32}
+    # one image per ROM variant and stage (the image choice itself: test_eps_flash_v6.py); a unit with no read set gets K-S0
+    v6 = {**v53, "name": "V6", "build": A.V6_BUILD, "cal_id": A.CAL_IDS_V6[0], "result_sha256": "66" * 32, "rom": "K",
+          "stage": 0}
     pl = [*shipped, ("angle_16.json", v6)]
     assert S.usable_patch(pl, REAL_STOCK, hardware=True)[0][1]["name"] == "V5.2"
     monkeypatch.setattr(R, "V53_RELEASED", True)

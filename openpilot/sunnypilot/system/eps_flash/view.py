@@ -72,6 +72,7 @@ RUNNING = {"identify": "Reading EPS", "backup": "Backing up", "install": "Instal
 # the camera latches an LKAS fault while the EPS is in its boot, and other modules log it as missing: a restart
 # clears the dash
 RESTART = "Ignition off and on to clear the dash."
+WINDOW = "Ignition off 5 s, then on."
 DONE = {"backup": ("Backed up", "Copy the backup off the comma."), "install": ("Installed", RESTART),
         "update": ("Updated", RESTART), "finish": ("Installed", RESTART), "restore_stock": ("Restored", RESTART)}
 
@@ -214,6 +215,9 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
     pct = int(st.get("pct") or 0)
     if action == "identify":
       return title, ""
+    if st.get("window"):
+      # recovery: the boot answers only from its start-up window, right after the ignition comes on
+      return title, WINDOW
     if action == "backup":
       left = _min_left(st.get("eta_s"))
       return title, f"{pct}%, {left}" if left else f"{pct}%"
@@ -232,7 +236,8 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
     return REASONS["key"]
   if action != "identify" and state == "fatal":
     j = st.get("journal") or {}
-    then = "restore stock" if j.get("lock_refusal") or j.get("direction") == "restore" else "finish install"
+    then = "restore stock" if j.get("lock_refusal") or j.get("direction") == "restore" or \
+      (st.get("offers") or {}).get("recover") else "finish install"
     return "Stopped", f"Ignition off and on, then {then}."
   if action != "identify" and state == "failed":
     return "Stopped", "Nothing changed. Try again."
@@ -259,6 +264,8 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
   if fw == "unknown":
     return "Unknown firmware", "Not a release this comma knows."
   if fw == "none":
+    if (st.get("offers") or {}).get("recover"):
+      return "No EPS answer", gate or "Tap restore stock."
     return "No EPS answer", gate or "Trying again every 15 s."
   return "EPS firmware", gate or "Wait: reading the EPS."
 
@@ -325,6 +332,9 @@ def buttons(st: dict | None) -> list[tuple[str, bool]]:
       out.append(("finish", ready_erase))
     if o.get("restore") or o.get("release") or o.get("repair"):
       out.append(("restore_stock", ready_erase))
+  elif fw == "none" and o.get("recover"):
+    # after one of our flashes the unit answers nothing (it hangs or resets itself): restored through its boot
+    out.append(("restore_stock", ready_erase))
   return out + log
 
 

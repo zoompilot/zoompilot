@@ -160,9 +160,12 @@ def resolve(action: str, journal: dict | None, identity: dict | None) -> str | N
   """The page's action as the session step that does it. The page has two words for an unfinished unit,
   "finish install" and "restore stock"; which recovery runs is picked here from the journal:
   a refused first erase (lock bit, nothing erased) -> release; a refused later erase -> repair from the own dump;
-  any other stop -> resume the journal's direction (finish) or rewrite the own dump (restore)."""
+  any other stop -> resume the journal's direction (finish) or rewrite the own dump (restore). A unit that answers
+  nothing after one of our flashes (S.recoverable) -> restore through the boot's start-up window (recover_restore)."""
   j = journal or {}
   where = (identity or {}).get("where")
+  if action == "restore_stock" and where == "none" and S.recoverable(j):
+    return "recover_restore"
   in_boot = where == "boot" or (where is None and interrupted(j))
   if action in ("identify", "backup"):
     return action
@@ -429,6 +432,7 @@ class Daemon:
     self.last_cmd_id = None
     self.result: dict | None = None
     self.action: str | None = None
+    self.stage: int | None = None     # a V6 stage the command asked for ({"cmd": "update", "stage": 1}); none on the page
     self.error: str | None = None
     self.rpm: tuple[float, float] | None = None     # (monotonic, rpm) of the last ENGINE_DATA
     self.car = Car(DRIVE_FRESH_S)                   # gear and speed, for the page to close out of park
@@ -614,7 +618,9 @@ class Daemon:
       self.status.set(state="running", action=action, log=log_path, op=action,
                       op_started=time.time())  # noqa: TID251  (wall time, for the log page's date)
     ident = self.identity or {}
-    self.status.set(from_boot=ident.get("where") == "boot" or (not ident and interrupted(store.journal())))
+    # a unit in its boot, or one recovered through its start-up window: no stop once it runs
+    self.status.set(from_boot=ident.get("where") == "boot" or (not ident and interrupted(store.journal())) or
+                    resolve(action, store.journal(), self.identity) == "recover_restore")
     self.result = None
     self.params.put_bool(SESSION, True)
     ctx = None
@@ -635,8 +641,12 @@ class Daemon:
         e = S.run_backup(ctx)
         out = {"ok": True, "msg": f"backup {e['ts']}: code {e['code_is']}"}
       elif step in ("flash", "restore", "update"):
-        j = S.run_flash(ctx, step)
+        asked = {"stage": self.stage} if self.stage is not None and step in ("flash", "update") else {}
+        j = S.run_flash(ctx, step, **asked)
         out = {"ok": True, "msg": f"{step} done: {j['target_f188']}"}
+      elif step == "recover_restore":
+        j = S.recover_and_resume(ctx, "restore")
+        out = {"ok": True, "msg": f"recovered through the start-up window and restored: {j['target_f188']}"}
       elif step in ("resume_flash", "resume_update", "resume_restore"):
         j = S.run_flash(ctx, step.split("_")[1], resume=True)
         out = {"ok": True, "msg": f"{step}: {j['target_f188']}"}
@@ -717,6 +727,8 @@ class Daemon:
     elif not busy and c in PAGE_ACTIONS:
       self.cancel_flag.clear()
       self.action = c
+      stage = cmd.get("stage")
+      self.stage = stage if isinstance(stage, int) and not isinstance(stage, bool) else None
       self.worker = threading.Thread(target=self._run, args=(c,), daemon=True)
       self.worker.start()
 

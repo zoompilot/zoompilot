@@ -18,17 +18,25 @@ uploaded), one directory per unit:
 What is offered (offers()):
 - Back up: the application answers (CCP is the application's).
 - Flash: only with a backup whose code is the stock image a patch applies to, an application that
-  reports the stock F188, and exactly one usable patch. Never on a unit whose dump is not stock.
+  reports the stock F188, and exactly one usable patch (usable_patch: for V6, the one image for this car's
+  calibration set and stage). Never on a unit whose dump is not stock.
 - Restore: the application reports a modified F188, or the unit sits in its boot; the image is the
   unit's own first stock dump.
-- Resume: the unit sits in its boot (after any cut); continues the journal's direction.
+- Resume: the unit sits in its boot (after any cut); continues the journal's direction to the journal's target.
+- Recover: the unit answers nothing after one of our flashes (an application that hangs or resets itself): the
+  boot's start-up window is caught across an ignition cycle, then the unit is restored (recover_and_resume).
 In the boot, only Resume and Restore are offered, unless the last stop was the driver refusing an erase
-(NRC 0x72, a lock bit): a resume would hit the same refusal, so then
+(an NRC to FF00: a lock bit): a resume would hit the same refusal, so then
 - Release (the FIRST erase, 0x50000, was refused: nothing erased): clears "Writ" without an erase once
   every entry is proven equal to the source (uds_flash.release_writ_unchanged, review L5);
-- Repair (a LATER erase was refused): CRCs all nine entries against the unit's own dump, refuses if anything
-  outside 0x30000-0x5FFFF differs, and rewrites from the dump only the kit blocks that differ, 0x50000
-  always (the CANExplorer kit's restore-changed, flash_kit_cx5/kit/uds_flash_canexplorer.py).
+- Repair (a LATER erase was refused): CRCs all nine entries against the unit's own dump and the release the
+  journal started from, refuses an image if anything outside the kit blocks (0x10000 and 0x30000-0x5FFFF) differs,
+  and rewrites only the kit blocks that differ and took an erase, 0x50000 always (the CANExplorer kit's
+  restore-changed, flash_kit_cx5/kit/uds_flash_canexplorer.py). The image it completes is the one the unit ran
+  before: the old release after an update or a restore, the own dump after an install.
+Every image written passes block1.problems() first (the V6 seal and block 0x10000 rules), before any frame that
+can lead to an erase. Block order is the VBF's: 0x50000 (validity word) erased first and written last, so a V6
+image's block 0x10000 is erase #2 and write #1.
 A unit reporting a modified F188 is never trusted on F188 alone: identify_full() CRCs all nine entries
 against the expected patch result, and a flash or restore only ends (lock cleared) when all nine equal its
 target. Any stop after an erase is fatal: power-cycle, then Resume; nothing is retried in place.
@@ -41,6 +49,7 @@ import threading
 import time
 
 from opendbc.car.mazda import angle as A
+from openpilot.sunnypilot.system.eps_flash import block1 as B1
 from openpilot.sunnypilot.system.eps_flash import ccp as C
 from openpilot.sunnypilot.system.eps_flash import checksums
 from openpilot.sunnypilot.system.eps_flash import patch as P
@@ -92,9 +101,8 @@ CHARGER_MV = 12500
 VOLTAGE_BACKUP_FLOOR_MV = 11500
 
 
-
-KIT_BLOCKS = ((0x30000, 0x40000), (0x40000, 0x50000), (0x50000, 0x60000))
-PART = {a: i + 1 for i, (a, _) in enumerate(KIT_BLOCKS)}     # the page's "part n of 3"
+# the table entries the kit ever writes: Repair rewrites only these. 0x10000 since V6 (its R images; D01, FLASH_BLOCK1)
+KIT_BLOCKS = ((0x10000, 0x20000), (0x30000, 0x40000), (0x40000, 0x50000), (0x50000, 0x60000))
 POWER_CYCLE = ("The EPS stays in its boot (no power steering). Switch the ignition off, wait 10 s, switch it on, " +
                "then come back here")
 
@@ -336,10 +344,20 @@ def _build(p: dict) -> int:
   return p.get("build") if isinstance(p.get("build"), int) else -1
 
 
-def usable_patch(patches, stock_sha: str, hardware: bool):
-  """The newest patch for this stock image (highest build): what Install and Update write. Test-only patches never
-  go to a hardware transport, and a release not yet released (release.offered) is never offered. Two patches with the
-  same newest build are refused."""
+def _v6(p: dict | None) -> bool:
+  return p is not None and _build(p) >= A.V6_BUILD
+
+
+def stage_name(p: dict) -> str:
+  return f"{p.get('rom')}-S{p.get('stage')}"
+
+
+def usable_patch(patches, stock_sha: str, hardware: bool, store: Store | None = None, held_sha: str | None = None,
+                 stage: int | None = None):
+  """The patch Install and Update write: the newest offered build (highest build) for this stock image. Test-only
+  patches never go to a hardware transport, and a release not yet released (release.offered) is never offered. Two
+  patches with the same newest build are refused, except V6, one build with several images, picked by _v6_pick from
+  the unit's calibration set (store), the release it holds (held_sha) and an explicit stage."""
   cands = [(path, p) for path, p in patches if p["stock_sha256"] == stock_sha and R.offered(_build(p))]
   if hardware:
     cands = [(path, p) for path, p in cands if not p["test_only"]]
@@ -347,15 +365,60 @@ def usable_patch(patches, stock_sha: str, hardware: bool):
     return None, "no patch for this image"
   top = max(_build(p) for _, p in cands)
   newest = [c for c in cands if _build(c[1]) == top]
+  if top >= A.V6_BUILD:
+    return _v6_pick(newest, patches, store, held_sha, stage)
   if len(newest) != 1:
     return None, f"{len(newest)} patches for this image: keep one"
   return newest[0], None
 
 
+def _v6_pick(v6, patches, store: Store | None, held_sha: str | None, stage: int | None):
+  """V6's image for this unit. A unit not on V6 gets S0: R-S0 when its set is qualified (qualified_set), else K-S0,
+  which never writes block 0x10000. A unit on R-Sx moves only to the stage asked for (stage), within
+  release.V6_MAX_STAGE for its set; a unit on K-S0 has no other image. The default never raises a stage: S1 and S2
+  are asked for by name (the staging protocol, D01), and so is a step back."""
+  if any(p.get("rom") not in P.ROMS or not isinstance(p.get("stage"), int) for _, p in v6):
+    return None, "a V6 patch without its ROM variant and stage: keep it out"
+  s, why = qualified_set(store) if store is not None else (None, "no backup")
+  held = patch_by_result(patches, held_sha)
+  held = held[1] if held is not None and _v6(held[1]) else None
+  if held is not None and held.get("rom") == "K":
+    return None, "K-S0 is the only V6 image for this unit"
+  if held is not None:
+    if s is None:
+      return None, f"the set is not qualified now ({why}): restore only"
+    if stage is None:
+      return None, f"on {stage_name(held)}: a stage change is asked for by stage"
+    if stage > R.V6_MAX_STAGE.get(s, 0):
+      return None, f"S{stage} is not offered for set {s}"
+    want = ("R", stage)
+  else:
+    if stage not in (None, 0):
+      return None, "S0 first"
+    want = ("R", 0) if s is not None else ("K", 0)
+  m = [c for c in v6 if (c[1]["rom"], c[1]["stage"]) == want]
+  if len(m) != 1:
+    return None, f"{len(m)} patches for V6 {want[0]}-S{want[1]}: keep one"
+  return m[0], None
+
+
+def v6_stages(patches, store: Store, held_sha: str | None, hardware: bool) -> list[int]:
+  """The stages a unit on an R image may be moved to (offers()["stages"]), its own excluded."""
+  out = []
+  for k in P.STAGES:
+    cand, _ = usable_patch(patches, STOCK_SHA256, hardware, store, held_sha, k)
+    if cand is not None and cand[1]["result_sha256"] != held_sha:
+      out.append(k)
+  return out
+
+
 def _newer(patches, cand: dict, held_sha: str | None) -> bool:
   """An update only ever goes to a higher build: a unit on a release not yet offered (release.V53_RELEASED) is never
-  offered the older one as an update."""
+  offered the older one as an update. Within V6 a stage change (another image of the same build, asked for by
+  stage) is allowed both ways."""
   held = patch_by_result(patches, held_sha)
+  if held is not None and _v6(cand) and _build(cand) == _build(held[1]):
+    return cand["result_sha256"] != held_sha
   return held is None or _build(cand) > _build(held[1])
 
 
@@ -513,10 +576,19 @@ def programming_refused(text: str) -> bool:
 
 # ------------------------------------------------------------------ offers
 
+def recoverable(journal: dict | None) -> bool:
+  """A flash, update or restore of ours that did not end: if the unit then answers nothing (its application hangs
+  or resets itself, e.g. a bad seal), it is recovered through the boot's start-up window. A refused erase leaves the
+  unit answering in its boot (Release / Repair), so it is not this case."""
+  j = journal or {}
+  return (j.get("direction") in ("flash", "update", "restore") and j.get("phase") not in (None, "done", "aborted before erase")
+          and not j.get("lock_refusal"))
+
+
 def offers(identity: dict | None, store: Store, patches: list, hardware: bool) -> dict:
   """Which actions the page offers, and why the others are not. Pure: no CAN."""
   out = {"backup": False, "flash": False, "update": False, "restore": False, "resume": False, "release": False,
-         "repair": False, "why": {}}
+         "repair": False, "recover": False, "why": {}}
   backups = store.backups()
   rs = result_shas(patches)
   restore_e = store.restore_entry(rs)
@@ -549,6 +621,10 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool) -
     return out
   if where != "app":
     out["why"]["flash"] = out["why"]["restore"] = "the EPS does not answer"
+    # after one of our flashes: an application that hangs or resets itself is recovered through the start-up window
+    out["recover"] = where == "none" and recoverable(store.journal()) and restore_e is not None
+    if not out["recover"]:
+      out["why"]["recover"] = "no unfinished flash of this unit, or no own dump"
     return out
   if identity.get("modified"):
     out["restore"] = restore_e is not None and trusted(identity)
@@ -562,7 +638,10 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool) -
       out["restore"] = False
       out["why"]["restore"] = "a block refused its erase: stock cannot be written"
     # update: a known older release -> the newest patch, built from the unit's own stock backup (never patch on patch)
-    cand, why = usable_patch(patches, STOCK_SHA256, hardware)
+    cand, why = usable_patch(patches, STOCK_SHA256, hardware, store, identity.get("result_sha256"))
+    held_p = patch_by_result(patches, identity.get("result_sha256"))
+    if held_p is not None and _v6(held_p[1]) and held_p[1].get("rom") == "R" and trusted(identity):
+      out["stages"] = v6_stages(patches, store, identity.get("result_sha256"), hardware)
     if (store.journal() or {}).get("locked"):
       out["why"]["update"] = "a block refused its erase: no update"
     elif not trusted(identity):
@@ -576,7 +655,8 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool) -
     else:
       out["update"] = True
       out["update_to"] = cand[1].get("build")
-      out["patch"] = {k: cand[1].get(k) for k in ("name", "build", "cal_id", "result_sha256", "result_f188", "test_only")}
+      out["patch"] = {k: cand[1].get(k) for k in ("name", "build", "cal_id", "result_sha256", "result_f188", "test_only",
+                                                  "rom", "stage") if k in cand[1] or k not in P.V6_KEYS}
     return out
   out["why"]["restore"] = "the EPS runs its stock image"
   if identity.get("f188") != STOCK_F188:
@@ -587,13 +667,14 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool) -
   elif (store.journal() or {}).get("locked"):
     out["why"]["flash"] = "a block refused its erase: no install"
   else:
-    cand, why = usable_patch(patches, STOCK_SHA256, hardware)
+    cand, why = usable_patch(patches, STOCK_SHA256, hardware, store)
     if cand is None:
       out["why"]["flash"] = why
     else:
       p = cand[1]
       out["flash"] = True
-      out["patch"] = {k: p.get(k) for k in ("name", "result_sha256", "result_f188", "test_only")}
+      out["patch"] = {k: p.get(k) for k in ("name", "result_sha256", "result_f188", "test_only", "rom", "stage")
+                      if k in p or k not in P.V6_KEYS}
   return out
 
 
@@ -687,6 +768,31 @@ def recorded_assist_set(store: Store) -> tuple[int | None, str]:
   return None, "no backup has read it; back up again"
 
 
+def qualified_set(store: Store) -> tuple[int | None, str]:
+  """The calibration set V6 may raise on this unit (its R images), else (None, why) and the unit gets K-S0: the two
+  newest reads of the set (both of the newest backup's, or the newest of each of the two newest backups that read it)
+  agree and are in release.V6_QUAL_SETS. A failed newest read counts as unread."""
+  reads: list[int] = []
+  for e in reversed(store.backups()):
+    if "assist_set" not in e:
+      continue
+    got = e["assist_sets"] if isinstance(e.get("assist_sets"), list) else [e["assist_set"]]
+    if not all(isinstance(x, int) for x in got) or not got:
+      if not reads:
+        return None, f"not read ({e.get('assist_set_why') or 'read failed'})"
+      break
+    reads += got
+    if len(reads) >= 2:
+      break
+  if len(reads) < 2:
+    return None, "read once only: back up again" if reads else "no backup has read it; back up again"
+  if reads[0] != reads[1]:
+    return None, f"two reads differ ({reads[0]}, {reads[1]})"
+  if reads[0] not in R.V6_QUAL_SETS:
+    return None, f"set {reads[0]} is not one V6 raises"
+  return reads[0], ""
+
+
 def v53_set_warning(store: Store, patch: dict | None) -> str | None:
   """For an install or update to V5.3 or later on a car whose backup did not read a valid assist set: a warning for the
   log (V5.3 does not steer while the EPS reads its set word as invalid, SET_BAD). Never a refusal. None otherwise."""
@@ -704,9 +810,14 @@ def _backup_reads(ctx: Ctx, reader, ident: dict, ts: str) -> dict:
   st = ctx.status
   st.set(step="reading assist set")
   try:
+    # read twice: V6 raises a set only when it read the same on two reads (qualified_set)
     assist_set, assist_why = read_assist_set(reader)
+    again = read_assist_set(reader)[0] if assist_set is not None else None
   except C.Cancelled:
     raise Abort(f"backup stopped (cancelled, or the battery fell below {VOLTAGE_BACKUP_FLOOR_MV / 1000:.1f} V)") from None
+  assist_sets = [assist_set, again]
+  if assist_set is not None and again != assist_set:
+    assist_set, assist_why = None, f"two reads differ ({assist_sets[0]}, {again})"
   st.line(f"assist set {assist_set}" if assist_set is not None else f"assist set not read: {assist_why}")
   t_all = time.monotonic()
   done_before = 0
@@ -771,7 +882,8 @@ def _backup_reads(ctx: Ctx, reader, ident: dict, ts: str) -> dict:
   kind = "stock" if code_sha == STOCK_SHA256 else "patch result" if code_sha in rs else "unknown image"
   entry = {"ts": ts, "code": code_name, "code_sha256": code_sha, "code_ok": code_ok, "code_checks_failed": bad,
            "code_is": kind, "code_proof": "known stock image" if code_2 is None else "two equal reads",
-           "f188": ident["f188"], "data": data_name, "data_sha256": sha256(d1), "assist_set": assist_set}
+           "f188": ident["f188"], "data": data_name, "data_sha256": sha256(d1), "assist_set": assist_set,
+           "assist_sets": assist_sets}
   if assist_set is None:
     entry["assist_set_why"] = assist_why
   if code_2 is not None:
@@ -792,65 +904,101 @@ def _low_battery(ctx: Ctx) -> bool:
 
 # ------------------------------------------------------------------ flash / restore / resume
 
-def plan_images(ctx: Ctx, direction: str, old_sha: str | None = None) -> tuple[bytes, bytes, str]:
+def plan_images(ctx: Ctx, direction: str, old_sha: str | None = None, stage: int | None = None,
+                target_sha: str | None = None) -> tuple[bytes, bytes, str]:
   """(source, target, what) for direction 'flash' (stock dump -> patched), 'restore' (patched -> own dump) or
-  'update' (old release -> newest release, both built from the own stock dump; old_sha names the old release)."""
+  'update' (old release -> new release, both built from the own stock dump; old_sha names the old release).
+  target_sha: the image a resumed flash or update was writing (the journal's), used as it is, never picked again.
+  stage: the V6 stage asked for (usable_patch). A restore's source is the image the unit holds, named by old_sha
+  (identify_full's verified result, or the journal): never a guess among the patches on the device, since V6 images
+  differ from the V5 ones in block 0x10000."""
   rs = result_shas(ctx.patches)
   own = ctx.store.restore_entry(rs)
   if own is None:
     raise Abort("no dump of this unit: back up first")
   own_img = ctx.store.read_dump(own)
   hw = getattr(ctx.tr, "hardware", True)
-  if direction == "update":
+  cand = None
+  if direction in ("flash", "update"):
     if own["code_sha256"] != STOCK_SHA256:
-      raise Abort("this unit's dump is not the stock image: no update")
+      raise Abort("this unit's dump is not the stock image: " + ("no update" if direction == "update" else "never flashed"))
+    if target_sha is not None:
+      cand = patch_by_result(ctx.patches, target_sha)
+      if cand is None:
+        raise Abort("the image this flash was writing is no longer on the device: restore stock")
+    else:
+      cand, why = usable_patch(ctx.patches, STOCK_SHA256, hw, ctx.store, old_sha if direction == "update" else None, stage)
+      if cand is None:
+        raise Abort(why)
+  if direction == "update":
     old = patch_by_result(ctx.patches, old_sha)
     if old is None:
       raise Abort("the EPS holds neither stock nor a known release: no update")
-    cand, why = usable_patch(ctx.patches, STOCK_SHA256, hw)
-    if cand is None:
-      raise Abort(why)
-    if cand[1]["result_sha256"] == old_sha or not _newer(ctx.patches, cand[1], old_sha):
+    if target_sha is None and (cand[1]["result_sha256"] == old_sha or not _newer(ctx.patches, cand[1], old_sha)):
       raise Abort("the EPS already holds the newest release")
     try:
       src, tgt = P.apply(old[1], own_img), P.apply(cand[1], own_img)
     except P.PatchError as e:
       raise Abort(str(e)) from e
+    if _v6(old[1]) and _v6(cand[1]) and src[:0x40000] != tgt[:0x40000]:
+      raise Abort("a V6 stage change is cal-only, but these two images differ below 0x40000: refusing")
     return src, tgt, f"update {os.path.basename(old[0])} -> {os.path.basename(cand[0])}"
   if direction == "flash":
-    if own["code_sha256"] != STOCK_SHA256:
-      raise Abort("this unit's dump is not the stock image: never flashed")
-    cand, why = usable_patch(ctx.patches, STOCK_SHA256, hw)
-    if cand is None:
-      raise Abort(why)
     path, p = cand
     try:
       tgt = P.apply(p, own_img)
     except P.PatchError as e:
       raise Abort(str(e)) from e
     return own_img, tgt, os.path.basename(path)
-  # restore: the unit holds a patch result (or a mix of it and stock). The source names the image whose
-  # blocks are outside the rewritten ones; every patch changes only 0x30000-0x5FFFF, so any of them does.
-  cands = [(path, p) for path, p in ctx.patches if p["stock_sha256"] == own["code_sha256"]]
-  j = ctx.store.journal() or {}
-  cands.sort(key=lambda c: c[1]["result_sha256"] != (old_sha or j.get("target_sha256")))
-  if not cands:
-    raise Abort("no patch file for this unit's image on the device: the restore source cannot be rebuilt")
-  path, p = cands[0]
+  # restore: the unit holds the image old_sha names (or, after a cut, a mix of it and the own dump block by block)
+  if old_sha is None:
+    raise Abort("which image the EPS holds is not known: not restoring")
+  held = patch_by_result(ctx.patches, old_sha)
+  if held is None or held[1]["stock_sha256"] != own["code_sha256"]:
+    raise Abort("no patch file on the device for the image the EPS holds: the restore source cannot be rebuilt")
   try:
-    src = P.apply(p, own_img)
+    src = P.apply(held[1], own_img)
   except P.PatchError as e:
     raise Abort(str(e)) from e
   return src, own_img, "own dump " + own["ts"]
 
 
-def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = False) -> dict:
+def _resume_shas(direction: str, j0: dict) -> tuple[str | None, str | None]:
+  """(old_sha, target_sha) for a resume or recovery from the journal: an update finishes the journal's update, an
+  install its install; a restore rebuilds the image the unit was going to (flash, update) or coming from (restore)."""
+  jd = j0.get("direction")
+  if direction == "update":
+    if jd != "update":
+      raise Abort("no unfinished update to finish")
+    return j0.get("source_sha256"), j0.get("target_sha256")
+  if direction == "flash":
+    return None, j0.get("target_sha256") if jd == "flash" else None
+  return (j0.get("target_sha256") if jd in ("flash", "update") else j0.get("source_sha256")), None
+
+
+def image_guard(ctx: Ctx, tgt: bytes) -> None:
+  """block1.problems() against the unit's own stock dump: before any frame that can lead to an erase."""
+  own = ctx.store.restore_entry(result_shas(ctx.patches))
+  bad = B1.problems(tgt, ctx.store.read_dump(own))
+  if bad:
+    ctx.status.line("image refused before any erase: " + "; ".join(bad))
+    ctx.status.plain("The new firmware failed its checks: nothing changed.")
+    raise Abort("the image failed its checks, nothing erased: " + "; ".join(bad))
+
+
+def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = False, stage: int | None = None,
+              window=None) -> dict:
+  """Install ('flash'), 'update' or 'restore', or with resume finish the journal's one. stage: the V6 stage asked
+  for. window: recovery of a unit that answers nothing (recover_and_resume): a call that catches the boot's start-up
+  window across an ignition cycle; it runs after everything is built and checked, right before the flasher, so the
+  boot's 5 s session timer is not spent on the device's own work."""
   st = ctx.status
   if direction not in ("flash", "restore", "update"):
     raise Abort(direction)
   _check_gates(ctx, VOLTAGE_ERASE_MV)
   st.steps(flash_steps(direction))
-  old_sha = None
+  old_sha = target_sha = None
+  carried: list[str] = []
   # no frame before a usable backup exists: Install, Update and Restore all start from this unit's own dump
   own = ctx.store.restore_entry(result_shas(ctx.patches))
   if own is None:
@@ -859,19 +1007,18 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
     raise Abort("this unit's dump is not the stock image: never flashed")
   if direction in ("flash", "update") and not (resume or recovered):
     # V5.3 does not steer while the EPS reads the car's assist set word as invalid: a warning in the log, never a refusal
-    cand, _ = usable_patch(ctx.patches, STOCK_SHA256, getattr(ctx.tr, "hardware", True))
+    cand, _ = usable_patch(ctx.patches, STOCK_SHA256, getattr(ctx.tr, "hardware", True), ctx.store, None, stage)
     warning = v53_set_warning(ctx.store, cand[1] if cand else None)
     if warning is not None:
       st.line(f"warning: {warning}")
+  j0 = ctx.store.journal() or {}
+  if resume or recovered:
+    old_sha, target_sha = _resume_shas(direction, j0)
+    # a resumed restore rewrites every block the journal's VBF wrote too: it may hold either image there
+    carried = list(j0.get("blocks") or []) if direction == "restore" else []
   if direction in ("update", "restore"):
     st.step("held", "run")
-    j0 = ctx.store.journal() or {}
-    if resume or recovered:
-      if direction == "update" and j0.get("direction") != "update":
-        raise Abort("no unfinished update to finish")
-      # resuming an update rebuilds its old release; restoring after any stop rebuilds what was being written
-      old_sha = j0.get("source_sha256") if direction == "update" else j0.get("target_sha256")
-    else:
+    if not (resume or recovered):
       # which release the unit holds: all nine entries against each known release (F188 alone is never trusted)
       held = identify_full(ctx)
       if held["where"] != "app" or held.get("verified") is not True:
@@ -879,19 +1026,20 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
       old_sha = held.get("result_sha256")
     st.step("held", "done")
   st.step("backup", "run")
-  src, tgt, what = plan_images(ctx, direction, old_sha)
+  src, tgt, what = plan_images(ctx, direction, old_sha, stage, target_sha)
   st.step("backup", "done")
   st.step("image", "run")
+  image_guard(ctx, tgt)
   ident = identify(ctx)
   st.set(identity=ident)
   if ident["where"] == "boot":
-    resume = True
+    resume, recovered, window = True, False, None     # it answers in its boot: no window needed
     lock = (ctx.store.journal() or {}).get("lock_refusal")
     if lock:
       raise Abort(f"the last stop was a refused erase ({lock}): the same erase would be refused again; use "
                   + ("Release" if lock == "first" else "Repair"), fatal=True)
   elif ident["where"] == "app":
-    if resume:
+    if resume or window is not None:
       raise Abort("the EPS application is running: nothing to resume")
     if direction == "flash" and ident["f188"] != STOCK_F188:
       raise Abort(f"the EPS reports {ident['f188']}, not {STOCK_F188}")
@@ -905,18 +1053,19 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
     raise Abort("the EPS is still in an earlier programming session: switch the ignition off, wait 10 s, " +
                 "switch it on again, then Resume")
   allow_resume = resume or direction == "restore"
-  app_vbf = V.build_app_vbf(src, tgt)
+  blocks = sorted({a for a, _ in V.diff_entries(src, tgt)} | {int(x, 16) for x in carried})
+  app_vbf = V.build_app_vbf(src, tgt, blocks=blocks if carried else None)
   drv, guard = drivers()
   tgt_pn = V.part_number(tgt)
   st.step("image", "done")
   st.step("unlock", "run")
+  data = [f"0x{a:05X}" for a, _ in V.parse_vbf(app_vbf).erase_list()]
   j = {"direction": direction, "what": what, "source_sha256": sha256(src), "target_sha256": sha256(tgt),
-       "target_f188": tgt_pn, "phase": "started", "resume": resume, "ts": time.strftime("%Y%m%d-%H%M%S")}
+       "target_f188": tgt_pn, "phase": "started", "resume": resume, "blocks": sorted(data),
+       "ts": time.strftime("%Y%m%d-%H%M%S")}
   ctx.store.set_journal(j)
   ctx.set_lock(True)
-  st.plain("Checking the EPS before erasing.")
-  st.set(step="pre-flight", plan={"direction": direction, "what": what, "to": tgt_pn,
-                                  "blocks": [f"0x{a:05X}" for a, _ in V.plan(src, tgt)[1]]})
+  st.set(step="pre-flight", plan={"direction": direction, "what": what, "to": tgt_pn, "blocks": data})
 
   on_event = _on_event(ctx, j, direction)
 
@@ -938,19 +1087,63 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
     return ok
 
   f = U.EpsFlasher(ctx.tr, log_sink=None, manifest_path=ctx.store.cycles_path, max_cycles=MAX_CYCLES, on_event=on_event)
+  if window is not None:
+    _catch_window(ctx, window, app_vbf, drv, guard, src)
+  st.plain("Checking the EPS before erasing.")
   _run_flasher(ctx, f, j, lambda: f.flash(app_vbf, drv, src, src, allow_resume=allow_resume, confirm=confirm,
-                                          guard_driver_vbf=guard, recovered=recovered))
+                                          guard_driver_vbf=guard, recovered=recovered), on_event)
   return _finish(ctx, f, j, tgt, tgt_pn)
 
 
-def _on_event(ctx: Ctx, j: dict, direction: str = "flash"):
+def _catch_window(ctx: Ctx, window, app_vbf: bytes, drv: bytes, guard: bytes, src: bytes) -> None:
+  """Recovery: everything the flasher computes offline before its first request is computed now (the plan, the
+  erased-block CRCs, the marker word tables), then the start-up window is caught. The boot answers 50 02 in its
+  programming session, whose 5 s timer only a request restarts: the flasher's first request follows at once."""
   st = ctx.status
-  prog = {"erase": 0, "write": 0, "cur": None, "n_erase": 3, "n_write": 3, "erasing": False}
+  p = U.Plan(app_vbf, drv, src, guard_vbf_bytes=guard)
+  for e in V.MEM_TABLE:
+    U.erased_crc(e)
+  for a in (0xC000, 0x5FFFE):
+    U._word_table(a)
+  st.line(f"recovery: plan ready ({p.src_pn} -> {p.tgt_pn}); catching the boot's start-up window")
+  st.set(window=True, step="switch the ignition off, wait 5 s, switch it on")
+  st.plain("Switch the ignition off, wait 5 s, then on.")
+  try:
+    caught = window()
+  finally:
+    st.set(window=False)
+  if not caught:
+    raise Abort("the boot's start-up window was not caught: nothing erased. Try again")
+  st.line(f"recovery: {drain(ctx.tr)} late answers drained")
+  st.plain("The EPS answered in its boot.")
+
+
+def drain(tr, quiet_s: float = 0.05, max_s: float = 0.5) -> int:
+  """After the window: the 02 10 02 frames sent before the first answer came back are each answered too, and a request
+  sent while the boot still handles one of them goes unanswered (rehearsed: 22 F188 lost behind the fifth 50 02). Reads
+  until quiet_s of quiet, at most max_s of the boot's 5 s session timer. Returns the frames dropped."""
+  end, n = tr.now() + max_s, 0
+  while tr.now() < end and tr.recv(quiet_s) is not None:
+    n += 1
+  return n
+
+
+def _on_event(ctx: Ctx, j: dict, direction: str = "flash"):
+  """The flasher's progress as the page's steps and plain lines. on_event.state["ff00"]: the block whose erase is in
+  flight (sent, not yet answered), for _lock_refusal; on_event.part(a): the plain "part n of N" of a block, numbered in
+  address order over the plan's blocks (the order they are written)."""
+  st = ctx.status
+  prog = {"erase": 0, "write": 0, "cur": None, "n_erase": 3, "n_write": 3, "erasing": False, "ff00": None, "parts": {}}
 
   def planned(plan):
     """Called from confirm(): the real number of erases and writes, before the first erase."""
-    prog.update(n_erase=len(plan.erase), n_write=len(plan.vbf.blocks))
+    prog.update(n_erase=len(plan.erase), n_write=len(plan.vbf.blocks),
+                parts={a: i + 1 for i, (a, _) in enumerate(sorted(plan.data))})
     st.resize_steps(flash_steps(direction, prog["n_erase"], prog["n_write"]))
+
+  def part(a):
+    n = prog["parts"].get(a)
+    return f"part {n} of {len(prog['parts'])}" if n else None
 
   def on_event(kind, **kw):
     if kind == "log":
@@ -962,12 +1155,14 @@ def _on_event(ctx: Ctx, j: dict, direction: str = "flash"):
         prog["erasing"] = True
         st.step("check", "done")
       prog["erase"] += 1
+      prog["ff00"] = kw["block"]
       st.step(f"erase{prog['erase']}", "run")
       st.set(step=f"erasing 0x{kw['block']:05X}")
       st.block(kw["block"], state="erasing")
-      if kw["block"] in PART:
-        st.plain(f"Erasing part {PART[kw['block']]} of 3.")
+      if part(kw["block"]):
+        st.plain(f"Erasing {part(kw['block'])}.")
     elif kind == "erased":
+      prog["ff00"] = None
       st.step(f"erase{prog['erase']}", "done")
       st.block(kw["block"], state="erased")
       j["phase"] = "erased"
@@ -999,23 +1194,32 @@ def _on_event(ctx: Ctx, j: dict, direction: str = "flash"):
       st.step(f"verify{prog['write']}", "done" if ok else "fail")
       if ok and prog["write"] >= prog["n_write"]:
         st.step("whole", "run")
-      if kw["block"] in PART:
-        st.plain(f"Part {PART[kw['block']]} of 3 written and checked." if ok else f"Part {PART[kw['block']]} of 3 failed its check.")
+      if part(kw["block"]):
+        st.plain(f"{part(kw['block']).capitalize()} written and checked." if ok else
+                 f"{part(kw['block']).capitalize()} failed its check.")
   on_event.planned = planned
+  on_event.part = part
+  on_event.state = prog
   return on_event
 
 
-def _lock_refusal(e, f) -> str | None:
-  """'first' / 'later' when the driver refused an erase (NRC 0x72 to 31 01 FF00: a lock bit or the FCU)."""
-  if isinstance(e, U.NegativeResponse) and "NRC 0x72 to SID 0x31" in str(e):
+def _lock_refusal(e, f, ff00: int | None = None) -> str | None:
+  """'first' / 'later' when the driver refused an erase: NRC 0x72 to 31 01 FF00 (a lock bit, or the FCU), or, with
+  ff00 the block whose FF00 was in flight, any negative answer or error status to it. A timeout is not a refusal (a
+  power cut: Resume). 'first' only when nothing was erased in this session (0x50000 refused: Release)."""
+  refused = isinstance(e, U.NegativeResponse) and "NRC 0x72 to SID 0x31" in str(e)
+  if ff00 is not None and not isinstance(e, U.Timeout):
+    refused |= (isinstance(e, U.NegativeResponse) and e.sid == 0x31) or str(e).startswith("FF00 erase:")
+  if refused:
     return "later" if f.erased_session else "first"
   return None
 
 
-def _run_flasher(ctx: Ctx, f, j: dict, fn) -> None:
+def _run_flasher(ctx: Ctx, f, j: dict, fn, on_event=None) -> None:
   """Runs fn (an EpsFlasher call that may erase). A stop before any erase: the application comes back by itself
   (S3) and the lock is cleared. A stop after an erase is fatal: journal, power-cycle text, never retried here."""
   st = ctx.status
+  ff00 = None
   try:
     fn()
     return
@@ -1026,9 +1230,13 @@ def _run_flasher(ctx: Ctx, f, j: dict, fn) -> None:
     j["phase"] = "aborted after erase" if erased else "aborted before erase"
     j["error"] = err
     j["erased_blocks"] = [f"0x{a:05X}" for a in sorted(f.erased_session)]
-    lock = _lock_refusal(e, f)
+    ff00 = getattr(on_event, "state", {}).get("ff00") if on_event is not None else None
+    lock = _lock_refusal(e, f, ff00)
     if lock:
       j["lock_refusal"] = lock
+      j["refused_block"] = f"0x{ff00:05X}" if ff00 is not None else None
+      if ff00 is not None and on_event.part(ff00):
+        st.plain(f"The EPS refused to erase {on_event.part(ff00)}.")
     ctx.store.set_journal(j)
   if not erased:
     # no "Writ": after S3 (5 s without requests) the boot restarts the unchanged application
@@ -1042,8 +1250,11 @@ def _run_flasher(ctx: Ctx, f, j: dict, fn) -> None:
     raise Abort(f"FATAL: {err}. The driver refused the FIRST erase (0x50000; lock bit?): nothing is erased, but the " +
                 f"boot has set \"Writ\". {POWER_CYCLE} and run Release.", fatal=True)
   if lock == "later":
-    raise Abort(f"FATAL: {err}. The driver refused an erase after {', '.join(j['erased_blocks'])} had been erased " +
-                f"(lock bit on a later block?). {POWER_CYCLE} and run Repair.", fatal=True)
+    which = f" of 0x{ff00:05X}" if ff00 is not None else ""
+    never = " (block 0x10000 had never been erased on a KSD5 unit: its lock bit was unknown)" if ff00 == 0x10000 else ""
+    raise Abort(f"FATAL: {err}. The driver refused the erase{which} after {', '.join(j['erased_blocks'])} had been " +
+                f"erased (lock bit?){never}. Nothing is lost. {POWER_CYCLE} and run Restore stock; it rewrites the " +
+                "firmware the EPS ran before from what is left.", fatal=True)
   raise Abort(f"FATAL: stopped after an erase: {err}. {POWER_CYCLE} and Resume (or Restore).", fatal=True)
 
 
@@ -1098,9 +1309,23 @@ def _leave_programming(ctx: Ctx, f) -> None:
   ctx.sleep(2.5)
 
 
+def expected_crcs(img: bytes) -> dict:
+  """{(a, b): CRC-16} of img's nine table entries as FF01 reports them (the cipher of img's own boot block)."""
+  img = bytes(img)
+  V.use_image(img)
+  return {e: V.crc16(V.to_file_form(e[0], img[e[0]:e[1]])) for e in V.MEM_TABLE}
+
+
+def compare_crcs(unit: dict, img: bytes) -> dict:
+  """{(a, b): (unit CRC-16, img CRC-16)} from one read of the unit (crc_entries) against another image."""
+  want = expected_crcs(img)
+  return {e: (unit[e][0], want[e]) for e in V.MEM_TABLE}
+
+
 def crc_entries(ctx: Ctx, img: bytes) -> dict:
   """{(a, b): (unit CRC-16, img CRC-16)} for all nine table entries, from the application or the boot, without
-  any erase. Needs the boot's programming session and the production driver (FF01)."""
+  any erase. Needs the boot's programming session and the production driver (FF01). The unit's side does not depend
+  on img (only the expected side does): compare_crcs() checks the same read against other images."""
   img = bytes(img)
   V.use_image(img)
   drv, _ = drivers()
@@ -1167,11 +1392,17 @@ def identify_full(ctx: Ctx, listen_s: float = 0.0) -> dict:
   if ident["where"] == "app" and ident.get("modified"):
     ident["verified"] = False
     rel = {r.get("result_sha256"): r for r in load_releases()}
-    for name, img, p in expected_targets(ctx):
-      if not verify_image(ctx, img, name):
+    # one programming session reads the unit; every known release is compared with that read (a session per release
+    # would reset the EPS once per patch on the device, and V6 alone has four images)
+    targets = expected_targets(ctx)
+    unit = crc_entries(ctx, targets[0][1]) if targets else {}
+    for name, img, p in targets:
+      c = compare_crcs(unit, img)
+      if all(g == w for g, w in c.values()):
+        ctx.status.line(f"all nine entries equal the {name}")
         meta = {**p, **{k: v for k, v in rel.get(p["result_sha256"], {}).items() if v is not None}}
         ident.update(verified=True, image=name, result_sha256=p["result_sha256"])
-        for k in ("build", "cal_id"):
+        for k in ("build", "cal_id", "rom", "stage"):
           if meta.get(k) is not None:
             ident[k] = meta[k]
         break
@@ -1187,7 +1418,9 @@ def release_writ(ctx: Ctx) -> dict:
   j = ctx.store.journal() or {}
   if j.get("lock_refusal") != "first":
     raise Abort("Release is only for a unit whose first erase was refused")
-  src, _, _ = plan_images(ctx, j["direction"], j.get("source_sha256"))
+  # the journal's own images: a V6 update's target is the stage it was asked for, never picked again
+  src, _, _ = plan_images(ctx, j["direction"], j.get("source_sha256"),
+                          target_sha=j.get("target_sha256") if j["direction"] in ("flash", "update") else None)
   if sha256(src) != j.get("source_sha256"):
     raise Abort("the journal's source image cannot be rebuilt on this device")
   drv, _ = drivers()
@@ -1215,9 +1448,52 @@ def release_writ(ctx: Ctx) -> dict:
   raise Abort(f"released, but the EPS reports {back.get('f188')} ({back['where']})")
 
 
+def repair_erasable(j0: dict) -> set[int]:
+  """Blocks a repair may rewrite: those that took an erase (in the refused run, or in a cut repair after it), and
+  0x50000, which every flash erases first."""
+  return {int(a, 16) for a in (j0.get("erased_blocks") or []) + (j0.get("erasable") or [])} | {V.GUARD[0]}
+
+
+def repair_candidates(patches, own: dict, stock_img: bytes, j0: dict) -> list[tuple[str, bytes]]:
+  """(name, image) a repair may complete, the one the unit ran before first: after an update (or a repair that kept the
+  old release) the old release, then the own dump; otherwise the own dump, then the release the journal started from
+  (a restore's source, whose blocks that took no erase still hold it)."""
+  cands = [("own dump " + own["ts"], stock_img)]
+  src = j0.get("source_sha256")
+  rel = patch_by_result(patches, src) if src and src != own["code_sha256"] else None
+  if rel is not None:
+    try:
+      img = P.apply(rel[1], stock_img)
+    except P.PatchError:
+      return cands
+    before = j0.get("direction") in ("update", "repair_old")
+    cands.insert(0 if before else 1, (("old release " if before else "release ") + os.path.basename(rel[0]), img))
+  return cands
+
+
+def repair_pick(cands, unit_of, erasable: set[int], log=lambda line: None):
+  """The first candidate the unit can still reach: (name, image, changed entries), or None. unit_of(img) gives
+  {entry: (unit CRC, img CRC)}. Only kit blocks may differ, and only ones in erasable."""
+  for name, img in cands:
+    c = unit_of(img)
+    outside = [e for e, (g, w) in c.items() if e not in KIT_BLOCKS and g != w]
+    changed = [e for e in KIT_BLOCKS if c[e][0] != c[e][1]]
+    if outside or not changed:
+      log(f"{name}: " + ("differs outside the kit blocks" if outside else "nothing to rewrite"))
+      continue
+    if {a for a, _ in changed} <= erasable:
+      return name, img, changed
+    log(f"{name}: needs {', '.join(f'0x{a:05X}' for a, _ in changed)}, but only " +
+        f"{', '.join(f'0x{a:05X}' for a in sorted(erasable))} took an erase")
+  return None
+
+
 def repair_changed(ctx: Ctx, recovered: bool = False) -> dict:
-  """A later erase was refused (lock bit): CRC all nine entries against the unit's own dump, refuse if anything
-  outside 0x30000-0x5FFFF differs, then rewrite only the kit blocks that differ (0x50000 always)."""
+  """A later erase was refused (lock bit): CRC all nine entries once, then complete an image the unit can still
+  reach: only kit blocks (0x10000, 0x30000-0x5FFFF) may differ, and only those that took an erase (this run's, or a
+  cut repair's before it) plus 0x50000 are rewritten. Candidates, the one the unit ran before first: after an update
+  the old release, then the own dump; after an install the own dump; after a restore the own dump, then the release
+  being restored from (its blocks that took no erase still hold it)."""
   _check_gates(ctx, VOLTAGE_ERASE_MV)
   st = ctx.status
   ident = identify(ctx)
@@ -1229,42 +1505,26 @@ def repair_changed(ctx: Ctx, recovered: bool = False) -> dict:
     raise Abort("no dump of this unit to repair from")
   stock_img = ctx.store.read_dump(own)
   j0 = ctx.store.journal() or {}
-  # Which image can be completed without erasing the refused block: only blocks this run erased (they took an
-  # erase) plus 0x50000 may be rewritten. The own dump first; after a refused update, the old release too (the
-  # locked block still holds it).
-  erasable = {int(a, 16) for a in j0.get("erased_blocks") or []} | {0x50000}
-  cands = [("own dump " + own["ts"], stock_img)]
-  if j0.get("direction") == "update":
-    old = patch_by_result(ctx.patches, j0.get("source_sha256"))
-    if old is not None:
-      try:
-        cands.append(("old release " + os.path.basename(old[0]), P.apply(old[1], stock_img)))
-      except P.PatchError:
-        pass
-  pick = None
-  for name, img in cands:
-    c = crc_entries(ctx, img)
-    outside = [e for e, (g, w) in c.items() if e not in KIT_BLOCKS and g != w]
-    changed = [e for e in KIT_BLOCKS if c[e][0] != c[e][1]]
-    if outside or not changed:
-      continue
-    if {a for a, _ in changed} <= erasable:
-      pick = (name, img, changed)
-      break
-    st.line(f"{name}: needs {', '.join(f'0x{a:05X}' for a, _ in changed)}, but only " +
-            f"{', '.join(f'0x{a:05X}' for a in sorted(erasable))} took an erase")
+  erasable = repair_erasable(j0)
+  cands = repair_candidates(ctx.patches, own, stock_img, j0)
+  unit = crc_entries(ctx, stock_img)
+  pick = repair_pick(cands, lambda img: compare_crcs(unit, img), erasable, st.line)
   if pick is None:
     raise Abort("no image can be completed without the refused block: send the log (nothing erased)", fatal=True)
   name, dump, changed = pick
+  if dump is not stock_img:
+    image_guard(ctx, dump)
   st.plain("Rewriting the damaged parts from the backup." if dump is stock_img else
            "Rewriting the damaged parts of the old firmware.")
   st.line(f"rewriting from the {name}: " + ", ".join(f"0x{a:05X}" for a, _ in changed) + " (0x50000 always)")
   app_vbf = V.build_app_vbf(dump, dump, blocks=[a for a, _ in changed])
   drv, guard = drivers()
   tgt_pn = V.part_number(dump)
+  # a cut repair is repaired again: the refusal and every block that took an erase so far stay in its journal
   j = {"direction": "restore" if dump is stock_img else "repair_old", "what": "repair from " + name,
        "source_sha256": sha256(dump), "target_sha256": sha256(dump), "target_f188": tgt_pn, "phase": "started",
-       "resume": True, "locked": True, "repair": [f"0x{a:05X}" for a, _ in changed],
+       "resume": True, "locked": True, "repair": [f"0x{a:05X}" for a, _ in changed], "lock_refusal": "later",
+       "refused_block": j0.get("refused_block"), "erasable": [f"0x{a:05X}" for a in sorted(erasable)],
        "ts": time.strftime("%Y%m%d-%H%M%S")}
   ctx.store.set_journal(j)
   ctx.set_lock(True)
@@ -1291,15 +1551,14 @@ def repair_changed(ctx: Ctx, recovered: bool = False) -> dict:
   f = U.EpsFlasher(ctx.tr, log_sink=None, manifest_path=ctx.store.cycles_path, max_cycles=MAX_CYCLES,
                    on_event=on_event)
   _run_flasher(ctx, f, j, lambda: f.flash(app_vbf, drv, dump, dump, allow_resume=True, confirm=confirm,
-                                          guard_driver_vbf=guard, recovered=recovered))
+                                          guard_driver_vbf=guard, recovered=recovered), on_event)
   return _finish(ctx, f, j, dump, tgt_pn)
 
 
-def recover_and_resume(ctx: Ctx, direction: str, window_s: float = 60.0) -> dict:
-  """The unit does not answer (an application that resets itself): spam the boot's start-up window while
-  the driver switches the ignition off and on, then resume."""
-  _check_gates(ctx, VOLTAGE_ERASE_MV)
-  ctx.status.set(step="switch the ignition off, wait 5 s, switch it on")
-  if not U.recover(ctx.tr, timeout_s=window_s, log_sink=ctx.status.line):
-    raise Abort("the boot's start-up window was not caught")
-  return run_flash(ctx, direction, resume=True, recovered=True)
+def recover_and_resume(ctx: Ctx, direction: str = "restore", window_s: float = 60.0) -> dict:
+  """The unit answers nothing after one of our flashes (an application that hangs or resets itself, e.g. a bad seal):
+  everything is built and checked first, then 02 10 02 is sent every 2 ms while the driver switches the ignition off
+  and on, until the boot answers from its start-up window; then the flash continues as a resume (restore: back to the
+  own dump)."""
+  return run_flash(ctx, direction, resume=True, recovered=True,
+                   window=lambda: U.recover(ctx.tr, timeout_s=window_s, log_sink=ctx.status.line))
