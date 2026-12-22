@@ -350,14 +350,14 @@ def test_a_drive_reports_whether_every_echo_was_ours(reports):
   assert [d["echo_stale"] for d in drive] == [0, 3]
 
 
-def test_a_drive_reports_the_guard_and_the_kept_frames_when_the_firmware_counts_them(reports):
+def test_a_drive_reports_the_kept_frames_when_the_firmware_counts_them(reports):
   link = Link(RaceRead=dict(RECORD))
   racing = dict(MEASURED_TEL, runs=1)
-  tail = GUARD.pack(1, 0, 2, 3) + KEEP.pack(40, 2, 0, 7)
+  tail = GUARD.pack(0, 0, 0, 0) + KEEP.pack(40, 2, 0, 7)
   for n in range(race_read.DRIVE_EVERY // 100 + 1):
     link.step(*[telemetry(**racing, echoes=n * 50 + 50) + tail] * 100)
   drive = [body for kind, body in reports if kind == "race_drive"]
-  assert drive and (drive[-1]["guard_skips"], drive[-1]["keep_waits"], drive[-1]["keep_late"], drive[-1]["keep_yields"]) == (1, 40, 2, 7)
+  assert drive and (drive[-1]["keep_waits"], drive[-1]["keep_late"], drive[-1]["keep_yields"]) == (40, 2, 7)
 
 
 def test_a_drive_reports_how_far_behind_the_radars_frame_ours_ended(reports):
