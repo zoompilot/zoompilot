@@ -618,3 +618,17 @@ def test_v6_stays_behind_a_release_openpilot_no_longer_drives(monkeypatch):
   two = {k: images[k] for k in ("gone", "later", "v6")}
   assert pick(two, {"v6"}) == "gone"
   assert pick(two, frozenset()) == "v6"                                      # the planted error: without `last` V6 comes first
+
+
+@pytest.mark.parametrize("shares", [False, True])
+def test_v6s_own_block_does_not_name_it(shares):
+  """The unit has V6's 0x10000, the journal lost what ran, and V6 is not released: V6 is not guessed from that block. The other side: a
+  block of its own among V5.3's three does name it."""
+  crc = dict.fromkeys(V.MEM_TABLE, 0)
+  a, b, g = (0x10000, 0x20000), (0x40000, 0x50000), V.GUARD
+  images = {"own": (crc, -1), "v53": ({**crc, b: 53, g: 53}, 0x15), "v6": ({**crc, a: 6, b: 6, g: 6}, 0x16)}
+  got = {**crc, a: 6, b: 6 if shares else 0xFF, g: 0xFF}
+  pick = lambda refused: S.pick_image(got, images, ["own", None], refused, last={"v6"})  # noqa: E731
+  assert not S.R.offered(0x16)
+  assert pick({}).sha == "own" and a in pick({}).changed                     # stock, and V6's block goes back too
+  assert pick({a[0]: 1}).sha == ("v6" if shares else "own")                  # refused once: only V6 needs no erase of it
