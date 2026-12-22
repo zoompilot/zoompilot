@@ -103,8 +103,11 @@ NO_BUTTON = {
 
 
 class WalkStore(S.Store):
-  def __init__(self, dumps, journal, cycles, blocked):
-    self._d, self._j, self._c, self._b = dumps, journal, cycles, blocked
+  def __init__(self, dumps, journal, cycles, blocked, hold=False):
+    self._d, self._j, self._c, self._b, self._h = dumps, journal, cycles, blocked, hold
+
+  def update_held(self, held_sha):
+    return self._h and held_sha == S.V52_RESULT_SHA256
 
   def backups(self):
     return self._d
@@ -126,15 +129,17 @@ def pages():
   """{(what the page is drawn from): (identity, an example, how many states)} of the whole cross."""
   key, seen, n = S.images_key(PATCHES), {}, 0
   marks = ("refused", "locked", "stuck", "newer_open", "phase", "direction")
-  for (iname, i), (dname, d), (jname, j), (cname, c), lock, b, rel, retry in itertools.product(
-      IDENTITIES.items(), DUMPS.items(), JOURNALS.items(), COUNTS.items(), (False, True), BLOCKED, (False, True), (False, True)):
+  for (iname, i), (dname, d), (jname, j), (cname, c), lock, b, rel, retry, hold in itertools.product(
+      IDENTITIES.items(), DUMPS.items(), JOURNALS.items(), COUNTS.items(), (False, True), BLOCKED, (False, True), (False, True), (False, True)):
+    if hold and (i or {}).get("result_sha256") != S.V52_RESULT_SHA256:
+      continue
     if b and (i is None or i["where"] not in ("app", "boot")):
       continue
     n += 1
     R.V53_RELEASED, S.RETRY_MARKED = rel, retry
     ident = i if i is not None or not j else {"where": "boot", "f188": None, "assumed": True}
     blocked = b and {"why": b, "images": key, "where": i["where"], "f188": i["f188"]}
-    o = S.offers(ident, WalkStore(d, j, c, blocked), PATCHES, True, locked_out=lock)
+    o = S.offers(ident, WalkStore(d, j, c, blocked, hold), PATCHES, True, locked_out=lock)
     o.pop("patch", None)
     j_ = {k: j[k] for k in marks if k in j} if j else j
     k = json.dumps([iname, o, j_, lock, bool(d), retry], sort_keys=True, default=str)

@@ -1,0 +1,357 @@
+"""
+Copyright (c) 2026-, Zeph Leggett.
+
+This file is part of zoompilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+
+V6 on the kit's own paths: every full read of the firmware that matches no known image locks angle mode, one test per path; a
+stock version we do not know never gets the lock; Finish only for V6's own cut update; and an image with our code but stock's part
+number never leaves the comma.
+"""
+import itertools
+import json
+import os
+
+import pytest
+
+from opendbc.car.mazda import angle as A
+from openpilot.sunnypilot.system.eps_flash import block1 as B1, ccp as C, checksums, epsflashd, patch as P, session as S, \
+  uds_flash as U, v6_refusals as V6R, vbf as V
+from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import patched
+from openpilot.sunnypilot.system.eps_flash.tests.v6_car import V6Car, V6Eps
+
+CHANGE = (0x4C100, b"\x12\x34\x56\x78")          # in our cave
+TABLES = [(0x1D12C, b"\x08\xA0\x08\xA0"), (0x5666C, b"\x08\xA0\x08\xA0"), (0x20100, b"another"), (0x31000, b"stock"), (0x42000, b"version"),
+          (0x52000, b"of the EPS")]              # V6's tables among them, none of it in a cave
+
+
+@pytest.fixture
+def car(tmp_path, monkeypatch):
+  n = itertools.count()
+
+  def make(start="new"):
+    d = tmp_path / str(next(n))
+    d.mkdir()
+    return V6Car(d, monkeypatch, start)
+  return make
+
+
+def lock(c):
+  return lambda on: c.d.params.put_bool(epsflashd.LOCK, on)
+
+
+def runs(c, img):
+  c.eps.flash[:] = img
+  c.eps.reset()
+  assert c.eps.where == "app"
+
+
+def blank(c):
+  """The stock image with V6's windows blank, as the real one has them (this car's is random bytes)."""
+  b = bytearray(c.img["stock"])
+  for lo, hi in B1.CAVE:
+    b[lo:hi] = b"\xFF" * (hi - lo)
+  for a in B1.HOOKS:
+    b[a:a + 4] = b"\x00\x03\x60\x00"
+  return bytes(b)
+
+
+def forget(c, journal=True, dumps=True):
+  st = c.d.store()
+  if journal:
+    os.remove(st.journal_path)
+  if dumps:
+    for n in os.listdir(st.dumps):
+      os.remove(os.path.join(st.dumps, n))
+    os.remove(st.backup_path)
+
+
+def back_up(c, monkeypatch, img):
+  class Reader:
+    restarts = 0
+
+    def read(self, start, n, progress=None):
+      return img if n == C.CODE[1] else bytes(n)
+  monkeypatch.setattr(S, "read_assist_set", lambda r: (5, None))
+  f188 = V.part_number(img)
+  S._backup_reads(c.ctx(lock(c)), Reader(), {"where": "app", "f188": f188, "modified": "+" in f188}, "20261221-000000")
+
+
+# ------------------------------------------------------------------ the lock, path by path
+
+@pytest.mark.parametrize("base", ["new", "v6"])
+@pytest.mark.parametrize("path", ["check", "restore", "update"])
+def test_a_running_image_no_one_knows(car, base, path):
+  c = car()
+  runs(c, checksums.fix(patched(c.img[base], [CHANGE])))
+  assert not c.locked
+  with pytest.raises(S.Abort):
+    if path == "check":
+      S.check_running(c.ctx(lock(c)))
+    else:
+      S.run_flash(c.ctx(lock(c)), path, **({"rom": "R"} if path == "update" else {}))
+  assert c.locked and not c.eps.tried
+
+
+@pytest.mark.parametrize("sealed", [True, False])
+@pytest.mark.parametrize("base", ["new", "v6"])
+@pytest.mark.parametrize("no_records", [True, False])
+def test_a_backup_of_an_image_no_one_knows(car, monkeypatch, base, sealed, no_records):
+  c = car()
+  if no_records:
+    forget(c)
+  img = patched(c.img[base], [CHANGE])
+  back_up(c, monkeypatch, checksums.fix(img) if sealed else img)
+  assert c.locked
+
+
+@pytest.mark.parametrize("path", ["finish", "release"])
+def test_what_we_wrote_or_released_reads_back_wrong(car, path):
+  c = car("new" if path == "finish" else "v6")
+  if path == "release":
+    c.eps.erases = {0x50000: ["locked", "ok"]}
+    c.page()
+    c.d._run("restore_stock")
+    c.eps.reset()
+  calls = []
+
+  def spoil(req):
+    if req[:2] == b"\x11\x01" and (c.eps.tried if path == "finish" else not c.eps.writ):
+      c.eps.flash[0x4C100:0x4C104] = CHANGE[1]
+      c.eps.on_request = lambda r: None
+      calls.append("restarted")
+  c.eps.on_request = spoil
+  with pytest.raises(S.Abort):
+    if path == "finish":
+      S.run_flash(c.ctx(calls.append), "update", rom="R")
+    else:
+      S.recover(c.ctx(calls.append))
+  after = calls[calls.index("restarted") + 1:]
+  assert after and all(x is True for x in after)        # said again after the read, whatever the lock was
+
+
+def test_a_known_image_clears_it(car, monkeypatch):
+  for name in ("new", "v6", "stock"):
+    c = car()
+    runs(c, c.img[name])
+    c.d.params.put_bool(epsflashd.LOCK, True)
+    S.check_running(c.ctx(lock(c)))
+    assert not c.locked
+    c.eps.reset()
+    c.d.params.put_bool(epsflashd.LOCK, True)
+    back_up(c, monkeypatch, c.img[name])
+    assert not c.locked
+
+
+# ------------------------------------------------------------------ a stock version we do not know
+
+def test_our_code_is_only_where_stock_is_blank():
+  """Every shipped patch: a run of 64 bytes or more lies in one of the windows, the rest are single words. V6's patch adds its tables
+  and calibration, which are stock's own bytes and no sign of anything."""
+  words = {*B1.HOOKS, 0x37ED4, 0x5BF00, 0x5FF80}
+  for _, p in S.load_patches((os.path.join(os.path.dirname(S.__file__), "patches"),)):
+    for a, d in p["runs"]:
+      a, n = int(a, 16), len(d) // 2
+      assert any(lo <= a and a + n <= hi for lo, hi in B1.CAVE) or (n < 64 and a & ~3 in words), (p["name"], hex(a), n)
+  assert S.caves() == (B1.CAVE, B1.HOOKS) and len(B1.CAVE) == 3
+  assert not any(lo <= a < hi for lo, hi in B1.CAVE for a, _ in TABLES)
+
+
+@pytest.mark.parametrize("was", [True, False])
+def test_an_unknown_stock_version_keeps_steering(car, monkeypatch, was):
+  c = car()
+  img = checksums.fix(patched(blank(c), TABLES))
+  forget(c)
+  c.d.params.put_bool(epsflashd.LOCK, was)       # another car's
+  back_up(c, monkeypatch, img)
+  assert not c.locked and c.d.store().blocked()["why"] == "other"
+
+
+@pytest.mark.parametrize("but", ["a journal", "bad checksums", "its code", "a call into it", "+"])
+def test_any_sign_keeps_the_lock(car, monkeypatch, but):
+  c = car()
+  ed = {"its code": [CHANGE], "a call into it": [(0x48C00, b"\x00\x04\xBB\x00")], "+": [(0x37ED7, b"+")]}.get(but, [])
+  img = patched(blank(c), TABLES + ed)
+  forget(c, journal=but != "a journal")
+  c.d.params.put_bool(epsflashd.LOCK, True)
+  back_up(c, monkeypatch, img if but == "bad checksums" else checksums.fix(img))
+  assert c.locked
+
+
+# ------------------------------------------------------------------ Finish
+
+def test_finish_is_for_the_pinned_image_alone(car):
+  c = car()
+  c.cut_after_write("update", 0x10000)
+  assert c.page()[1] == ["finish", "restore_stock"]
+  c.correct()                             # another V6 image is pinned since: the one that was being written is not finished
+  assert c.page()[1] == ["restore_stock"]
+  with pytest.raises(S.Abort):
+    S.run_flash(c.ctx(), "update", resume=True)
+  assert c.tap("restore_stock") and c.held() == "stock"
+
+
+@pytest.mark.parametrize("change", [{"target_sha256": "ab" * 32}, {"direction": "flash"}, {"direction": "restore"}, {"target_sha256": None}])
+def test_no_other_journal_finishes_v6(car, change):
+  c = car()
+  c.cut_after_write("update", 0x10000)
+  c.d.store().set_journal({**c.journal(), **change})
+  assert c.page()[1] == ["restore_stock"]
+
+
+def test_v6_is_never_on_the_page(car):
+  c = car()
+  assert c.page()[1] == ["restore_stock"]
+  runs(c, c.img["old"])
+  c.d.store().set_journal({"direction": "flash", "phase": "done", "source_sha256": c.sha["stock"], "target_sha256": c.sha["old"],
+                           "target_f188": V.part_number(c.img["old"])})
+  c.page()
+  assert c.d.snapshot()["offers"]["update_to"] == S.V53_BUILD
+
+
+# ------------------------------------------------------------------ the erase limit counts 0x10000
+
+def test_the_erase_limit_of_0x10000(car):
+  c = car()
+  V6R.create_memory(c.d.store())
+  c.d.store().set_cycles({0x10000: S.MAX_CYCLES})
+  with pytest.raises(S.Abort, match="erase limit"):
+    S.run_flash(c.ctx(), "update", rom="R")
+  assert not c.eps.tried
+
+
+def test_a_whole_unit_at_the_limit_is_released(car):
+  c = car("v6")
+  c.eps.flash[:], c.eps.writ = c.img["stock"], True
+  c.eps.reset()
+  c.d.store().set_cycles(dict.fromkeys((0x10000, 0x30000, 0x40000, 0x50000), S.MAX_CYCLES))
+  assert c.tap("restore_stock") and c.held() == "stock" and not c.eps.tried
+
+
+# ------------------------------------------------------------------ an image that does not say what it is
+
+@pytest.mark.parametrize("plus", [True, False])
+@pytest.mark.parametrize("name", ["v6", "V5.3", "TEST-ONLY"])
+def test_our_code_with_stocks_part_number_is_refused(car, monkeypatch, plus, name):
+  c = car()
+  img = c.img["v6"] if plus else checksums.fix(patched(c.img["v6"], [(0x37ED7, b"-")]))
+  assert (B1.unnamed(img) == []) is plus
+  c.patches[-1:] = [P.make(c.img["stock"], img, name, for_car=True, build=A.V6_BUILD, cal_id=0x6222, rom="R")]
+  monkeypatch.setattr(S, "V6_RESULT_SHA256", P.sha256(img))
+  monkeypatch.setattr(S, "v6_change_outside", lambda *a: None)
+  if plus:
+    S.run_flash(c.ctx(), "update", rom="R")
+    assert c.held() == "v6"
+  else:
+    with pytest.raises(S.Abort, match="not an image for a car"):
+      S.run_flash(c.ctx(), "update", rom="R")
+    assert not c.eps.tried and V6R.BEFORE not in (c.journal() or {})
+
+
+@pytest.mark.parametrize("lo", [lo for lo, _ in B1.CAVE])
+def test_the_code_is_read_from_the_bytes(lo):
+  b = bytearray(b"\xFF" * 0x60000)
+  b[0x37ED7] = ord("-")
+  assert B1.unnamed(bytes(b)) == []
+  b[lo + 8] = 0
+  assert B1.unnamed(bytes(b))
+  b[0x37ED7] = ord("+")
+  assert B1.unnamed(bytes(b)) == []
+
+
+# ------------------------------------------------------------------ a unit that answers nothing
+
+class HungEps(V6Eps):
+  """An application with a wrong checksum hangs: it answers nothing. Only a 02 10 02 in the boot's start-up window, after the ignition
+  came on, is answered, and so is every one still on its way (late)."""
+  ignition = 0.5                          # seconds until the driver cycles it, or None: never
+  late = 3
+
+  def hung(self):
+    return self.where == "app" and not self.runs()
+
+  def answer(self, req):
+    return None if self.hung() else super().answer(req)
+
+  def send(self, addr, data):
+    if data == U.RECOVERY_FRAME and self.hung() and self.ignition is not None and self.t - self.asked >= self.ignition:
+      self._answer(b"\x10\x02")
+      self.queue = [(U.RX_ID, b"\x06\x50\x02\x00\x19\x01\xF4\x00")] * (1 + self.late)
+
+  def recv(self, timeout_s):
+    self.t += 0.001 if self.queue else timeout_s
+    return self.queue.pop(0) if self.queue else None
+
+
+def hang(c, img, journal):
+  old, c.eps = c.eps, HungEps(img)
+  c.eps.images, c.eps.queue, c.eps.asked = old.images, [], c.eps.t
+  c.eps.flash[0x4C100:0x4C104] = CHANGE[1]
+  c.d.store().set_journal({**(c.journal() or {}), **journal, "phase": "written, application not confirmed", "open": []})
+
+
+@pytest.mark.parametrize("name", ["v6", "new"])
+def test_a_hung_unit_is_restored_through_the_window(car, name):
+  c = car("v6")
+  hang(c, c.img[name], {"target_sha256": c.sha[name]})
+  assert c.page()[1] == ["restore_stock"] and c.d.snapshot()["identity"]["where"] == "none"
+  assert c.tap("restore_stock"), c.d.result
+  assert c.held() == "stock" and c.eps.where == "app" and not c.eps.queue
+  assert sorted(set(c.eps.tried)) == [0x10000, 0x30000, 0x40000, 0x50000]
+  assert not c.locked and c.journal()["phase"] == "done"
+
+
+def test_a_hung_install_of_v53_leaves_0x10000_alone(car):
+  c = car()
+  hang(c, c.img["new"], {})
+  assert c.tap("restore_stock") and c.held() == "stock" and 0x10000 not in c.eps.tried
+
+
+@pytest.mark.parametrize("what", ["no ignition", "another part differs"])
+def test_a_window_not_caught_or_a_foreign_part_erases_nothing(car, what):
+  c = car("v6")
+  hang(c, c.img["v6"], {})
+  if what == "no ignition":
+    c.eps.ignition = None
+  else:
+    c.eps.flash[0x20100:0x20104] = CHANGE[1]
+  before, n = bytes(c.eps.flash), len(c.eps.tried)
+  assert not c.tap("restore_stock")
+  assert bytes(c.eps.flash) == before and len(c.eps.tried) == n and not c.eps.writ
+  if what == "no ignition":
+    c.eps.ignition = 0.5                  # and the next try still works
+    assert c.page()[1] == ["restore_stock"] and c.tap("restore_stock") and c.held() == "stock"
+
+
+# ------------------------------------------------------------------ damaged records
+
+GONE = object()                          # the field is not there at all
+ODD = (GONE, None, 7, -1.5, True, "", "x", "0x10000", "ab" * 32, [], [[1]], ["0x10000", {}], ["ab" * 32], {}, {"0x10000": "x"}, {"0x10000": 1}, {"a": [1]})
+
+
+@pytest.mark.parametrize("field", [V6R.BEFORE, V6R.HOLD, V6R.CLEAN, V6R.ERASED, *V6R.SHAS, "cycles", "open", "erasing", "refused", "repair",
+                                   "direction", "phase", "target_f188"])
+@pytest.mark.parametrize("where", ["journal", "put aside", "app"])
+def test_no_odd_value_stops_the_page_or_the_restore(car, field, where):
+  """V6's own fields and the shared ones: missing, of a wrong type, or a sha no one knows. In the journal of a cut V6 update, in the
+  copy V5.3's kit put aside, and beside a V6 that runs. The way back to stock is there and works in every case."""
+  c = car()
+  c.cut_after_write("update", 0x10000)
+  base, cut = c.journal(), bytes(c.eps.flash)
+  for odd in ODD:
+    st = c.d.store()
+    c.eps.flash[:], c.eps.writ, j = cut, True, {k: v for k, v in {**base, field: odd}.items() if v is not GONE}
+    if where == "put aside":
+      with open(os.path.join(st.unit_dir, "journal.foreign.1.json"), "w") as f:
+        json.dump(j, f)
+      j = {"direction": "restore", "phase": "aborted before erase", "source_sha256": c.sha["stock"], "target_sha256": c.sha["stock"]}
+    if where == "app":
+      c.eps.flash[:], c.eps.writ = c.img["v6"], False
+    st.set_journal(j)
+    title, buttons = c.page()
+    assert title[1] and buttons, odd
+    if where != "app":
+      assert "restore_stock" in buttons and c.tap("restore_stock") and c.held() == "stock", (odd, c.d.result)
+    else:
+      assert "check" not in buttons or c.tap("check"), (odd, c.d.result)
+      assert "restore_stock" in c.page()[1] and c.tap("restore_stock") and c.held() == "stock", (odd, c.d.result)

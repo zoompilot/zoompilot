@@ -21,6 +21,7 @@ from types import SimpleNamespace
 import pytest
 
 from opendbc.car.mazda import angle as A
+from openpilot.sunnypilot.system.eps_flash import block1 as B1, v6_refusals as V6R
 from openpilot.sunnypilot.system.eps_flash import canio, ccp, checksums, epsflashd, page, patch as P, release as R, session as S, uds_flash as U, vbf as V, view
 
 SIZE = P.SIZE
@@ -2218,6 +2219,8 @@ class Car:
     b = bytearray(image(7))
     b[0x37F16:0x37F18], b[0x37ED6:0x37ED8] = b"\xE0C", b"\xE2-"
     b[0x4C000:0x4C200], b[0x51000:0x51100] = b"\xFF" * 0x200, b"\xFF" * 0x100      # blank in stock: the releases' code goes there
+    for lo, hi in B1.CAVE:                # V6's windows too: all blank in the real stock image
+      b[lo:hi] = b"\xFF" * (hi - lo)
     stock = checksums.fix(bytes(b))
     into = [(0x37ED7, b"+"), (0x48C00, b"\0\x04\xC0\0")]
     old = checksums.fix(patched(stock, [*into, (0x4C000, b"angle five two" * 8)]))
@@ -2735,13 +2738,14 @@ class TestRefusedErase:
     raw = self.put_journal(c, self.FOREIGN_JOURNALS[n])
     c.boot_comma()
     (title, line), buttons = c.page()
-    assert buttons == ["restore_stock"] and (title, line) == ("Flash unfinished", "No steering assist until it is finished.")     # before a press
+    # journal 4 is this kit's to read: an update to V5.3 with 0x10000 open, which no Finish of V5.3 would write
+    told = "This version cannot finish it. Restore stock." if n == 4 else "No steering assist until it is finished."
+    assert buttons == ["restore_stock"] and (title, line) == ("Flash unfinished", told)     # before a press
     assert c.d.params.get_bool("EpsFlashLock") or not isinstance(self.FOREIGN_JOURNALS[n], dict)
     before, held = self.files(c), bytes(c.eps.flash)
-    if not what:
-      assert c.tap("restore_stock") and c.held() == "stock" and list(self.kept(c).values()) == [raw]
-      open_ = "0x10000" in raw.decode("latin1")
-      assert (c.page()[0][1] == view.NEWER_OPEN) is open_ and c.page()[1] == ["install"]
+    if not what or what == (0x10100,):      # 0x10000 is this kit's too: put back like the other three
+      assert c.tap("restore_stock") and c.held() == "stock" and list(self.kept(c).values()) == ([] if n == 4 else [raw])
+      assert (0x10000 in c.eps.tried) is (bool(what) or n == 4) and c.page()[0][1] != view.NEWER_OPEN and c.page()[1] == ["install"]
       return
     for _ in range(3):
       assert not c.tap("restore_stock") and self.files(c) == before and bytes(c.eps.flash) == held and not c.eps.tried
@@ -2771,7 +2775,8 @@ class TestRefusedErase:
     self.put_journal(c, j)
     assert c.tap("restore_stock") and not c.eps.tried and c.held() == held                      # whole: released, nothing erased
     now = c.journal()
-    assert now["refused"] == {"0x40000": 1, "0x10000": 2} and now["cycles"]["0x40000"] == 7 and now["locked"]
+    assert now["refused"] == {"0x40000": 1} and now["cycles"]["0x40000"] == 7 and now["locked"]
+    assert [e["block"] for e in V6R.memory(c.d.store())] == ["0x10000"]       # kept, and V6 stays closed on this unit
     self.again(c)
     c = self.cut_unit(car, held)
     c.eps.erases = {0x40000: ["locked"], 0x50000: ["ok"]}
@@ -2800,14 +2805,12 @@ class TestRefusedErase:
 
   @pytest.mark.parametrize("j", [{"open": ["0x10000"]}, {"erasing": "0x10000"}, {"erased_blocks": ["0x50000", "0x10000"]}])
   def test_a_newer_flash_left_open_in_its_own_part_is_said_until_that_version_ends_it(self, car, j):
-    """0x10000 reads right, but a cut erase can read right: we cannot rewrite it, and equal CRCs do not prove it."""
+    """0x10000 reads right, but a cut erase can read right: this kit writes it again, so nothing is left open."""
     c = self.cut_unit(car)
     self.put_journal(c, {"direction": "update", "phase": "erased", "source_sha256": "old", "target_sha256": self.EE, **j})
     assert c.tap("restore_stock") and c.held() == "stock"
-    for _ in range(2):
-      assert c.page() == (("Stock firmware", view.NEWER_OPEN), ["install"])
-      c.boot_comma()
-    assert c.tap("install") and c.journal()["newer_open"] == ["0x10000"] and c.page()[0][1] == view.NEWER_OPEN
+    assert 0x10000 in c.eps.tried and c.page()[0][1] != view.NEWER_OPEN and c.page()[1] == ["install"]
+    assert c.tap("install") and "newer_open" not in c.journal() and c.page()[0][1] != view.NEWER_OPEN
 
   @pytest.mark.parametrize("at", range(1, 10))
   @pytest.mark.parametrize("how", ["timeout", "nrc"])
@@ -2902,7 +2905,7 @@ class TestRefusedErase:
       before = self.files(c)
       assert c.page()[1] == ["check"] and not c.tap("check")
       assert self.files(c) == before and open(c.d.store().journal_path, "rb").read() == raw and not c.eps.tried
-      assert c.page() == (("Unknown firmware", view.PART_CARD), ["check"]) and c.d.params.get_bool("EpsFlashLock")
+      assert c.page() == (("Unknown firmware", view.PART_CARD if foreign else view.FOREIGN_CARD), ["check"]) and c.d.params.get_bool("EpsFlashLock")
       c.eps.flash[0x10100] ^= 1
       assert c.tap("check") and not c.d.params.get_bool("EpsFlashLock") and c.page()[1] == ["update", "restore_stock"]
       assert (raw in self.kept(c).values()) is foreign
@@ -2936,7 +2939,8 @@ class TestRefusedErase:
     c.eps.erases = {0x50000: ["cut", "ok"]}
     assert not c.tap(action)
     assert c.page()[1] == (["finish", "restore_stock"] if action != "restore_stock" else ["restore_stock"])
-    assert c.tap(c.page()[1][0]) and not self.kept(c) and c.journal()["refused"] == {"0x10000": 5} and not c.journal()["locked"]
+    assert c.tap(c.page()[1][0]) and not self.kept(c) and not c.journal().get("refused") and not c.journal().get("locked")
+    assert "0x10000" in [e["block"] for e in V6R.memory(c.d.store())]         # the mark moved where no journal can lose it
 
   def test_a_restore_asked_of_a_stock_unit_says_what_is_wrong(self, car):
     c = car("stock")
@@ -2987,11 +2991,8 @@ class TestRefusedErase:
       c = self.cut_unit(car, foreign=(0x10100,) if part else ())
       raw = self.put_journal(c, self.FOREIGN_JOURNALS[1])
       c.d.store().add_backup({"ts": "u", "code": "v6.bin", "code_sha256": self.EE, "code_ok": True})
-      assert c.page()[1] == ["restore_stock"] and c.tap("restore_stock") is not part
-      if part:
-        assert open(c.d.store().journal_path, "rb").read() == raw and not c.eps.tried and c.page()[0][1] == view.PART_CARD
-      else:
-        assert c.held() == "stock" and list(self.kept(c).values()) == [raw]
+      assert c.page()[1] == ["restore_stock"] and c.tap("restore_stock") and (0x10000 in c.eps.tried) is part
+      assert c.held() == "stock" and list(self.kept(c).values()) == [raw]
       self.again(c)
 
   def test_another_units_journal_in_this_units_directory(self, car):
@@ -3198,9 +3199,9 @@ class TestRefusedErase:
     assert c.held() == (None if hardware else "old")
 
   def test_the_pick_is_by_crc_and_refuses_a_difference_outside(self):
-    crcs = lambda *kit: dict.fromkeys(V.MEM_TABLE, 1) | dict(zip(S.KIT_BLOCKS, kit, strict=True))  # noqa: E731
+    crcs = lambda *kit: dict.fromkeys(V.MEM_TABLE, 1) | dict(zip(S.V5_BLOCKS, kit, strict=True))  # noqa: E731
     images = {"own": (crcs(1, 1, 1), -1), "old": (crcs(2, 2, 2), 0x14), "older": (crcs(2, 3, 3), 0x13)}
-    b30, b40, b50 = S.KIT_BLOCKS
+    b30, b40, b50 = S.V5_BLOCKS
 
     def pick(got, named, refused, **kw):
       p = S.pick_image(got, images, named, refused, **kw)
@@ -3737,11 +3738,11 @@ class TestRefusedErase:
     assert not c.d.params.get_bool("EpsFlashLock")
     c.page()
     c.d._run("check")
-    assert c.d.params.get_bool("EpsFlashLock") and c.page() == (("Unknown firmware", view.PART_CARD), ["check"])
+    assert c.d.params.get_bool("EpsFlashLock") and c.page() == (("Unknown firmware", view.FOREIGN_CARD), ["check"])
     c.d.params.put_bool("EpsFlashLock", False)
     self.put_journal(c, {**self.FOREIGN_JOURNALS[0], "phase": "done"})
     c.boot_comma()
-    assert c.page()[0] == ("Unknown firmware", view.PART_CARD) and not c.d.params.get_bool("EpsFlashLock")
+    assert c.page()[0] == ("Unknown firmware", view.FOREIGN_CARD) and not c.d.params.get_bool("EpsFlashLock")
 
   def test_another_kits_lock_is_cleared_by_our_proof_only(self, car):
     """Our half of "theirs locked, ours clears": nine CRCs equal to an image we know. Their journal is kept, and nothing locks again."""
@@ -3854,6 +3855,8 @@ class TestRefusedErase:
     b = bytearray(image(9))                         # another stock version: every block differs, the caves are blank
     b[0x37F16:0x37F18], b[0x37ED6:0x37ED8] = b"\xE0C", b"\xE2-"
     b[0x4C000:0x4C200], b[0x51000:0x51100] = b"\xFF" * 0x200, b"\xFF" * 0x100
+    for lo, hi in B1.CAVE:                # V6's windows too: all blank in the real stock image
+      b[lo:hi] = b"\xFF" * (hi - lo)
     b[0xC000:0xC002], b[0x5FFFE:] = b"\x48\x37", b"\xB7\xC8"
     img = {
       "damaged": patched(new, [hurt]), "damaged, checksums wrong": patched(new, [hurt]), "damaged outside too": patched(new, [hurt, rest]),
@@ -3900,7 +3903,9 @@ class TestRefusedErase:
     else:
       self.back_up(c, monkeypatch)
     locks = self.WHO_LOCKS[name][how == "check"]
-    assert c.d.params.get_bool("EpsFlashLock") is (locked if locks is None else True)
+    # a stock version we do not know, read whole, on a unit this comma has no journal of: a lock it carries is another car's
+    others = locks is None and how == "backup"
+    assert c.d.params.get_bool("EpsFlashLock") is ((locked and not others) if locks is None else True)
     if name == "another number" and how == "check":
       return                                 # the page offers it no check
     title, line = c.page()[0]

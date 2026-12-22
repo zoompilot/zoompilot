@@ -23,7 +23,7 @@ import re
 import time
 from typing import NamedTuple
 
-from openpilot.sunnypilot.system.eps_flash.session import KIT_NAMES, NEWER_OPEN, PART, STOCK_F188, closed, load_releases
+from openpilot.sunnypilot.system.eps_flash.session import KIT_NAMES, counted, NEWER_OPEN, PART, STOCK_F188, closed, load_releases
 
 TITLES = {
   "backup": "back up",
@@ -83,6 +83,7 @@ RUNNING = {"identify": "Reading EPS", "backup": "Backing up", "install": "Instal
 # the camera latches an LKAS fault while the EPS is in its boot, and other modules log it as missing: a restart
 # clears the dash
 RESTART = "Ignition off and on to clear the dash."
+WINDOW = "Ignition off 5 s, then on."
 DONE = {"backup": ("Backed up", "Copy the backup off the comma."), "install": ("Installed", RESTART),
         "update": ("Updated", RESTART), "finish": ("Installed", RESTART), "restore_stock": ("Restored", RESTART),
         "check": ("Checked", RESTART)}
@@ -116,6 +117,9 @@ REASONS = {"key": ("Key refused", "Ignition off for 10 min, then try again."),
            "changed": ("Stopped", "The EPS is not as it was read. Look again, then choose."),
            "silent": ("No EPS answer", "Ignition on, then try again."),
            "no_release": ("No release", NO_RELEASE),
+           "image": ("Stopped", "The new firmware failed its checks. Nothing changed."),
+           "held": ("Update held", "V5.2 was put on by command. Nothing changed."),
+           "v6": ("No V6 update", "Nothing changed. The log says why."),
            "panda": ("Panda not ready", "Restart the comma."),
            "vin": ("Car not read yet", "Start the car once with the comma connected.")}
 MARK = {"done": "ok", "fail": "failed", "todo": ""}
@@ -277,7 +281,7 @@ def _parts(blocks) -> str:
 def _marked(st: dict) -> str | None:
   """The part that refused its erase on a unit that runs again (session.closed): the next erase may fail too."""
   j = st.get("journal") or {}
-  ours = [a for a in j.get("refused") or {} if a in KIT_NAMES]
+  ours = [a for a in j.get("refused") or {} if a in counted(j)]
   if not (ours or (j.get("locked") and "refused" not in j)) or firmware(st) not in ("stock", "angle"):      # an older kit names no block
     return None
   return _parts(ours) if len(ours) == 1 else "A part"
@@ -329,6 +333,9 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
     pct = int(st.get("pct") or 0)
     if action == "identify":
       return title, ""
+    if st.get("window"):
+      # recovery: the boot answers only from its start-up window, right after the ignition comes on
+      return title, WINDOW
     if action == "backup":
       left = _min_left(st.get("eta_s"))
       return title, f"{pct}%, {left}" if left else f"{pct}%"
@@ -390,6 +397,9 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
   if (st.get("journal") or {}).get("newer_open") and fw in ("stock", "angle") and not gate and not o.get("check"):
     return "Stock firmware" if fw == "stock" else "Angle firmware", NEWER_OPEN
   if fw == "angle":
+    if o.get("v6_hold") and not gate:
+      return "Angle locked", (f"The EPS works. {part or 'A part'} of it would not erase. Send us the log." if o.get("restore_given_up")
+                              else "The EPS works. Restore stock.")
     if o.get("check") and not gate:
       return "Angle locked", CHECK_FIRST
     if o.get("backup_first"):
@@ -399,7 +409,7 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
     if part and not gate:
       now = release_name(_ident(st).get("result_sha256"), _ident(st).get("build"), _ident(st).get("cal_id"))
       return f"{now} firmware" if now else "Angle firmware", _warning(part, closed(st.get("journal")))
-    return "Angle firmware", gate or angle_line(st)
+    return "Angle firmware", gate or ("V5.2, installed by command. Its update is held back." if o.get("update_held") else angle_line(st))
   if fw == "stock" and blocked in REASONS:
     return "Unknown firmware", gate or REASONS[blocked][1]
   if fw == "stock" and o.get("check"):
@@ -427,7 +437,7 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
   if _ident(st).get("where") == "other":
     return "Unknown EPS", "Not an EPS this comma knows. Send us the log."
   if fw == "none":
-    return "No EPS answer", gate or "Trying again every 15 s."
+    return "No EPS answer", gate or ("Tap restore stock." if (st.get("offers") or {}).get("recover") else "Trying again every 15 s.")
   return "EPS firmware", gate or "Wait: reading the EPS."
 
 
@@ -497,6 +507,9 @@ def buttons(st: dict | None) -> list[tuple[str, bool]]:
       out.append(("finish", ready_erase))
     if o.get("restore"):
       out.append(("restore_stock", ready_erase))
+  elif fw == "none" and o.get("recover"):
+    # after one of our flashes the unit answers nothing (it hangs or resets itself): restored through its boot
+    out.append(("restore_stock", ready_erase))
   return out + log
 
 
