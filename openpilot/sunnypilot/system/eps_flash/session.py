@@ -68,6 +68,7 @@ from openpilot.sunnypilot.system.eps_flash import checksums
 from openpilot.sunnypilot.system.eps_flash import patch as P
 from openpilot.sunnypilot.system.eps_flash import release as R
 from openpilot.sunnypilot.system.eps_flash import uds_flash as U
+from openpilot.sunnypilot.system.eps_flash import v6_layout as L
 from openpilot.sunnypilot.system.eps_flash import v6_refusals as V6R
 from openpilot.sunnypilot.system.eps_flash import vbf as V
 
@@ -84,6 +85,9 @@ V52_RESULT_SHA256 = "64d140e769d595c1991e520d1a063f478a13791507255e8553277e94d1a
 V52_BUILD = 0x14
 BY_COMMAND = "by_command"                 # in the journal of such an install: Finish writes its own target, never the newest release
 HOLD_UPDATE = "v52_hold.json"             # and the page then offers no update over it, until update --build 0x15
+# The one image V6 is ever written over (COORD-563, 2026-12-22): V5.2, which the owner's car runs. V5.3 and every other are refused.
+V6_BASE_SHA256 = V52_RESULT_SHA256
+V6_BASE = "V5.2"
 # The one V6 image for a car (the final raised image, D17a), pinned the same way: the only V6 image the kit ever writes.
 # PLACEHOLDER: None until that image exists, and with None no V6 update is possible.
 V6_RESULT_SHA256: str | None = None
@@ -137,16 +141,9 @@ VOLTAGE_BACKUP_FLOOR_MV = 11500
 V5_BLOCKS = ((0x30000, 0x40000), (0x40000, 0x50000), (0x50000, 0x60000))      # what every release writes
 OTHER_BLOCK = (0x10000, 0x20000)          # what V6 writes too: only going to V6 and back erases it, or a damage of it in the boot
 KIT_BLOCKS = (OTHER_BLOCK, *V5_BLOCKS)
-# What an update to V6 may write (D17 K12), ends exclusive. V5.3 -> V6: the two ceiling table copies (the monitor's at
-# 0x1D12C, the application's at 0x5666C), the CRC-B word, the letter of its part number, the cave's four code regions, the calibration and the SUM-16
-# word; the 64 KB blocks that differ must be exactly V53_TO_V6_BLOCKS. PLACEHOLDER: whole cave regions and the test images'
-# blocks, to be replaced by the builder's diff report of V5.3 against the final image (release.V6_PLACEHOLDERS).
-V6_CAL_RANGES = ((0x4F00C, 0x50000), (0x57B00, 0x57B40), (0x5BF00, 0x5BF0C), (0x5FF80, 0x5FF82))
-V53_TO_V6_RANGES = (*B1.MAY_CHANGE, (V.PN_AT, V.PN_AT + 1), B1.APP_TABLE, B1.V6_CODE_4, (0x4BB00, 0x4F000), *V6_CAL_RANGES,
-                    (0x574C0, 0x57B00), (0x5B200, 0x5BF00))
-V53_TO_V6_BLOCKS = (0x10000, 0x30000, 0x40000, 0x50000)
-# A corrected final image over an earlier one (another V6_RESULT_SHA256): V6-B9's calibration blocks and the SUM-16 word
-# only, V6_CAL_RANGES.
+# What an update to V6 may write (D17 K12): v6_layout's lists. V5.2 -> V6 only inside BASE_TO_V6_RANGES, and the 64 KB blocks that differ
+# are exactly BASE_TO_V6_BLOCKS. A corrected image over an earlier V6 (another V6_RESULT_SHA256): only the calibration blocks and the sum.
+V6_CAL_RANGES, V6_BASE_RANGES, V6_BASE_BLOCKS = L.CAL_RANGES, L.BASE_TO_V6_RANGES, L.BASE_TO_V6_BLOCKS
 KIT_NAMES = {f"0x{a:05X}" for a, _ in KIT_BLOCKS}
 PART = {a: i + 1 for i, (a, _) in enumerate((*V5_BLOCKS, OTHER_BLOCK))}     # the page's "part n": V5.3's numbers, 0x10000 last
 POWER_CYCLE = ("The EPS stays in its boot (no power steering). Switch the ignition off, wait 10 s, switch it on, " +
@@ -288,7 +285,7 @@ def _clean_journal(j) -> dict | None:
     if k in j:
       out[k] = [a if isinstance(a, str) else "?" for a in j[k]] if isinstance(j[k], list) else []
   if V6R.BEFORE in out:
-    out[V6R.BEFORE] = V6R.tidy(out, V53_RESULT_SHA256)[V6R.BEFORE]
+    out[V6R.BEFORE] = V6R.tidy(out, V6_BASE_SHA256)[V6R.BEFORE]
   return out
 
 
@@ -786,13 +783,13 @@ def usable_patch(patches, stock_sha: str, hardware: bool, store: Store | None = 
 
 
 def _v6_target(patches, stock_sha: str, hardware: bool, store: Store | None, held_sha: str | None):
-  """The pinned V6 image (V6_RESULT_SHA256) for this unit, else (None, why) (D17a A5). From V5.3 only, by its sha: a
-  refusal at block 0x10000 then leaves V5.3, which steers; never from stock or an older release. From an earlier V6 image
-  too, a calibration correction (v6_change_outside). Only on a calibration set V6 raises (qualified_set). Back to V5.3 is
+  """The pinned V6 image (V6_RESULT_SHA256) for this unit, else (None, why) (D17a A5). From V5.2 only (V6_BASE_SHA256), by its sha: a
+  refusal at block 0x10000 then leaves V5.2, which steers; never from stock or another release. From an earlier V6 image
+  too, a calibration correction (v6_change_outside). Only on a calibration set V6 raises (qualified_set). Back to V5.2 is
   Restore stock, then Install."""
   held = patch_by_result(patches, held_sha)
-  if held is None or not (_v6(held[1]) or held_sha == V53_RESULT_SHA256):
-    return None, "V6 starts from V5.3: install V5.3 first"
+  if held is None or not (_v6(held[1]) or held_sha == V6_BASE_SHA256):
+    return None, f"V6 starts from {V6_BASE}: install {V6_BASE} first"
   s, why = qualified_set(store) if store is not None else (None, "no backup")
   if s is None:
     return None, f"V6 is not offered for this car ({why})"
@@ -1270,7 +1267,7 @@ def recorded_assist_set(store: Store) -> tuple[int | None, str]:
 
 
 def qualified_set(store: Store) -> tuple[int | None, str]:
-  """The calibration set V6 may raise on this unit, else (None, why) and the unit stays on V5.3: the two
+  """The calibration set V6 may raise on this unit, else (None, why) and the unit stays on V5.2: the two
   newest reads of the set (both of the newest backup's, or the newest of each of the two newest backups that read it)
   agree and are in release.V6_QUAL_SETS. A failed newest read counts as unread."""
   reads: list[int] = []
@@ -1511,16 +1508,16 @@ def _flasher(ctx: Ctx, on_event=None):
 
 
 def v6_change_outside(old: dict, new: dict, src: bytes, tgt: bytes) -> str | None:
-  """Why an update to V6 writes bytes it may not (D17 K12), else None. V5.3 -> V6 may differ from its source only inside
-  V53_TO_V6_RANGES and in exactly V53_TO_V6_BLOCKS, a correction (V6 -> V6) only inside V6_CAL_RANGES; no other pair is an
+  """Why an update to V6 writes bytes it may not (D17 K12), else None. V5.2 -> V6 may differ from its source only inside
+  V6_BASE_RANGES and in exactly V6_BASE_BLOCKS, a correction (V6 -> V6) only inside V6_CAL_RANGES; no other pair is an
   update."""
   if _v6(old) and _v6(new):
     allowed = V6_CAL_RANGES
-  elif old.get("result_sha256") == V53_RESULT_SHA256 and _v6(new):
-    allowed = V53_TO_V6_RANGES
+  elif old.get("result_sha256") == V6_BASE_SHA256 and _v6(new):
+    allowed = V6_BASE_RANGES
     blocks = tuple(a for a in range(0, len(src), 0x10000) if src[a:a + 0x10000] != tgt[a:a + 0x10000])
-    if blocks != V53_TO_V6_BLOCKS:
-      return "a V6 change in blocks " + ", ".join(f"0x{a:05X}" for a in blocks) + ", not those V5.3 -> V6 writes: refusing"
+    if blocks != V6_BASE_BLOCKS:
+      return "a V6 change in blocks " + ", ".join(f"0x{a:05X}" for a in blocks) + f", not those {V6_BASE} -> V6 writes: refusing"
   else:
     return f"a V6 change {old.get('name')} -> {new.get('name')} is not an update"
   if len(src) != len(tgt):
@@ -1651,7 +1648,7 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
   to_v6 = is_v6(ctx.patches, sha256(tgt))
   if to_v6 and not (resume or recovered):
     held_sha = sha256(src)
-    why = V6R.start_problem(ctx.store, held_sha) if held_sha in {V53_RESULT_SHA256, *v6_shas(ctx.patches)} else "V6 starts from V5.3"
+    why = V6R.start_problem(ctx.store, held_sha) if held_sha in {V6_BASE_SHA256, *v6_shas(ctx.patches)} else f"V6 starts from {V6_BASE}"
     if why is not None:
       raise Abort("no V6 update: " + why, reason="v6")
     V6R.create_memory(ctx.store)
@@ -1686,11 +1683,11 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
   tgt_pn = V.part_number(tgt)
   st.step("image", "done")
   st.step("unlock", "run")
-  seen = V6R.evidence(ctx.store, v6_shas(ctx.patches), V53_RESULT_SHA256) if resume else None
+  seen = V6R.evidence(ctx.store, v6_shas(ctx.patches), V6_BASE_SHA256) if resume else None
   j = {"direction": direction, "what": what, "source_sha256": sha256(src) if dump_blocks is None else old_sha, "target_sha256": sha256(tgt),
        "target_f188": tgt_pn, "phase": "started", "resume": resume, "ts": time.strftime("%Y%m%d-%H%M%S"),
        "prior_sha256": prior_sha(known_part(ctx.store.journal(), ctx.patches)) if resume else sha256(src), **marks,
-       **V6R.fields(ctx.store.journal(), to_v6 or is_v6(ctx.patches, old_sha), V53_RESULT_SHA256, resume, seen),
+       **V6R.fields(ctx.store.journal(), to_v6 or is_v6(ctx.patches, old_sha), V6_BASE_SHA256, resume, seen),
        **({} if resume else V6R.clean(ctx.store, sha256(src)))}
   if direction == "flash" and build == V52_BUILD:
     j[BY_COMMAND] = True                  # and the hold, before any frame that erases
@@ -2175,7 +2172,7 @@ def _proven(ctx: Ctx, sha: str, f188: str | None, name: str) -> None:
   j0, v6 = ctx.store.journal(), is_v6(ctx.patches, sha)
   j = {"direction": "check", "what": "check: " + name, "source_sha256": sha, "target_sha256": sha,
        "target_f188": f188, "phase": "done", "ts": time.strftime("%Y%m%d-%H%M%S"),
-       **refusal_marks(j0, ctx.patches), **V6R.fields(j0, v6, V53_RESULT_SHA256), **V6R.clean(ctx.store, sha)}
+       **refusal_marks(j0, ctx.patches), **V6R.fields(j0, v6, V6_BASE_SHA256), **V6R.clean(ctx.store, sha)}
   if V6R.holds_angle(j0, v6) or (v6 and V6R.hold_lost(ctx.store, j0)):
     j[V6R.HOLD] = True
   hold = V6R.settled(ctx.store, j, v6)
@@ -2438,7 +2435,7 @@ def recover(ctx: Ctx, recovered: bool = False) -> dict:
     _block(ctx, why, got, ident)
     raise Abort("a part this kit never writes is not the dump's: nothing written", reason=why)
   v6 = frozenset(v6_shas(ctx.patches))
-  way = V6R.fields(j0, V6R.names_v6(j0, v6), V53_RESULT_SHA256, resume=True, seen=V6R.evidence(ctx.store, v6, V53_RESULT_SHA256))
+  way = V6R.fields(j0, V6R.names_v6(j0, v6), V6_BASE_SHA256, resume=True, seen=V6R.evidence(ctx.store, v6, V6_BASE_SHA256))
   keep |= way
   gone = worn(ctx.store)
   # a block cut half-way is written again even where it reads right, but not where no erase is left: then it is released

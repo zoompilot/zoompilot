@@ -15,12 +15,15 @@ A patch made from a TEST-ONLY image, or without --for-car, is marked test_only, 
 refuses to send a test-only patch to a real EPS.
 
 V6's patch carries "rom": "R", the raised ROM table, and only such a patch may write in block 0x10000-0x1FFFF: the monitor
-table bytes and the CRC-B word.
+table bytes with their speeds (V6's own nine and no others) and the CRC-B word.
 """
 import argparse
 import hashlib
 import json
 import os
+import struct
+
+from openpilot.sunnypilot.system.eps_flash import v6_layout as L
 
 FORMAT = "zoompilot-eps-patch/1"
 SIZE = 0x60000
@@ -29,8 +32,10 @@ SIZE = 0x60000
 APP_LO, APP_HI = 0xC000, 0x60000
 F188_SEP_AT, F188_REV_AT = 0x37ED7, 0x37F17   # immediates in the F188 handler (vbf.SEP_AT / PN_AT)
 BLOCK1 = (0x10000, 0x20000)
-# what an R image may change in block 0x10000 (block1.MAY_CHANGE: the monitor ceiling values and the CRC-B word)
-BLOCK1_MAY_CHANGE = ((0x1D12C, 0x1D13E), (0x1FFE4, 0x1FFE8))
+# what an R image may change in block 0x10000 (block1.MAY_CHANGE: the monitor's table with its speeds and the CRC-B word)
+BLOCK1_MAY_CHANGE = L.BLOCK1_MAY_CHANGE
+# the table's speeds, in both copies: a patch may write there only V6's own, byte for byte, and only with rom R
+AXIS_BYTES = {at + k: x for at, _ in (L.APP_AXIS, L.MON_AXIS) for k, x in enumerate(struct.pack(">9h", *L.V6_AXIS))}
 ROMS = ("R",)
 
 
@@ -122,6 +127,8 @@ def check(p: dict) -> None:
       raise PatchError(f"a patch without rom R changes block 0x10000 at {in_block1[0]:#x}")
     if any(not any(lo <= x < hi for lo, hi in BLOCK1_MAY_CHANGE) for x in in_block1):
       raise PatchError(f"run at {a:#x} changes block 0x10000 outside the monitor table and the CRC-B word")
+    if any(x in AXIS_BYTES and (p.get("rom") != "R" or AXIS_BYTES[x] != y) for x, y in enumerate(d, a)):
+      raise PatchError(f"run at {a:#x} changes the torque table's speeds to others than V6's")
 
 
 def apply(p: dict, stock: bytes) -> bytes:

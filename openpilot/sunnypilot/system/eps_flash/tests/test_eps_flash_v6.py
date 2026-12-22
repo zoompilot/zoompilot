@@ -20,14 +20,14 @@ import pytest
 from opendbc.car.mazda import angle as A
 from opendbc.car.mazda.unasked_torque import V6_END_FALL
 from openpilot.sunnypilot.system.eps_flash import block1 as B1, checksums, epsflashd, patch as P, release as R, \
-  session as S, vbf as V, view
+  session as S, v6_layout as L, vbf as V, view
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import APP_M1, APP_STOCK, FakeCcp, assist_ram, \
   ctx_for, daemon, names, wait
 
 SIZE = P.SIZE
 STOCK_TABLE = (1724, 1724, 1552, 1379, 862, 862, 862, 862, 862)     # 0x5666C = 0x1D12C on the stock image
 AXIS = (20, 40, 60, 80, 100, 120, 160, 200, 240)
-RAISED = (2208, 2208, 1900, 1720, 1360, 1300, 1095, 862, 862)       # D09's ROM R table (D02's V6-B1 table superseded)
+RAISED = (2208, 1500, 1300, 1250, 1200, 1100, 920, 862, 862)        # on V6's own speeds, L.V6_AXIS
 V6 = A.V6_BUILD
 NOCAN = SimpleNamespace(hardware=False, sleep=lambda s: None)    # a transport no test here sends on
 
@@ -49,12 +49,14 @@ def v6_stock(seed=3) -> bytes:
 
 
 def v6_image(stock: bytes, cal=1, table=RAISED) -> bytes:
-  """A V6 image: F188 '+', a dummy cave in 0x40000, a dummy calibration at 0x57B00 (cal: another one is a correction), both
-  tables raised. Sealed."""
+  """A V6 image: F188 '+', a dummy cave in 0x40000, a dummy cal6 (cal: another one is a correction), both
+  tables raised, on V6's own speeds. Sealed."""
   b = bytearray(stock)
   b[0x37ED7], b[0x37F17] = ord("+"), ord("D")
   b[0x4BB00:0x4BB10] = b"V6 cave, dummy.."
-  b[0x57B00:0x57B10] = b"C60C" + bytes([cal]) + bytes(11)
+  b[L.CAL6[0]:L.CAL6[0] + 16] = b"C60C" + bytes([cal]) + bytes(11)
+  for span in (B1.APP_AXIS, B1.MON_AXIS):
+    _put(b, span, L.V6_AXIS)
   for span in (B1.APP_TABLE, B1.MON_TABLE):
     _put(b, span, table)
   return checksums.fix(bytes(b))
@@ -69,8 +71,8 @@ def v5_image(stock: bytes) -> bytes:
 
 
 def v53_image(stock: bytes) -> bytes:
-  """A V5.3 image: as v6_image without the tables and with its own cave, so V5.3 -> V6 changes blocks 0x10000, 0x40000
-  and 0x50000 only."""
+  """The release V6 starts from: S.V6_BASE_SHA256 is this image's in these tests; on a car it is V5.2 (test_eps_flash_v6_real.py). As v6_image
+  without the tables and with its own cave, so an update to V6 changes blocks 0x10000, 0x40000 and 0x50000, and the letter in 0x30000."""
   b = bytearray(stock)
   b[0x37ED7] = ord("+")
   b[0x4BB00:0x4BB09] = b"V53 cave."
@@ -90,7 +92,7 @@ def pin(monkeypatch, sha: str | None) -> None:
 def stock(monkeypatch):
   img = v6_stock()
   monkeypatch.setattr(S, "STOCK_SHA256", P.sha256(img))
-  monkeypatch.setattr(S, "V53_RESULT_SHA256", P.sha256(v53_image(img)))
+  monkeypatch.setattr(S, "V6_BASE_SHA256", P.sha256(v53_image(img)))
   pin(monkeypatch, P.sha256(v6_image(img)))
   return img
 
@@ -176,11 +178,16 @@ class TestBlock1Guard:
     ("a byte past the CRC words", lambda b: b.__setitem__(0x1FFF0, b[0x1FFF0] ^ 1), True, "differ from the stock dump"),
     ("a knot above 0x8A0", lambda b: [_put(b, s, (0x8A1,) + RAISED[1:]) for s in (B1.APP_TABLE, B1.MON_TABLE)], True,
      "outside"),
-    ("a knot below stock", lambda b: [_put(b, s, RAISED[:4] + (861,) * 5) for s in (B1.APP_TABLE, B1.MON_TABLE)], True,
+    ("a knot below stock", lambda b: [_put(b, s, RAISED[:7] + (861,) * 2) for s in (B1.APP_TABLE, B1.MON_TABLE)], True,
      "outside"),
     ("a table that rises", lambda b: [_put(b, s, RAISED[:5] + (2000,) + RAISED[6:]) for s in (B1.APP_TABLE, B1.MON_TABLE)],
      True, "rises"),
     ("an axis moved", lambda b: [_put(b, s, (10,) + AXIS[1:]) for s in (B1.APP_AXIS, B1.MON_AXIS)], True, "axis"),
+    ("V6's axis but for one", lambda b: [_put(b, s, L.V6_AXIS[:8] + (242,)) for s in (B1.APP_AXIS, B1.MON_AXIS)], True, "is not V6's"),
+    ("stock's axis under V6's table", lambda b: [_put(b, s, AXIS) for s in (B1.APP_AXIS, B1.MON_AXIS)], True, "is not V6's"),
+    ("the monitor's axis left stock", lambda b: _put(b, B1.MON_AXIS, AXIS), True, "the monitor speed axis"),
+    ("the application's axis left stock", lambda b: _put(b, B1.APP_AXIS, AXIS), True, "the application speed axis"),
+    ("a guard written", lambda b: b.__setitem__(0x5BFF0, b[0x5BFF0] ^ 1), True, "beside V6's code"),
   ])
   def test_each_rule_refuses(self, stock, what, edit, seal, want):
     if seal == "sum_only":
@@ -193,37 +200,39 @@ class TestBlock1Guard:
     got = B1.problems(img, stock)
     assert any(want in g for g in got), (what, got)
 
-  D19 = (1724, 1724, 1552, 1379, 1180, 1272, 862, 862, 862)
-
   def table_problems(self, stock, app, mon=None):
     return B1.problems(self.bad(stock, lambda b: (_put(b, B1.APP_TABLE, app), _put(b, B1.MON_TABLE, mon or app))), stock)
 
-  def test_only_d19s_rise_passes(self, stock):
-    assert B1.RISE == (50, 60, 40)
-    d = self.D19
-    assert d[5] > d[4]
-    for ok in (d, (*d[:4], 1272, *d[5:]), RAISED, STOCK_TABLE, (*d[:5], 1379, *d[6:]), (*d[:5], 1180, *d[6:])):
-      assert self.table_problems(stock, ok) == [], ok
-    over = self.table_problems(stock, (*d[:5], 1380, *d[6:]))
-    assert over == ["the ceiling table rises with speed from 50 to 60 km/h past its value at 40 km/h"]
-    for k in (0, 1, 2, 3, 5, 6, 7):         # anywhere else, by one
-      t = list(d)
+  def test_the_table_never_rises(self, stock):
+    assert self.table_problems(stock, RAISED) == []
+    for k in range(8):                      # anywhere, by one
+      t = list(RAISED)
       t[k + 1] = t[k] + 1
       got = self.table_problems(stock, tuple(t))
-      assert any(f"from {B1.KNOTS_KPH[k]} to {B1.KNOTS_KPH[k + 1]} km/h" in g for g in got), (k, got)
-
-  def test_without_the_ruling_nothing_rises(self, stock, monkeypatch):
-    monkeypatch.setattr(B1, "RISE", None)   # what the kit goes back to if the sweep fails on the final image
-    assert self.table_problems(stock, self.D19) == ["the ceiling table rises with speed from 50 to 60 km/h"]
-    assert self.table_problems(stock, (*self.D19[:4], 1272, *self.D19[5:])) == []
+      assert any(f"rises with speed from {L.V6_AXIS[k] / 2:g} to {L.V6_AXIS[k + 1] / 2:g} km/h" in g for g in got), (k, got)
 
   @pytest.mark.parametrize("which", ["app", "mon"])
-  def test_a_rise_in_one_copy_only(self, stock, monkeypatch, which):
-    flat = (*self.D19[:5], 1180, *self.D19[6:])
-    for rise in (None, (50, 60, 40)):
-      monkeypatch.setattr(B1, "RISE", rise)
-      got = self.table_problems(stock, *((self.D19, flat) if which == "app" else (flat, self.D19)))
-      assert any("not byte-equal" in g for g in got) and any("rises" in g for g in got) is (rise is None), got
+  def test_a_rise_in_one_copy_only(self, stock, which):
+    up = (*RAISED[:4], 1260, *RAISED[5:])
+    got = self.table_problems(stock, *((up, RAISED) if which == "app" else (RAISED, up)))
+    assert any("not byte-equal" in g for g in got) and any("rises" in g for g in got)
+
+  def test_stocks_limit_is_taken_at_the_same_speed(self, stock):
+    """V6's knots are at other speeds than stock's. At 45 km/h stock's own limit is 1120, between its knots at 40 and 50."""
+    assert B1.limit(AXIS, STOCK_TABLE, 90) == 1379 + (862 - 1379) / 2 == 1120.5
+    ok = (1760, 1379, 1121, 1000, 1000, 1000, 920, 862, 862)
+    assert self.table_problems(stock, ok) == []
+    # planted: one unit under it there, though knot 2 is far over what a comparison of knot with knot would ask for knot 4 (862)
+    assert self.table_problems(stock, (*ok[:2], 1120, *ok[3:])) == ["the ceiling at 40.5 km/h is 1353.1, outside 1353.15..2208"]
+    # planted: under stock's only between two knots, where stock's bends at 30 km/h and this one is straight
+    assert self.table_problems(stock, (1724, *ok[1:]))[0].startswith("the ceiling at 20.5 km/h is ")
+
+  def test_every_speed_of_the_table_is_compared(self, stock, monkeypatch):
+    # planted: only the knots of V6's own axis looked at
+    seen = []
+    real = B1.limit
+    monkeypatch.setattr(B1, "limit", lambda axis, vals, raw: (seen.append(raw), real(axis, vals, raw))[1])
+    assert B1.problems(v6_image(stock), stock) == [] and set(seen) == set(range(601))
 
   def test_the_kit_refuses_before_any_frame(self, tmp_path, stock, monkeypatch, released):
     bad = bytearray(v6_image(stock))
@@ -262,6 +271,20 @@ class TestPatchV6:
     b[0x1D200] ^= 1
     with pytest.raises(P.PatchError, match="outside the monitor table"):
       P.check(P.make(stock, checksums.fix(bytes(b)), "x", rom="R"))
+
+  @pytest.mark.parametrize("at", [B1.APP_AXIS[0], B1.MON_AXIS[0]])
+  @pytest.mark.parametrize("k", range(9))
+  def test_a_patch_moves_the_speeds_only_to_v6s_own(self, stock, at, k):
+    b = bytearray(v6_image(stock))
+    b[at + 2 * k + 1] ^= 2                   # one speed of one copy, 1 km/h off
+    with pytest.raises(P.PatchError, match="changes the torque table's speeds to others than V6's"):
+      P.check(P.make(stock, checksums.fix(bytes(b)), "x", rom="R"))
+
+  def test_the_applications_speeds_need_rom_r(self, stock):
+    b = bytearray(v53_image(stock))
+    _put(b, B1.APP_AXIS, L.V6_AXIS)
+    with pytest.raises(P.PatchError, match="to others than V6's"):
+      P.check(P.make(stock, checksums.fix(bytes(b)), "x"))
 
   @pytest.mark.parametrize("k,v", [("rom", "X"), ("rom", "K"), ("rom", 1)])
   def test_bad_fields(self, stock, k, v):
@@ -330,13 +353,13 @@ class TestChoice:
   def pick(self, pl, st, held_p, hardware=False, rom="R"):
     return S.usable_patch(pl, S.STOCK_SHA256, hardware, st, held_p["result_sha256"] if held_p else None, rom)
 
-  def test_v6_starts_from_v53_only(self, tmp_path, stock, released):
+  def test_v6_starts_from_its_base_only(self, tmp_path, stock, released):
     pl = v6_patches(stock)
     st = store(tmp_path, stock, [5, 5])
     assert self.pick(pl, st, v53_of(pl))[0][1] is v6_of(pl)
     for p in (None, pl[0][1], {"result_sha256": "ab" * 32}):
-      assert self.pick(pl, st, p) == (None, "V6 starts from V5.3: install V5.3 first")
-    # another build 0x15 image is not V5.3
+      assert self.pick(pl, st, p) == (None, "V6 starts from V5.2: install V5.2 first")
+    # another image of the base's build is not the base
     other = [*pl, ("x.json", P.make(stock, v5_image(stock)[:0x4C000] + b"\x00" * 4 + v5_image(stock)[0x4C004:], "x", build=0x15))]
     assert self.pick(other, st, other[-1][1])[0] is None
 
@@ -386,7 +409,7 @@ class TestResume:
     pl = v6_patches(stock)
     ctx = ctx_with(tmp_path, store(tmp_path, stock, [5, 5]), pl)
     v53, v6 = v53_of(pl), v6_of(pl)
-    monkeypatch.setattr(S, "V53_TO_V6_RANGES", ())
+    monkeypatch.setattr(S, "V6_BASE_RANGES", ())
     src, tgt, _ = S.plan_images(ctx, "update", v53["result_sha256"], v6["result_sha256"])
     assert (src, tgt) == (P.apply(v53, stock), P.apply(v6, stock))
     with pytest.raises(S.Abort, match="outside its allowed bytes"):

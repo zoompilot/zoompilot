@@ -377,7 +377,7 @@ def test_one_wrong_byte_in_the_fourth_place_is_found_after_writing(car, at, bit)
 
 
 def test_the_fourth_places_guard_may_not_change():
-  v53, v6 = {"build": 0x15, "result_sha256": S.V53_RESULT_SHA256}, {"build": A.V6_BUILD}
+  v53, v6 = {"build": S.V52_BUILD, "result_sha256": S.V6_BASE_SHA256}, {"build": A.V6_BUILD}
   src = bytes(0x60000)
   def why(*at):
     b = bytearray(src)

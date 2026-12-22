@@ -13,7 +13,7 @@ the proof suite has passed, the owner has signed the decision file, the for-car 
 sha256 (session.V53_RESULT_SHA256), and patches/angle_15_r9g.json was made from that car build.
 
 V6 (EPS build 0x16) is one raised image for the owner's test car (D17a). The page never offers it: V6 is taken only by an
-explicit command (eps_flash/cmd.py --rom R) on a V5.3 unit, and only while V6_TEST_FILE holds the sha256 of the very image this
+explicit command (eps_flash/cmd.py --rom R) on a V5.2 unit, and only while V6_TEST_FILE holds the sha256 of the very image this
 software pins: the owner's yes is for one image, never for the next one. V6_RELEASED would drop the need for that file; what the
 page would then offer is not decided (D17a K11), so it stays False. Nothing confirmed for V5.3 counts here.
 """
@@ -23,11 +23,11 @@ V53_RELEASED = False
 V6_RELEASED = False
 
 # The calibration sets V6 is offered for, only when the set read the same on two reads (session.qualified_set): the owner's
-# car's. Every other set, or an unread one, stays on V5.3 (D17a).
+# car's. Every other set, or an unread one, stays on V5.2.
 V6_QUAL_SETS = (5,)
 
 # True while V6 values are placeholders: its CAL_ID and rows in opendbc (angle.CAL_IDS_V6, mazda_angle.h, angle_v6.V6_ROWS)
-# and session.V6_RESULT_SHA256, V53_TO_V6_RANGES and V53_TO_V6_BLOCKS. While it is True the kit writes no V6 image, whatever is
+# session.V6_RESULT_SHA256 and v6_layout.py's places. While it is True the kit writes no V6 image, whatever is
 # pinned (session.v6_pin), and a test keeps V6 unpinned and any V6 patch out of patches/.
 V6_PLACEHOLDERS = True
 

@@ -8,13 +8,14 @@ eps_flash's V6 update, without CAN: the bytes a V5.3 -> V6 or a V6 -> V6 change 
 report and the command helper (cmd.py).
 """
 import hashlib
+import itertools
 import json
 import os
 import re
 
 import pytest
 
-from openpilot.sunnypilot.system.eps_flash import checksums, cmd, epsflashd, patch as P, release as R, session as S
+from openpilot.sunnypilot.system.eps_flash import checksums, cmd, epsflashd, patch as P, release as R, session as S, v6_layout as L
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import APP_STOCK
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash_v6 import V6, ctx_with, held, pin, \
   store, v53_image, v53_of, v6_image, v6_of, v6_patches, v6_stock
@@ -24,7 +25,7 @@ from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash_v6 import V6, ct
 def stock(monkeypatch):
   img = v6_stock()
   monkeypatch.setattr(S, "STOCK_SHA256", P.sha256(img))
-  monkeypatch.setattr(S, "V53_RESULT_SHA256", P.sha256(v53_image(img)))
+  monkeypatch.setattr(S, "V6_BASE_SHA256", P.sha256(v53_image(img)))
   pin(monkeypatch, P.sha256(v6_image(img)))
   return img
 
@@ -79,14 +80,14 @@ class TestV6Ranges:
     with pytest.raises(S.Abort, match=why):
       S.plan_images(ctx_with(tmp_path, store(tmp_path, stock, [5, 5]), bad), "update", frm["result_sha256"], rom="R")
 
-  @pytest.mark.parametrize("at", [0x5A000, 0x57B40, 0x4F00B, 0x5BF0C])
+  @pytest.mark.parametrize("at", [0x5A000, 0x57BE8, 0x57B9F, 0x4F00B, 0x5BFE3, 0x5BFF0, 0x5667D])
   def test_a_correction_outside_the_calibration_is_refused(self, tmp_path, stock, v6_test, monkeypatch, at):
     # the kit before D11 compared only below 0x40000: these, all in the cal blocks, went through
     pl = v6_patches(stock)
     self.refused(tmp_path, stock, monkeypatch, pl, v6_of(pl, "V6 early"), _variant(stock, v6_of(pl), at),
                  f"outside its allowed bytes \\(0x{at:05X}\\)")
 
-  @pytest.mark.parametrize("at,why", [(0x4F004, "outside its allowed bytes \\(0x4F004\\)"), (0x5666A, "outside its allowed bytes \\(0x5666A\\)"),
+  @pytest.mark.parametrize("at,why", [(0x4F004, "outside its allowed bytes \\(0x4F004\\)"), (0x56659, "outside its allowed bytes \\(0x56659\\)"),
                                       (0x52000, "outside its allowed bytes \\(0x52000\\)"),
                                       (0x30020, "outside its allowed bytes \\(0x30020\\)"), (0x37F18, "outside its allowed bytes \\(0x37F18\\)"),
                                       (0x20020, "in blocks 0x10000, 0x20000, 0x30000, 0x40000, 0x50000")])
@@ -109,15 +110,19 @@ class TestV6Ranges:
     assert S.v6_change_outside(pl[0][1], v6_of(pl), stock, stock) == "a V6 change V5.2 -> V6 is not an update"
 
   def test_the_ranges(self):
-    assert S.V6_CAL_RANGES == ((0x4F00C, 0x50000), (0x57B00, 0x57B40), (0x5BF00, 0x5BF0C), (0x5FF80, 0x5FF82))
-    assert S.V53_TO_V6_RANGES[:3] == ((0x1D12C, 0x1D13E), (0x1FFE4, 0x1FFE8), (0x37F17, 0x37F18))
-    assert S.V53_TO_V6_RANGES[3] == (0x5666C, 0x5667E)
-    assert S.V53_TO_V6_RANGES[:2] == P.BLOCK1_MAY_CHANGE and S.V53_TO_V6_BLOCKS == (0x10000, 0x30000, 0x40000, 0x50000)
+    # written here once more: a place that moves in v6_layout.py has to move here too
+    assert S.V6_CAL_RANGES == ((0x4F00C, 0x50000), (0x57BA0, 0x57BE8), (0x5BFE4, 0x5BFF0), (0x5FF80, 0x5FF82))
+    assert S.V6_BASE_RANGES == ((0x1D11A, 0x1D13E), (0x1FFE4, 0x1FFE8), (0x37F17, 0x37F18), (0x5665A, 0x5667E), (0x4BB00, 0x4EFFC),
+                                (0x5B1DC, 0x5BFE4), (0x574B0, 0x57BA0), (0x479F0, 0x48000), *S.V6_CAL_RANGES)
+    assert S.V6_BASE_RANGES[:2] == P.BLOCK1_MAY_CHANGE and S.V6_BASE_BLOCKS == (0x10000, 0x30000, 0x40000, 0x50000)
+    assert L.V6_AXIS == (40, 80, 90, 100, 120, 160, 200, 220, 240)
+    # no guard in any list, and no two lists over each other
+    spans = sorted([*S.V6_BASE_RANGES, *L.GUARDS])
+    assert all(b <= c for (_, b), (c, _) in itertools.pairwise(spans))
 
 
 REPORT = os.environ.get("EPS_V6_IMAGES_JSON")
 IMAGES = os.environ.get("EPS_V6_IMAGES")
-V53_IMAGE = os.environ.get("EPS_V53_IMAGE")      # the frozen V5.3 image (session.V53_RESULT_SHA256)
 
 
 def _ranges(a: bytes, b: bytes):
@@ -165,14 +170,6 @@ class TestBuilderReport:
     assert got == [(int(lo, 16), int(hi, 16)) for lo, hi, _ in rep["pairs"]["R-S1 vs R-S2"]["ranges"]]
     v6 = {"build": V6, "rom": "R"}
     assert S.v6_change_outside(v6, v6, img["R-S1"], img["R-S2"]) is None      # a cal-only pair is a correction
-
-  @pytest.mark.skipif(not (IMAGES and V53_IMAGE and os.path.isfile(V53_IMAGE)), reason="EPS_V6_IMAGES and EPS_V53_IMAGE not set")
-  def test_the_real_v53_to_v6_passes(self):
-    with open(V53_IMAGE, "rb") as f, open(os.path.join(IMAGES, "R-S1.bin"), "rb") as g:
-      v53, r1 = f.read(), g.read()
-    assert hashlib.sha256(v53).hexdigest() == S.V53_RESULT_SHA256
-    assert S.v6_change_outside({"build": 0x15, "result_sha256": S.V53_RESULT_SHA256}, {"build": V6, "rom": "R"},
-                               v53, r1) is None
 
 
 # ------------------------------------------------------------------ K5: the owner's test switch

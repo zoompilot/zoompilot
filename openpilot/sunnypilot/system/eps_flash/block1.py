@@ -10,40 +10,36 @@ Block 0x10000 holds the stock monitors, the monitor's copy of the LKAS ceiling t
 (CRC-A 0x1FFE0 for 0xC000-0xFFFF, CRC-B 0x1FFE4 for 0x10000-0x1FFDF). The application's first call after reset is in
 this block (0x12778), before its start-up sum, so a wrong byte here is a reset loop or a latched fault (0xA2 after
 ~8 s) at every start. problems() is checked on the image itself, before anything is erased:
-- the application ceiling table 0x5666C-0x5667D byte-equal to the monitor copy 0x1D12C-0x1D13D, each of its nine
-  s16 values between the stock value at that knot and 0x8A0, and the table never rises with speed, except on the one
-  segment a ruling names (RISE), both axes stock;
+- the application ceiling table 0x5665A-0x5667D (nine speeds, nine values) byte-equal to the monitor copy 0x1D11A-0x1D13D; its speeds
+  stock's, or in an image that writes this block exactly V6's own (v6_layout.V6_AXIS); at every speed at least stock's limit AT THAT SPEED
+  and at most 0x8A0; and it never rises with speed;
 - CRC-B: the CRC over 0x10000-0x1FFDF continued over the word at 0x1FFE4 leaves the residue 0xC704DD7B;
 - the SUM-16 word at 0x5FF80 equals the sum of the big-endian words 0xC000-0x5FF7F;
-- every other byte of 0x10000-0x1FFFF equal to the unit's own stock dump (only the 18 monitor-table bytes and the
-  CRC-B word may differ; the CRC-A word stays).
+- every other byte of 0x10000-0x1FFFF equal to the unit's own stock dump (only the 36 bytes of the monitor's table with its speeds and
+  the CRC-B word may differ; the CRC-A word stays).
 The CRC and the sum are written here again, apart from checksums.py (the vendored fix_checksums), so the kit checks a
 V6 seal with two implementations: vbf.image_problems() runs the other one on every image it plans.
 """
 import itertools
 import struct
+from fractions import Fraction
+
+from openpilot.sunnypilot.system.eps_flash import v6_layout as L
 
 BLOCK1 = (0x10000, 0x20000)
-APP_TABLE, MON_TABLE = (0x5666C, 0x5667E), (0x1D12C, 0x1D13E)     # nine s16 ceiling values, big-endian
-APP_AXIS, MON_AXIS = (0x5665A, 0x5666C), (0x1D11A, 0x1D12C)
+APP_TABLE, MON_TABLE, APP_AXIS, MON_AXIS = L.APP_TABLE, L.MON_TABLE, L.APP_AXIS, L.MON_AXIS     # nine s16 each, big-endian
 CRC_B = (0x10000, 0x1FFE0, 0x1FFE4)    # data start, data end (exclusive), stored word
 CRC_A_WORD = (0x1FFE0, 0x1FFE4)
 RESIDUE = 0xC704DD7B
 SUM = (0x0C000, 0x5FF80, 0x5FF80)      # words from, to (exclusive), stored at
-V6_CODE_4 = (0x479F0, 0x48000)         # V6's fourth place. The 16 bytes before it are its guard and stay 0xFF: never in a list here
-CAVE = (V6_CODE_4, (0x4BB00, 0x50000), (0x574B0, 0x57C00), (0x5B1DC, 0x5BFF0))      # what V5.x and V6 use, old and new layout
+CAVE = (L.CODE_4, (0x4BB00, 0x50000), (0x574B0, 0x57C00), (0x5B1DC, 0x5BFF0))      # what V5.x and V6 use, old and new layout
 HOOKS = (0x42C78, 0x48C00, 0x490CC)     # the words our images change to lead there
 SWID_AT = 0x37ED7                      # the F188 handler's immediate: '-' in stock, '+' in every image of ours
+GUARDS = L.GUARDS
 CEILING_MAX = 0x8A0                    # the eight stock movi20 immediates: the absolute bound stock itself coded
-KNOTS_KPH = (10, 20, 30, 40, 50, 60, 80, 100, 120)
-# The one segment that may rise with speed, and the knot whose value it may never pass: (from, to, bound), km/h. D19 section 4:
-# the table may rise between the 50 and 60 km/h knots if at every speed it is at or under a non-increasing table that meets the
-# other rules, which is one with the 60 km/h value at 50 too, so 60 may not pass 40. The builder's 7.20b says the same.
-# Condition: the whole-image ROM sweep. It passed on an emulator-only image (2026-12-21) and must pass again on the final one;
-# if it does not, this is None (the table never rises) and the table has 1272 at 50.
-RISE: tuple[int, int, int] | None = (50, 60, 40)
-# the only bytes of block 0x10000 an image may change (D01): the monitor's ceiling values and the CRC-B word
-MAY_CHANGE = (MON_TABLE, (CRC_B[2], CRC_B[2] + 4))
+MAX_RAW = 600                          # 300 km/h: every speed the table is asked for
+# the only bytes of block 0x10000 an image may change (D01): the monitor's table with its speeds and the CRC-B word
+MAY_CHANGE = L.BLOCK1_MAY_CHANGE
 
 
 def _table():
@@ -81,17 +77,19 @@ def table(img: bytes, span=APP_TABLE) -> tuple[int, ...]:
   return struct.unpack(">9h", img[span[0]:span[1]])
 
 
-def rising(v: tuple[int, ...]) -> list[str]:
-  """Where a ceiling table rises with speed though it may not."""
-  at, out = dict(zip(KNOTS_KPH, v, strict=True)), []
-  for a, b in itertools.pairwise(KNOTS_KPH):
-    if at[b] <= at[a]:
-      continue
-    if RISE is None or (a, b) != RISE[:2]:
-      out.append(f"the ceiling table rises with speed from {a} to {b} km/h")
-    elif at[b] > at[RISE[2]]:
-      out.append(f"the ceiling table rises with speed from {a} to {b} km/h past its value at {RISE[2]} km/h")
-  return out
+def rising(v: tuple[int, ...], axis: tuple[int, ...]) -> list[str]:
+  """Where a ceiling table rises with speed."""
+  return [f"the ceiling table rises with speed from {a / 2:g} to {b / 2:g} km/h" for (a, x), (b, y) in itertools.pairwise(zip(axis, v, strict=True)) if y > x]
+
+
+def limit(axis: tuple[int, ...], vals: tuple[int, ...], raw: int) -> Fraction:
+  """The ceiling at a speed (raw 0.5 km/h), exact; flat below the first knot and from the last."""
+  if raw <= axis[0]:
+    return Fraction(vals[0])
+  for (x0, y0), (x1, y1) in itertools.pairwise(zip(axis, vals, strict=True)):
+    if raw <= x1:
+      return Fraction(y0 * (x1 - raw) + y1 * (raw - x0), x1 - x0)
+  return Fraction(vals[-1])
 
 
 def touches(img: bytes, stock: bytes) -> bool:
@@ -139,12 +137,19 @@ def problems(img: bytes, stock: bytes) -> list[str]:
                f"word, first at 0x{odd[0]:05X}")
   if img[APP_TABLE[0]:APP_TABLE[1]] != img[MON_TABLE[0]:MON_TABLE[1]]:
     out.append("the ceiling table at 0x5666C is not byte-equal to the monitor copy at 0x1D12C")
-  for name, span, ref in (("application", APP_AXIS, APP_AXIS), ("monitor", MON_AXIS, MON_AXIS)):
-    if img[span[0]:span[1]] != stock[ref[0]:ref[1]]:
-      out.append(f"the {name} speed axis at 0x{span[0]:05X} is not stock")
-  v, s = table(img), table(stock)
-  bad = [k for k in range(9) if not s[k] <= v[k] <= CEILING_MAX]
-  if bad:
-    out.append(f"ceiling knot {bad[0]} is {v[bad[0]]}, outside {s[bad[0]]}..{CEILING_MAX}")
-  out += dict.fromkeys([*rising(v), *rising(table(img, MON_TABLE))])     # each copy by itself, equal or not
+  if v6_code(img) and (lost := [f"0x{a:05X}" for a, b in GUARDS if img[a:b] != stock[a:b]]):
+    out.append(f"the empty bytes beside V6's code are not empty, at {', '.join(lost)}")
+  # its own speeds only for an image that writes this block, and then nothing but V6's: both copies or neither
+  own = touches(img, stock)
+  want = L.V6_AXIS if own else table(stock, APP_AXIS)
+  odd_axis = [(name, span[0]) for name, span in (("application", APP_AXIS), ("monitor", MON_AXIS)) if table(img, span) != want]
+  out += [f"the {name} speed axis at 0x{at:05X} is not {'V6' if own else 'stock'}'s" for name, at in odd_axis]
+  if not odd_axis:
+    # speed by speed, not knot by knot: the two tables have knots at other speeds
+    v, s = table(img), table(stock)
+    bad = [(raw, x, y) for raw in range(MAX_RAW + 1) if not (y := limit(table(stock, APP_AXIS), s, raw)) <= (x := limit(want, v, raw)) <= CEILING_MAX]
+    if bad:
+      raw, x, y = bad[0]
+      out.append(f"the ceiling at {raw / 2:g} km/h is {float(x):g}, outside {float(y):g}..{CEILING_MAX}")
+    out += dict.fromkeys([*rising(v, want), *rising(table(img, MON_TABLE), want)])     # each copy by itself, equal or not
   return out

@@ -13,7 +13,7 @@ calls these. Nothing here changes a flash between stock and the releases before 
 3. refused_answer: on the way to V6 and back every negative answer to an erase is a refusal, not only the driver's 0x72.
 4. restore_given_up: a unit on V6 whose block 0x10000 refused twice is not offered Restore stock on the page any more.
 After a refusal the unit ends on V6 only when no other image needs as few refused blocks (session.pick_image, `last`), with
-V5.3 always a candidate (BEFORE), and angle mode then stays locked (HOLD).
+V5.2 always a candidate (BEFORE), and angle mode then stays locked (HOLD).
 On V6's way the journal names each block in erased_blocks before its erase is sent, and keeps the name until the unit runs a
 proven image: a comma that dies at any moment leaves a journal that names every block that may have changed.
 """
@@ -109,7 +109,7 @@ def origin_problem(j, held: str | None) -> str | None:
     (phase == "aborted before erase" and j.get("source_sha256") == held)
   if vouched and j.get(CLEAN) is True:
     return None
-  return "no finished install of what the EPS holds is on record: restore stock, install V5.3, then update"
+  return "no finished install of what the EPS holds is on record: restore stock, install V5.2, then update"
 
 
 def memory_problem(store) -> str | None:
@@ -142,7 +142,7 @@ def journal(store):
 
 
 def start_problem(store, held: str | None) -> str | None:
-  """Why no V6 update may start on this unit, or None. held: V5.3's sha, or an earlier V6's for a correction."""
+  """Why no V6 update may start on this unit, or None. held: V5.2's sha, or an earlier V6's for a correction."""
   return old_record_problem(store) or memory_problem(store) or origin_problem(journal(store), held)
 
 
@@ -161,11 +161,11 @@ def is_v6s(j, v6_shas) -> bool:
   return isinstance(j, dict) and bool(j.get(BEFORE) or j.get(HOLD) or names_v6(j, v6_shas))
 
 
-def tidy(j: dict, v53_sha: str | None) -> dict:
-  """A journal's V6 fields with the types this module relies on. V6 is only ever written over V5.3: an odd BEFORE still means it."""
+def tidy(j: dict, base_sha: str | None) -> dict:
+  """A journal's V6 fields with the types this module relies on. V6 is only ever written over V5.2: an odd BEFORE still means it."""
   out = dict(j)
   if out.get(BEFORE) and not (isinstance(out[BEFORE], str) and re.fullmatch(r"[0-9a-f]{64}", out[BEFORE])):
-    out[BEFORE] = v53_sha
+    out[BEFORE] = base_sha
   for k in ("open", ERASED):
     out[k] = [a for a in out[k] if isinstance(a, str)] if isinstance(out.get(k), list) else []
   if "cycles" in out:
@@ -174,7 +174,7 @@ def tidy(j: dict, v53_sha: str | None) -> dict:
   return out
 
 
-def evidence(store, v6_shas, v53_sha: str | None) -> dict:
+def evidence(store, v6_shas, base_sha: str | None) -> dict:
   """V6's journal as V5.3's kit kept it (journal.foreign.<n>.json, the newest that is V6's), or {}: for a journal that is
   missing or theirs. It only says what may be on the unit; which image it holds is for the CRCs. One from an earlier flash
   says nothing: it is taken only while the journal beside it finished no flash and no block was erased since it was kept (its
@@ -190,7 +190,7 @@ def evidence(store, v6_shas, v53_sha: str | None) -> dict:
       continue
     if not is_v6s(f, v6_shas):
       continue
-    f = tidy(f, v53_sha)
+    f = tidy(f, base_sha)
     counts = f.get("cycles")
     if isinstance(counts, dict):
       return f if all(counts.get(a, 0) >= k for a, k in store.cycles().items()) else {}
@@ -200,13 +200,13 @@ def evidence(store, v6_shas, v53_sha: str | None) -> dict:
 
 # ------------------------------------------------------------------ what the journals keep
 
-def fields(j0: dict | None, v6_involved: bool, v53_sha: str, resume: bool = False, seen: dict | None = None) -> dict:
-  """What the next journal keeps while V6 is on the unit or being written or removed. V6 is only ever written over V5.3:
+def fields(j0: dict | None, v6_involved: bool, base_sha: str, resume: bool = False, seen: dict | None = None) -> dict:
+  """What the next journal keeps while V6 is on the unit or being written or removed. V6 is only ever written over V5.2:
   a journal that does not say so (another kit's) still means it. seen: evidence()."""
   j0, seen = j0 or {}, seen or {}
   if not (v6_involved or (resume and (j0.get(BEFORE) or seen))):
     return {}
-  out = {BEFORE: j0.get(BEFORE) or seen.get(BEFORE) or v53_sha}
+  out = {BEFORE: j0.get(BEFORE) or seen.get(BEFORE) or base_sha}
   if j0.get(HOLD) or seen.get(HOLD):
     out[HOLD] = True
   if resume:
@@ -248,7 +248,7 @@ def hold_lost(store, j0) -> bool:
 
 def settled(store, j: dict, is_v6: bool) -> bool:
   """At the proven end of a flash, a release or a check: writes what the journal keeps, and returns whether angle mode stays
-  locked. On stock or V5.3 a mark of 0x10000 moves to MEMORY: no release of theirs erases that block, and V5.3's kit would
+  locked. On stock or V5.2 a mark of 0x10000 moves to MEMORY: no release of theirs erases that block, and V5.3's kit would
   take a journal that names it for a newer kit's."""
   hold = holds_angle(j, is_v6)
   if hold:

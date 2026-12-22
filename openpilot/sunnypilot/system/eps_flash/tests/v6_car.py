@@ -4,7 +4,7 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-test_eps_flash.py's Car with V6 over its "new" release, which stands for V5.3: another cave and calibration, one byte of block
+test_eps_flash.py's Car with V6 over its "new" release, which stands for the release V6 starts from: another cave and calibration, one byte of block
 0x30000 (its part number), and block 0x10000 changed.
 """
 import json
@@ -75,6 +75,7 @@ class V6Car(Car):
     (self.tmp_path / "patches" / "16.json").write_text(json.dumps(p))
     self.sha = {n: P.sha256(i) for n, i in self.img.items()}
     monkeypatch.setattr(S, "V53_RESULT_SHA256", self.sha["new"])
+    monkeypatch.setattr(S, "V6_BASE_SHA256", self.sha["new"])
     pin(monkeypatch, self.sha["v6"])
     st = self.d.store()
     S._write_json(st.backup_path, [{**e, "assist_sets": [5, 5]} for e in st.backups()])
