@@ -37,6 +37,8 @@ MAZDA_OWN_CANCEL_FRAMES = 50  # 0.5 s of carState
 ANGLE_EPS_DROP_COUNT = 3
 ANGLE_EPS_DROP_WINDOW_FRAMES = round(10. / DT_CTRL)
 ANGLE_EPS_DROP_CAUSES = (AngleEpsCause.pandaRefused, AngleEpsCause.notRunning, AngleEpsCause.targetClamp)
+# a fault that comes and goes while the driver presses on the wheel is told once in this long
+ANGLE_FAULT_PRESS_GAP_FRAMES = round(5. / DT_CTRL)
 # the feedback's causes nothing on the car fixes: which side to update, or the calibration. An EPS build or calibration
 # other than the one listed pair (opendbc angle.py BUILD_ID / CAL_ID) says to update the EPS (eps_flash, Developer settings)
 ANGLE_EPS_PERMANENT_EVENTS = {
@@ -83,6 +85,8 @@ class CarSpecificEventsSP:
     self.angle_drop_pending: int | None = None     # last frame's drop edge, counted if lateral stayed on
     self.angle_drop_alert = False
     self.angle_ended_frames = 0                    # since the EPS ended steering itself for the drive (lawFault)
+    self.angle_fault_press = False                 # the driver is told of a fault that came while they were pressing on the wheel
+    self.angle_fault_press_age = ANGLE_FAULT_PRESS_GAP_FRAMES    # since they last were
     params = params or Params()
     # set by the stop that ended the last session; selfdrived starts fresh every session
     self.stock_cruise_failed = params.get_bool(FAILED_KEY)
@@ -143,6 +147,8 @@ class CarSpecificEventsSP:
         # can last indefinitely (the reference check from a stop): the full alert, as at speed.
         events.remove(EventName.steerTempUnavailableSilent)
         events.add(EventName.steerTempUnavailable)
+      elif self.angle_fault_while_pressing(CS, events):
+        events.add(EventName.steerTempUnavailableSilent)
       if self.CP.steerControlType == structs.CarParams.SteerControlType.angle:
         if CS_SP.zoompilot.angleEps.lawFault:
           # Over until the car is restarted, not "temporarily": angleEpsEnded says so, also with the driver's hand on the wheel,
@@ -174,6 +180,19 @@ class CarSpecificEventsSP:
 
     self.update_stock_ecu(CS, CS_SP, events_sp)
     return events_sp
+
+  def angle_fault_while_pressing(self, CS: structs.CarState, events: Events) -> bool:
+    """Upstream adds no event at all for a steerFaultTemporary that rises while the driver presses on the wheel, for as long as they
+    press: it takes the fault for their doing. The angle EPS's is not, and it has let go of the wheel. They get the silent banner with
+    its chime, not the full alert: that one is a soft disable, which would end lateral for good while they are steering. Once they let go,
+    upstream's event comes and the swap above makes the full alert of it."""
+    unsaid = (self.CP.steerControlType == structs.CarParams.SteerControlType.angle and CS.steerFaultTemporary and
+              not events.has(EventName.steerTempUnavailable) and not events.has(EventName.steerTempUnavailableSilent))
+    self.angle_fault_press_age = min(self.angle_fault_press_age + 1, ANGLE_FAULT_PRESS_GAP_FRAMES)
+    self.angle_fault_press = unsaid and (self.angle_fault_press or self.angle_fault_press_age >= ANGLE_FAULT_PRESS_GAP_FRAMES)
+    if self.angle_fault_press:
+      self.angle_fault_press_age = 0
+    return self.angle_fault_press
 
   def steer_fault_silent(self, CS_SP) -> bool:
     """Whether a Mazda's steerFaultTemporary may go behind the silent banner. The torque EPS with the

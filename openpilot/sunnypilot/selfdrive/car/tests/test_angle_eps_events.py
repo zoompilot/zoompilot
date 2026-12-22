@@ -503,6 +503,93 @@ class TestSilentBanner:
     assert len(silent) * 0.01 < 5.
 
 
+class TestFaultWhilePressing:
+  """A temporary fault of the angle EPS that rises while the driver presses on the wheel, where upstream adds no event at all: the silent
+  banner with its chime while they press, the full alert once they let go. Upstream's real CarEvents before ours, frame by frame."""
+
+  @staticmethod
+  def run(*steps, control="angle", flags=0):
+    """steps: (frames, fault, pressed[, standstill]). Per frame "" (no event), "silent" or "loud"."""
+    from opendbc.car.mazda.values import CAR
+    from openpilot.selfdrive.car.car_events import CarEvents
+    ours = mazda_events_flags(control, flags)
+    ours.CP.carFingerprint = CAR.MAZDA_CX5_2022
+    upstream, prev, out = CarEvents(ours.CP), structs.CarState(), []
+    for frames, fault, pressed, *still in steps:
+      for _ in range(frames):
+        cs = structs.CarState()
+        cs.steerFaultTemporary, cs.steeringPressed, cs.standstill = fault, pressed, bool(still and still[0])
+        cs.vEgo = 0. if cs.standstill else 20.
+        events = upstream.update(cs, prev, structs.CarControl())
+        ours.update(cs, events, car_state_sp())
+        assert not (events.has(TEMP) and events.has(TEMP_SILENT))
+        out.append("loud" if events.has(TEMP) else "silent" if events.has(TEMP_SILENT) else "")
+        prev = cs
+    return out
+
+  @pytest.mark.parametrize("still", [False, True])
+  def test_pressed_as_it_rises(self, still):
+    # let go before the fault clears: the full alert from that frame on, a second press does not quieten it
+    got = self.run((200, False, False), (30, False, True, still), (100, True, True, still), (50, True, False, still),
+                   (50, True, True, still), (50, False, True))
+    assert got == [""] * 230 + ["silent"] * 100 + ["loud"] * 100 + [""] * 50
+    # let go only after it: they have been told
+    got = self.run((200, False, True, still), (100, True, True, still), (50, False, True), (50, False, False))
+    assert got == [""] * 200 + ["silent"] * 100 + [""] * 100
+
+  def test_not_pressed_as_it_rises_is_as_before(self):
+    assert self.run((200, False, False), (50, True, False), (50, True, True), (50, False, False)) == [""] * 200 + ["loud"] * 100 + [""] * 50
+
+  def test_a_fault_that_comes_and_goes_chimes_once_in_a_while(self):
+    got = self.run((200, False, True), *[(20, True, True), (20, False, True)] * 50)[200:]
+    rises = [i for i, (a, b) in enumerate(pairwise(["", *got])) if b == "silent" and a == ""]
+    assert rises[0] == 0 and len(rises) == 4 and all(b - a >= 500 for a, b in pairwise(rises))
+    # one that is still there once the time is up is told then, not lost
+    got = self.run((200, False, True), (20, True, True), (100, False, True), (800, True, True))[320:]
+    first = got.index("silent")
+    assert 390 <= first <= 400 and set(got[first:]) == {"silent"}
+
+  @pytest.mark.parametrize("steer_to_zero", [False, True])
+  def test_torque_cars_are_unchanged(self, steer_to_zero):
+    from opendbc.car.mazda.values import MazdaFlags
+    flags = MazdaFlags.STEER_TO_ZERO_EPS if steer_to_zero else 0
+    got = self.run((200, False, True), (100, True, True), (50, True, False), control="torque", flags=flags)
+    assert got == [""] * 300 + ["silent"] * 50
+
+  def test_it_ends_nothing(self):
+    # the banner is a warning and never a soft disable, however long the fault and the hand last
+    from openpilot.selfdrive.selfdrived.events import ET, EVENTS
+    assert set(EVENTS[TEMP_SILENT]) == {ET.WARNING}
+    assert set(self.run((200, False, True), (2000, True, True))[200:]) == {"silent"}
+
+  @pytest.mark.parametrize("hand", [False, True])
+  def test_the_real_stack(self, monkeypatch, hand):
+    """The EPS ends steering itself (reason 15), its fault clears on the STANDBY: about a second without steering."""
+    from opendbc.car.mazda.angle import Reason
+    stack, frames = angle_stack(monkeypatch)
+
+    def fault(s, i):
+      s.state["driver_torque"] = 40 if hand else 0
+      if i == 300:
+        s.fault, s.reason = True, Reason.TRACK_FAULT
+    recs = stack.run([("engage", 100, True, lambda i: 2., None), ("fault", 700, True, lambda i: 2., fault)], sim=stack.AngleEpsCar(), controlsd=True)
+    faulted = [i for i, r in enumerate(recs) if r["fault_temp"]]
+    assert len(faulted) > 90
+    assert all((TEMP_SILENT if hand else TEMP) in frames[i][1] and (TEMP if hand else TEMP_SILENT) not in frames[i][1] for i in faulted)
+    assert not any({TEMP, TEMP_SILENT} & frames[i][1] for i in range(len(recs)) if i not in faulted)
+
+  def test_the_hand_over_latch_is_silent(self, monkeypatch):
+    """Reason 7: the EPS gives way to the driver and goes on in DRIVE. No fault, no event."""
+    from opendbc.car.mazda.angle import Reason
+    stack, frames = angle_stack(monkeypatch)
+
+    def hold(s, i):
+      s.override_wheel, s.state["driver_torque"] = (6. if i >= 300 else None), 40 if i >= 300 else 0
+    recs = stack.run([("engage", 100, True, lambda i: 2., None), ("hold", 700, True, lambda i: 2., hold)], sim=stack.AngleEpsCar(), controlsd=True)
+    assert any(r["reason"] == Reason.AUTHORITY_ZERO for r in recs)
+    assert not any({TEMP, TEMP_SILENT} & f[1] for f in frames)
+
+
 class TestStopAndGo:
   def test_nothing_alerts_through_the_stock_engage_wait(self, monkeypatch):
     """Event level, on opendbc's own stop-and-go: the real Mazda interface, the stand-in EPS with the stock LKAS gate
