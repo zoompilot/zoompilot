@@ -14,6 +14,7 @@ from opendbc.car.mazda import angle as A
 from openpilot.sunnypilot.system.eps_flash import block1 as B1, checksums, epsflashd, patch as P, release as R, session as S, \
   v6_refusals as V6R, vbf as V
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import Car, Crash, FakeEps, patched
+from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash_v6 import pin
 
 CAL = S.V6_CAL_RANGES[1][0]                # cal6: what a correction may change
 FF00 = b"\x31\x01\xFF\x00"
@@ -61,7 +62,7 @@ class V6Car(Car):
 
   def __init__(self, tmp_path, monkeypatch, start="new"):
     test_file = tmp_path / "v6_test"
-    test_file.write_text("")
+    test_file.write_text("")                        # filled in with the pinned image's sha256 below (pin)
     monkeypatch.setattr(R, "V6_TEST_FILE", str(test_file))
     # the images here are random but for the bytes that matter: V6's own rules for them are TestBlock1Guard's
     monkeypatch.setattr(B1, "problems", lambda img, stock: [])
@@ -74,7 +75,7 @@ class V6Car(Car):
     (self.tmp_path / "patches" / "16.json").write_text(json.dumps(p))
     self.sha = {n: P.sha256(i) for n, i in self.img.items()}
     monkeypatch.setattr(S, "V53_RESULT_SHA256", self.sha["new"])
-    monkeypatch.setattr(S, "V6_RESULT_SHA256", self.sha["v6"])
+    pin(monkeypatch, self.sha["v6"])
     st = self.d.store()
     S._write_json(st.backup_path, [{**e, "assist_sets": [5, 5]} for e in st.backups()])
     self.eps = V6Eps(self.img[start])
@@ -91,7 +92,7 @@ class V6Car(Car):
     p = P.make(self.img["stock"], b, "v6b", for_car=True, build=A.V6_BUILD, cal_id=0x6223, rom="R")
     self.patches.append(p)
     (self.tmp_path / "patches" / "16b.json").write_text(json.dumps(p))
-    self.monkeypatch.setattr(S, "V6_RESULT_SHA256", self.sha["v6b"])
+    pin(self.monkeypatch, self.sha["v6b"])
     self.monkeypatch.setattr(S, "V6_EARLIER_SHA256", (self.sha["v6"],))
 
   def boot_comma(self):

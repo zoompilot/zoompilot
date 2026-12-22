@@ -18,6 +18,7 @@ from openpilot.cereal import custom, log
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake
 from openpilot.sunnypilot.mads.tests.mads_harness import make_mads
+from openpilot.sunnypilot.selfdrive.car.car_specific import ANGLE_EPS_ENDED_FRAMES
 from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import EngagementEvents
 
 EventName = log.OnroadEvent.EventName
@@ -70,6 +71,9 @@ class Drive:
         self.car._rx(msg)
     return self.mads.active, bool(self.panda.get_controls_allowed_lateral())
 
+  def camera_blocked(self):
+    return self.panda.safety_fwd_hook(2, 0x243) == -1
+
 
 @pytest.fixture(params=MODES)
 def mode(request):
@@ -110,11 +114,33 @@ def test_the_foot_already_on_the_brake(mocker, cruise):
 def test_the_eps_ended_it_itself(mocker, mode, cruise):
   # lateral stays on while the EPS's torque runs out, so that openpilot's STANDBY goes on; then it is off for good, and cruise is left alone
   d = engaged(mocker, mode, cruise)
-  assert d.step(200, ended=EventNameZP.angleEpsEnded, cruise=cruise) == (True, True)
+  for _ in range(ANGLE_EPS_ENDED_FRAMES):
+    assert d.step(ended=EventNameZP.angleEpsEnded, cruise=cruise) == (True, True) and d.camera_blocked()      # no frame of the camera to the EPS
   assert not d.step(ended=EventNameZP.angleEpsEndedRestart, cruise=cruise)[0] and not d.mads.enabled
   assert not d.step(100, ended=EventNameZP.angleEpsEndedRestart, cruise=cruise)[0] and d.sd.enabled is cruise
   assert not (d.step(5, ended=EventNameZP.angleEpsEndedRestart, main=False), d.step(20, ended=EventNameZP.angleEpsEndedRestart))[1][0]
   assert not d.step(20, ended=EventNameZP.angleEpsEndedRestart, cruise=True)[0] and not d.sd.enabled
+
+
+@pytest.mark.parametrize("press", ["cancel", "brake"])
+def test_the_camera_stays_out_through_one_press_in_the_fall(mocker, press):
+  """Where the brake does not end steering, one CANCEL or the brake while the EPS's torque falls takes cruise away and leaves openpilot's STANDBY on
+  the bus. Where it does, or after a second CANCEL, the panda lets the camera's frames through at once: the driver's own act, as ever."""
+  d = engaged(mocker, MadsSteeringModeOnBrake.REMAIN_ACTIVE, True)
+  d.step(20, ended=EventNameZP.angleEpsEnded, cruise=True)
+  for i in range(ANGLE_EPS_ENDED_FRAMES - 20):
+    d.step(ended=EventNameZP.angleEpsEnded, brake=press == "brake", cancel=press == "cancel" and i == 0)
+    assert d.camera_blocked() and d.mads.active
+
+
+def test_the_camera_comes_back_afterwards(mocker):
+  d = engaged(mocker, MadsSteeringModeOnBrake.REMAIN_ACTIVE, False)
+  d.step(ended=EventNameZP.angleEpsEndedRestart)
+  d.panda.set_heartbeat_engaged_mads(False)
+  for _ in range(3):
+    d.panda.mads_heartbeat_engaged_check()
+  d.step(ended=EventNameZP.angleEpsEndedRestart)
+  assert not d.camera_blocked()                  # so the check above can fail
 
 
 @pytest.mark.parametrize("cruise,press", itertools.product([False, True], ["cancel", "brake"]))

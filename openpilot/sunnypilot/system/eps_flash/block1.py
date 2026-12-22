@@ -109,6 +109,18 @@ def unnamed(img: bytes) -> list[str]:
   return [f"code at {', '.join(code)}, but F188 is stock's (0x{SWID_AT:05X} is not '+'): not an image for a car"] if code and img[SWID_AT] != 0x2B else []
 
 
+def v6_code(img: bytes) -> bool:
+  """V6 by the image's own bytes, whatever its patch says: its calibration block's mark, in the data and in the code that checks it. Every
+  V6 image has it, those with stock's limits too, and no release before V6 (nor stock)."""
+  return any(img[a:a + 4] == b"C60C" for a in range(0x50000, 0x5FF80, 2))
+
+
+def cal_id_of(img: bytes) -> int | None:
+  """The CAL_ID an angle image will send, from its calibration block (V3 on, or the two releases before the numbering)."""
+  at = next((a for a in (0x4F00C, 0x4EC00) if img[a:a + 4] == b"MZA1"), None)
+  return None if at is None else struct.unpack_from(">i", img, at + 12)[0]
+
+
 def problems(img: bytes, stock: bytes) -> list[str]:
   """What is wrong with img as an image to write over a unit whose own stock dump is stock. Empty: none."""
   img, stock = bytes(img), bytes(stock)

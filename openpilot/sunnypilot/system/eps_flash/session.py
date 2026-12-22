@@ -251,7 +251,7 @@ def finishable(j: dict | None, patches, hardware: bool = True) -> bool:
     return j["direction"] == "flash" and j["target_sha256"] == V52_RESULT_SHA256 and patch_by_result(patches, V52_RESULT_SHA256) is not None
   if is_v6(patches, j["target_sha256"]):
     # never offered, only asked for by command: its own cut update is finished, by the pinned image's exact sha
-    return j["direction"] == "update" and j["target_sha256"] == V6_RESULT_SHA256
+    return j["direction"] == "update" and j["target_sha256"] == v6_pin()
   if V6R.BLOCK_10000 in [*(j.get("open") or []), j.get("erasing")]:
     return False                          # only V6's own flash writes that block: Finish would leave it as the cut left it
   cand, _ = usable_patch(patches, STOCK_SHA256, hardware)
@@ -744,9 +744,14 @@ def _v6(p: dict | None) -> bool:
   return p is not None and _build(p) >= A.V6_BUILD
 
 
+def v6_pin() -> str | None:
+  """The V6 image to write. None while V6 has placeholders, whatever is filled in: every way to a V6 image asks here or in v6_pinned."""
+  return None if R.V6_PLACEHOLDERS else V6_RESULT_SHA256
+
+
 def v6_pinned(sha: str | None) -> bool:
   """A V6 image this code names. The patch file's own checksum says only that the file is whole, not that it is ours."""
-  return sha is not None and sha in (V6_RESULT_SHA256, *V6_EARLIER_SHA256)
+  return sha is not None and not R.V6_PLACEHOLDERS and sha in (V6_RESULT_SHA256, *V6_EARLIER_SHA256)
 
 
 def usable_patch(patches, stock_sha: str, hardware: bool, store: Store | None = None, held_sha: str | None = None,
@@ -764,12 +769,12 @@ def usable_patch(patches, stock_sha: str, hardware: bool, store: Store | None = 
   if rom is not None:
     if rom != "R":
       return None, "V6 has only the raised ROM table (rom R)"
-    if not R.offered(A.V6_BUILD, True):
-      return None, "V6 is not offered here: it needs " + R.V6_TEST_FILE
+    if (why := R.v6_refusal(V6_RESULT_SHA256)) is not None:
+      return None, why
     return _v6_target(patches, stock_sha, hardware, store, held_sha)
   cands = [(path, p) for path, p in patches if p["stock_sha256"] == stock_sha and not _v6(p) and R.offered(_build(p))]
   if hardware:
-    cands = [(path, p) for path, p in cands if not p["test_only"]]
+    cands = [(path, p) for path, p in cands if not p["test_only"] and _build(p) >= 0]      # one without a build is no release
   if not cands:
     return None, "no patch for this image"
   top = max(_build(p) for _, p in cands)
@@ -790,7 +795,7 @@ def _v6_target(patches, stock_sha: str, hardware: bool, store: Store | None, hel
   s, why = qualified_set(store) if store is not None else (None, "no backup")
   if s is None:
     return None, f"V6 is not offered for this car ({why})"
-  cand = patch_by_result(patches, V6_RESULT_SHA256)
+  cand = patch_by_result(patches, v6_pin())
   if cand is None or cand[1]["stock_sha256"] != stock_sha or not _v6(cand[1]) or cand[1].get("rom") != "R" or \
      (hardware and cand[1]["test_only"]):
     return None, "the final V6 image is not on this device"
@@ -1592,7 +1597,7 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
   st = ctx.status
   if direction not in ("flash", "restore", "update"):
     raise Abort(direction)
-  if rom is not None and V6_RESULT_SHA256 is None:
+  if rom is not None and v6_pin() is None:
     raise Abort("this software has no released V6 image yet: nothing changed", reason="v6")
   _check_gates(ctx, VOLTAGE_ERASE_MV)
   if build is not None and (direction, build) not in COMMANDED:
@@ -1610,7 +1615,7 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
     raise Abort("no dump of this unit: back up first", reason="backup")
   if direction in ("flash", "update") and not (resume or recovered):
     # V5.3 does not steer while the EPS reads the car's assist set word as invalid: a warning in the log, never a refusal
-    cand = patch_by_result(ctx.patches, V6_RESULT_SHA256) if rom else usable_patch(ctx.patches, STOCK_SHA256, getattr(ctx.tr, "hardware", True))[0]
+    cand = patch_by_result(ctx.patches, v6_pin()) if rom else usable_patch(ctx.patches, STOCK_SHA256, getattr(ctx.tr, "hardware", True))[0]
     warning = v53_set_warning(ctx.store, cand[1] if cand else None)
     if warning is not None:
       st.line(f"warning: {warning}")
@@ -1732,21 +1737,40 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
 COMMANDED = (("flash", V52_BUILD), ("update", V53_BUILD))      # what a command may name by its build
 
 
+def label_problems(p: dict | None, img: bytes) -> list[str]:
+  """What a patch says about its image, against the image: a build at all, the CAL_ID in the bytes, and a pair of the two that openpilot or
+  the list of releases knows. The build itself stands only in the image's code, at no fixed place: the CAL_ID tells what can be told.
+  Not seen: V5.3's code with V5.2's calibration, named V5.2 (older than V6; V6's code is told by block1.v6_code)."""
+  if p is None or _build(p) < 0:
+    return ["its patch names no build"]
+  cal, pair = B1.cal_id_of(img), (_build(p), p.get("cal_id"))
+  if cal != pair[1]:
+    return [f"its patch says CAL_ID {pair[1]}, the image has {cal}"]
+  if pair not in A.FIRMWARES and pair not in {(r.get("build"), r.get("cal_id")) for r in load_releases()}:
+    return [f"nothing here knows build 0x{pair[0]:02X} with CAL_ID 0x{cal:04X}"]
+  return []
+
+
 def image_guard(ctx: Ctx, tgt: bytes, own_img: bytes, repair: bool = False) -> None:
   """Before any frame that can lead to an erase: what is wrong with the image about to be written, by its bytes, whatever its file is
   called. An image with our code must say so in its F188 (openpilot tells an angle EPS by it); a V6 image is a pinned one, on every
-  way here, and passes block1.problems(). V6 is told by its patch, or by block 0x10000, which only V6 changes. It answers V6_F188 and no
+  way here, and passes block1.problems(). V6 is told by its patch, by block 0x10000, which only V6 changes, or by its code (block1.v6_code): one
+  with stock's limits under another build's name is a V6 image too. It answers V6_F188 and no
   other image does: under the angle image's number openpilot could steer it by torque.
   repair: the image was on this unit before, and no newer rule may leave the unit in its boot."""
   if tgt == own_img:
     return
-  bad, v6 = B1.unnamed(tgt), is_v6(ctx.patches, sha256(tgt)) or tgt[slice(*B1.BLOCK1)] != own_img[slice(*B1.BLOCK1)]
+  bad = B1.unnamed(tgt)
+  v6 = is_v6(ctx.patches, sha256(tgt)) or tgt[slice(*B1.BLOCK1)] != own_img[slice(*B1.BLOCK1)] or B1.v6_code(tgt)
   if not bad and (V.part_number(tgt) == V6_F188) != v6:
     bad.append(f"it answers F188 {V.part_number(tgt)}, " + (f"V6 has {V6_F188}" if v6 else "which only V6 has"))
   if v6 and not v6_pinned(sha256(tgt)):
     bad.append(f"a V6 image this software does not name ({sha256(tgt)[:12]})")
   if is_v6(ctx.patches, sha256(tgt)) and not repair:
     bad += B1.problems(tgt, own_img)
+  if getattr(ctx.tr, "hardware", True) and not repair:
+    p = patch_by_result(ctx.patches, sha256(tgt))
+    bad += label_problems(p[1] if p else None, tgt)
   if bad:
     ctx.status.line("image refused before any erase: " + "; ".join(bad))
     ctx.status.plain("The new firmware failed its checks: nothing changed.")

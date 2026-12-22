@@ -645,7 +645,7 @@ class TestLawSuspectStack:
             for zp in (update(car_events, cs_sp).zp for cs_sp in recs)]
     at = told.index(["angleEpsEnded"])
     assert 199 <= at <= 206 and told[:at] == [[]] * at
-    assert told[at:] == [["angleEpsEnded"]] * 200 + [["angleEpsEndedRestart"]] * (len(told) - at - 200) and len(told) > at + 400
+    assert told[at:] == [["angleEpsEnded"]] * 250 + [["angleEpsEndedRestart"]] * (len(told) - at - 250) and len(told) > at + 400
     assert set(a[at:]) == {None} and set(a[112:at]) == {None if suspect_at is None else "angleEpsLawSuspect"}
 
   def test_a_healthy_drive_has_none(self, monkeypatch):
@@ -733,7 +733,7 @@ class TestEpsEnded:
     for i in range(400):
       events, events_sp = self.frame(car_events, True, upstream if i < 100 else None)
       assert not events.names
-      assert events_sp.zp.has(EventNameZP.angleEpsEnded) is (i < 200) and events_sp.zp.has(EventNameZP.angleEpsEndedRestart) is (i >= 200)
+      assert events_sp.zp.has(EventNameZP.angleEpsEnded) is (i < 250) and events_sp.zp.has(EventNameZP.angleEpsEndedRestart) is (i >= 250)
       assert events_sp.contains(ET.NO_ENTRY) and EngagementEvents(Events(), events_sp).contains(ET.NO_ENTRY)
     # an EPS that never says it (V5.x): upstream's alert as ever
     events, events_sp = self.frame(mazda_events(), False, upstream)

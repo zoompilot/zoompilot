@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from opendbc.car.mazda import angle as A
+from opendbc.car.mazda.unasked_torque import V6_END_FALL
 from openpilot.sunnypilot.system.eps_flash import block1 as B1, checksums, epsflashd, patch as P, release as R, \
   session as S, vbf as V, view
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import APP_M1, APP_STOCK, FakeCcp, assist_ram, \
@@ -76,20 +77,29 @@ def v53_image(stock: bytes) -> bytes:
   return checksums.fix(bytes(b))
 
 
+def pin(monkeypatch, sha: str | None) -> None:
+  """As after the freeze: this software names the image, and the owner's switch file, where a test has one, says the same."""
+  monkeypatch.setattr(R, "V6_PLACEHOLDERS", False)
+  monkeypatch.setattr(S, "V6_RESULT_SHA256", sha)
+  if sha is not None and os.path.isfile(R.V6_TEST_FILE):
+    with open(R.V6_TEST_FILE, "w") as f:
+      f.write(sha + "\n")
+
+
 @pytest.fixture
 def stock(monkeypatch):
   img = v6_stock()
   monkeypatch.setattr(S, "STOCK_SHA256", P.sha256(img))
   monkeypatch.setattr(S, "V53_RESULT_SHA256", P.sha256(v53_image(img)))
-  monkeypatch.setattr(S, "V6_RESULT_SHA256", P.sha256(v6_image(img)))
+  pin(monkeypatch, P.sha256(v6_image(img)))
   return img
 
 
 @pytest.fixture
-def released(monkeypatch, tmp_path):
+def released(stock, monkeypatch, tmp_path):
   """V5.3 released, and the owner's switch file for V6 (release.V6_TEST_FILE) on the device."""
   monkeypatch.setattr(R, "V53_RELEASED", True)
-  (tmp_path / "v6_test").write_text("")
+  (tmp_path / "v6_test").write_text(f"{S.V6_RESULT_SHA256}\n")
   monkeypatch.setattr(R, "V6_TEST_FILE", str(tmp_path / "v6_test"))
 
 
@@ -221,7 +231,7 @@ class TestBlock1Guard:
     bad = checksums.fix(bytes(bad))
     v53 = v53_of(v6_patches(stock))
     pl = [("v53.json", v53), ("bad.json", P.make(stock, bad, "TEST-ONLY bad", build=V6, cal_id=0x6111, rom="R"))]
-    monkeypatch.setattr(S, "V6_RESULT_SHA256", P.sha256(bad))
+    pin(monkeypatch, P.sha256(bad))
     monkeypatch.setattr(S, "identify_full", lambda ctx, listen_s=0.0: {**held(v53), "verified": True})
     from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import Recorder
     r = Recorder()
@@ -357,7 +367,7 @@ class TestChoice:
     car = [(n, {**p, "test_only": False}) for n, p in pl]
     assert self.pick(car, st, v53, hardware=True)[0][1]["name"] == "V6"
     monkeypatch.setattr(S, "V6_RESULT_SHA256", None)                                     # as shipped today
-    assert self.pick(car, st, v53) == gone
+    assert self.pick(car, st, v53) == (None, "V6 is not offered here: this software names no V6 image")
 
   def test_only_rom_r_and_only_with_the_switch(self, tmp_path, stock, released, monkeypatch):
     pl = v6_patches(stock)
@@ -566,4 +576,7 @@ def test_no_v6_ships_while_it_has_placeholders():
     assert len(ours) == 2                 # the patch, and its line in the releases file: without that the page does not know the running unit
     # 0x6222 is what openpilot listed before it read LAW_SUSPECT (0x6B3 SPEED bit 21): an openpilot that would drive this EPS without the
     # driver's warning must not know its calibration. The released ones know no build 0x16 at all
+    # and openpilot means the same image by that CAL_ID (opendbc V6_IMAGE_SHA256)
     assert {p["cal_id"] for p in ours} <= set(A.CAL_IDS_V6) and 0x6222 not in A.CAL_IDS_V6
+    assert {A.V6_IMAGE_SHA256[p["cal_id"]] for p in ours} == {S.V6_RESULT_SHA256}
+    assert V6_END_FALL is not None, "curve missing: openpilot would tell a healthy fall after V6's own end as a fault"

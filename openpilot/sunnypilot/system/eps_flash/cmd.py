@@ -11,8 +11,8 @@ One EPS flash command from a shell (D11 K7), for what the page has no control fo
 The EPS firmware page must be open on the device: it holds the device offroad and sets EpsFlashListen, which the rest
 gate's bus-quiet check needs. The command is refused unless epsflashd's status is fresh (under 2 s old) and no
 operation is running. It writes EpsFlashCommand, prints the status lines until the operation ends, and exits 0 when it
-succeeded. V6 needs /data/eps_flash/v6_test on the device
-(release.V6_TEST_FILE).
+succeeded. V6 needs /data/eps_flash/v6_test on the device, with
+the sha256 of the V6 image in it (release.V6_TEST_FILE).
 """
 import argparse
 import sys

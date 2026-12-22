@@ -11,6 +11,7 @@ number never leaves the comma.
 import itertools
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,6 +19,7 @@ from opendbc.car.mazda import angle as A
 from openpilot.sunnypilot.system.eps_flash import block1 as B1, ccp as C, checksums, epsflashd, patch as P, session as S, \
   uds_flash as U, v6_refusals as V6R, vbf as V, view
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import patched
+from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash_v6 import pin
 from openpilot.sunnypilot.system.eps_flash.tests.v6_car import CAL, V6Car, V6Eps
 
 CHANGE = (0x4C100, b"\x12\x34\x56\x78")          # in our cave
@@ -202,7 +204,7 @@ def test_no_other_journal_finishes_v6(car, change):
 def test_without_a_pinned_image_the_command_is_refused_at_once(car, monkeypatch):
   """As the software ships until the final image exists: a clear sentence, and not one request to the EPS after the page's own read."""
   c = car()
-  monkeypatch.setattr(S, "V6_RESULT_SHA256", None)
+  pin(monkeypatch, None)
   c.page()
   before, sent = c.journal(), []
   c.eps.on_request = sent.append
@@ -278,6 +280,72 @@ def test_a_whole_unit_at_the_limit_is_released(car):
 
 # ------------------------------------------------------------------ an image that does not say what it is
 
+@pytest.mark.parametrize("said", [None, "", "another"])
+def test_a_cut_v6_update_is_finished_whatever_became_of_the_switch_file(car, said):
+  """The file is asked for the start. A unit left in its boot is written to the end, or it has no power steering."""
+  c = car()
+  c.cut_after_write("update", 0x10000)
+  if said is None:
+    os.remove(S.R.V6_TEST_FILE)
+  else:
+    with open(S.R.V6_TEST_FILE, "w") as f:
+      f.write(said)
+  assert "finish" in c.page()[1]
+  S.run_flash(c.ctx(), "update", resume=True)
+  assert c.held() == "v6"
+
+
+@pytest.mark.parametrize("repair", [False, True])
+@pytest.mark.parametrize("letter", [b"C", b"D"])
+@pytest.mark.parametrize("build", [None, 0x14, 0x15, A.V6_BUILD])
+def test_v6_code_with_stocks_limits_is_v6_whatever_its_patch_says(car, build, letter, repair):
+  """As a proof image without the raise (K-S0): block 0x10000 is stock's, so only its code tells it. Copied to the device by hand under an old name."""
+  c = car()
+  img = checksums.fix(patched(c.img["new"], [(V.PN_AT, letter), (0x57BA0, b"C60C"), (0x5B27C, b"C60C")]))
+  assert img[0x10000:0x20000] == c.img["stock"][0x10000:0x20000] and B1.v6_code(img) and not B1.v6_code(c.img["new"]) and not B1.v6_code(c.img["stock"])
+  c.patches.append(P.make(c.img["stock"], img, "V5.2", for_car=True, build=build, cal_id=0xFA90, **({"rom": "R"} if build == A.V6_BUILD else {})))
+  with pytest.raises(S.Abort, match=r"a V6 image this software does not name|answers F188"):
+    S.image_guard(c.ctx(), img, c.img["stock"], repair=repair)
+  assert not c.eps.tried
+
+
+@pytest.mark.parametrize("build,says,has,why", [
+  (0x14, 0xFA90, 0xFA90, None), (0x15, 0x6ADB, 0x6ADB, None), (0x0A, 0xF272, 0xF272, None),
+  (None, 0xFA90, 0xFA90, "names no build"), (0x14, 0xFA90, 0x6ADB, "says CAL_ID 64144, the image has 27355"), (0x14, None, 0xFA90, "says CAL_ID None"),
+  (0x14, 0x6ADB, 0x6ADB, "nothing here knows build 0x14 with CAL_ID 0x6ADB"), (0x14, 0xFA90, None, "the image has None")])
+def test_a_patch_that_says_another_build_or_calibration_is_refused_on_a_car(car, monkeypatch, build, says, has, why):
+  c = car()
+  with open(S.RELEASES) as f:
+    real = json.load(f)["releases"]                    # the simulated car's list is made of its own patches
+  monkeypatch.setattr(S, "load_releases", lambda path=S.RELEASES: real)
+  edits = [(0x37ED7, b"+"), (0x4BB00, b"a cave")] + ([] if has is None else [(0x4F00C, b"MZA1" + bytes(8) + has.to_bytes(4, "big"))])
+  img = checksums.fix(patched(c.img["stock"], edits))
+  c.patches[:] = [P.make(c.img["stock"], img, "x", for_car=True, build=build, cal_id=says)]
+  ctx = c.ctx()
+  ctx.tr = SimpleNamespace(hardware=True)
+  assert (S.usable_patch(ctx.patches, c.sha["stock"], True)[0] is None) is (build is None or not S.R.offered(build))      # without a build not even offered
+  if why is None:
+    S.image_guard(ctx, img, c.img["stock"])
+  else:
+    with pytest.raises(S.Abort, match=why):
+      S.image_guard(ctx, img, c.img["stock"])
+  S.image_guard(ctx, img, c.img["stock"], repair=True)                   # what ran on the unit goes back on, whatever its label
+
+
+def test_the_shipped_patches_say_what_their_images_are():
+  """The real releases, if the stock image is at hand: every label is right, and none of them passes for V6."""
+  path = os.environ.get("EPS_STOCK_IMAGE", "")
+  if not os.path.isfile(path):
+    pytest.skip("EPS_STOCK_IMAGE does not name the stock image")
+  with open(path, "rb") as f:
+    stock = f.read()
+  shipped = S.load_patches(S.PATCH_DIRS[:1])
+  assert len(shipped) >= 8 and not B1.v6_code(stock)
+  for _, p in shipped:
+    img = P.apply(p, stock)
+    assert S.label_problems(p, img) == [] and B1.v6_code(img) is (p["build"] >= A.V6_BUILD), p["name"]
+
+
 @pytest.mark.parametrize("plus", [True, False])
 @pytest.mark.parametrize("name", ["v6", "V5.3", "TEST-ONLY"])
 def test_our_code_with_stocks_part_number_is_refused(car, monkeypatch, plus, name):
@@ -285,7 +353,7 @@ def test_our_code_with_stocks_part_number_is_refused(car, monkeypatch, plus, nam
   img = c.img["v6"] if plus else checksums.fix(patched(c.img["v6"], [(0x37ED7, b"-")]))
   assert (B1.unnamed(img) == []) is plus
   c.patches[-1:] = [P.make(c.img["stock"], img, name, for_car=True, build=A.V6_BUILD, cal_id=0x6222, rom="R")]
-  monkeypatch.setattr(S, "V6_RESULT_SHA256", P.sha256(img))
+  pin(monkeypatch, P.sha256(img))
   monkeypatch.setattr(S, "v6_change_outside", lambda *a: None)
   if plus:
     S.run_flash(c.ctx(), "update", rom="R")
@@ -495,7 +563,7 @@ def test_v6_and_only_v6_answers_v6s_part_number(car, monkeypatch, repair):
   c = car()
   assert V.part_number(c.img["v6"]) == S.V6_F188 == "KSD5+3210X+D+00" and V.part_number(c.img["new"]) == S.ANGLE_F188
   named_c, named_d = (checksums.fix(patched(c.img[n], [(V.PN_AT, letter)])) for n, letter in (("v6", b"C"), ("new", b"D")))
-  monkeypatch.setattr(S, "V6_RESULT_SHA256", P.sha256(named_c))          # even pinned
+  pin(monkeypatch, P.sha256(named_c))          # even pinned
   with pytest.raises(S.Abort, match="answers F188 KSD5.3210X.C.00, V6 has KSD5.3210X.D.00"):
     S.image_guard(c.ctx(), named_c, c.img["stock"], repair=repair)
   with pytest.raises(S.Abort, match="which only V6 has"):

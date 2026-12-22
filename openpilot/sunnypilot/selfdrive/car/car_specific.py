@@ -48,9 +48,9 @@ ANGLE_EPS_PERMANENT_EVENTS = {
   AngleEpsCause.angleModeOff: EventNameZP.angleEpsAngleModeOff,
 }
 LawWarning = custom.CarStateZP.AngleEps.LawWarning
-# From the EPS's own end of steering: longer than any healthy fall of its torque, and long enough to read. What is left after a healthy fall is
+# From V6's own end of steering: longer than any healthy fall of its torque (2.0 s at most by its design), and long enough to read. What is left after it is
 # angleEpsUnaskedTorque's to tell. Only then does openpilot end lateral (mads.py): until then its STANDBY keeps the camera's frames off the EPS
-ANGLE_EPS_ENDED_FRAMES = 200
+ANGLE_EPS_ENDED_FRAMES = round(2.5 / DT_CTRL)
 
 LAW_WARNING_EVENTS = {
   LawWarning.takeControl: EventNameZP.angleEpsLawSuspect,
