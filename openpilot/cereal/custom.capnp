@@ -662,6 +662,8 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     angleEpsLawSuspectHeld @28;
     angleEpsLawSuspectHolding @29;
     angleEpsLawSuspectRestart @30;
+    angleEpsUnaskedTorque @31;
+    angleEpsUnaskedTorqueRestart @32;
   }
 }
 
@@ -794,6 +796,10 @@ struct CarStateZP @0xc879af11c43cb400 {
     lawSuspect @47 :Bool;
     lawFault @48 :Bool;
     lawWarning @49 :LawWarning;
+    # any build: 0x241 shows steering torque though for 0.9 s nobody asked for any, neither openpilot nor the car's own lane keeping (opendbc
+    # unasked_torque.py). Until it is gone; Seen: for the rest of the drive, and refuses a new engagement.
+    unaskedTorque @50 :Bool;
+    unaskedTorqueSeen @51 :Bool;
 
     enum LawWarning {
       off @0;

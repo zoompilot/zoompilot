@@ -699,3 +699,36 @@ class TestLawSuspect:
                      SimpleNamespace(angle_sender=SimpleNamespace(cause=0, lat_active=steers)))
       a = cs_sp.zoompilot.angleEps
       assert a.lawSuspect and not a.lawFault and a.lawWarning == ("takeControl" if steers else "off")
+
+
+class TestUnaskedTorque:
+  """The EPS gives steering torque that nobody asked for: the driver is told whether openpilot is engaged or not, and nothing engages again."""
+
+  @staticmethod
+  def events(on, seen):
+    cs_sp = car_state_sp()
+    fb = SimpleNamespace(cause=0, reason=0)
+    fill_angle_eps(cs_sp.zoompilot.angleEps, SimpleNamespace(angle_eps=True, angle_fb=fb, unasked_torque=SimpleNamespace(on=on, seen=seen)),
+                   SimpleNamespace(angle_sender=SimpleNamespace(cause=0)))
+    return update(mazda_events(), cs_sp)
+
+  @pytest.mark.parametrize("on,seen", [(False, False), (True, True), (False, True)])
+  def test_the_events(self, on, seen):
+    from openpilot.selfdrive.selfdrived.events import ET
+    from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import EngagementEvents
+    events_sp = self.events(on, seen)
+    assert events_sp.zp.has(EventNameZP.angleEpsUnaskedTorque) is on
+    assert events_sp.zp.has(EventNameZP.angleEpsUnaskedTorqueRestart) is seen
+    assert events_sp.contains(ET.NO_ENTRY) is seen and EngagementEvents(Events(), events_sp).contains(ET.NO_ENTRY) is seen
+
+  def test_what_the_driver_gets_engaged_or_not(self):
+    from openpilot.selfdrive.selfdrived.events import ET, Priority
+    told, after = (EVENTS_ZP[e] for e in (EventNameZP.angleEpsUnaskedTorque, EventNameZP.angleEpsUnaskedTorqueRestart))
+    assert set(told) == {ET.PERMANENT} and set(after) == {ET.PERMANENT, ET.NO_ENTRY}       # permanent: shown in every state, and ends nothing
+    a = told[ET.PERMANENT]
+    assert (a.alert_text_1, a.alert_text_2) == ("HOLD THE WHEEL", "Steering fault, stop the car") and a.creation_delay == 0.
+    assert a.audible_alert == log.SelfdriveState.AudibleAlert.warningImmediateSystem and a.priority == Priority.HIGHEST
+    zp = self.events(True, True).zp
+    for types in ([ET.PERMANENT], [ET.PERMANENT, ET.WARNING, ET.ENABLE]):
+      alerts = zp.create_alerts(types, [None] * 6)
+      assert max(alerts, key=lambda x: x.priority).alert_text_1 == "HOLD THE WHEEL"

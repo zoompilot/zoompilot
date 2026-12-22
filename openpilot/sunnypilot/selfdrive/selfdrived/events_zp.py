@@ -357,6 +357,19 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.PERMANENT: NormalPermanentAlert("Steering Suspect", "Restart the car to use openpilot", priority=Priority.MID),
   },
 
+  # The EPS gives steering torque that nobody asked for. Openpilot can end nothing here, engaged or not: hold it, and stop
+  EventNameZP.angleEpsUnaskedTorque: {
+    ET.PERMANENT: Alert(
+      "HOLD THE WHEEL",
+      "Steering fault, stop the car",
+      AlertStatus.critical, AlertSize.full,
+      Priority.HIGHEST, VisualAlert.steerRequired, log.SelfdriveState.AudibleAlert.warningImmediateSystem, .2),
+  },
+  EventNameZP.angleEpsUnaskedTorqueRestart: {
+    ET.NO_ENTRY: NoEntryAlert("Restart the Car"),
+    ET.PERMANENT: NormalPermanentAlert("Steering Fault", "Restart the car to use openpilot", priority=Priority.MID),
+  },
+
   # Set Speed Assist switched, from the distance button or the UI (selfdrived_zp)
   EventNameZP.speedAssistSwitched: {
     ET.WARNING: speed_assist_switched_alert,
@@ -406,7 +419,8 @@ class EventsZP(EventsBase):
 # Ours that end or refuse an engagement, as an upstream event of the same type does. The rest only word alerts
 # (and steer MADS): a no-entry of theirs must not keep openpilot from engaging. For disable and no-entry types
 # only: onroadEvents carries upstream's events alone, so an override of ours would reach nothing that reads it.
-ENGAGEMENT_EVENTS_ZP = (EventNameZP.raceLost, EventNameZP.raceOff, EventNameZP.angleEpsLawSuspectRestart)
+ENGAGEMENT_EVENTS_ZP = (EventNameZP.raceLost, EventNameZP.raceOff, EventNameZP.angleEpsLawSuspectRestart,
+                        EventNameZP.angleEpsUnaskedTorqueRestart)
 
 
 class EngagementEvents:

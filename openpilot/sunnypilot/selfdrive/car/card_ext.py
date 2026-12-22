@@ -87,6 +87,8 @@ def fill_angle_eps(angle_eps, car_state, controller) -> None:
   angle_eps.lawSuspect, angle_eps.lawFault = bool(getattr(fb, "law_suspect", False)), bool(getattr(fb, "law_fault", False))
   if getattr(sender, "lat_active", False):
     angle_eps.lawWarning = int(getattr(car_state, "angle_law_warning", 0))
+  if unasked := getattr(car_state, "unasked_torque", None):
+    angle_eps.unaskedTorque, angle_eps.unaskedTorqueSeen = unasked.on, unasked.seen
   watch = getattr(car_state, "angle_watch", None)
   if watch is None or not getattr(watch, "enabled", False):
     return

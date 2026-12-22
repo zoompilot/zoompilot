@@ -186,6 +186,8 @@ class CarSpecificEventsSP:
     - the EPS re-initialising its own state (stateFault): once per occurrence;
     - the EPS suspecting its own steering law while it goes on steering (V6): the driver has to take over. Nothing here ends
       steering; once steering is off, by whatever, openpilot does not engage again until the car is restarted.
+    - the EPS giving steering torque that nobody asked for, openpilot engaged or not: the driver has to hold the wheel and stop, and
+      openpilot does not engage again until the car is restarted.
     A call gap (callGap) is logged in CarStateZP only. All of them are keyed on causes that the
     stock LKAS gate (a stop, its 3 s re-arm, a driver override) does not produce."""
     angle_eps = CS_SP.zoompilot.angleEps
@@ -199,6 +201,11 @@ class CarSpecificEventsSP:
       events_sp.zp.add(LAW_WARNING_EVENTS[angle_eps.lawWarning.raw])
     if angle_eps.lawSuspect or angle_eps.lawFault:
       events_sp.zp.add(EventNameZP.angleEpsLawSuspectRestart)
+
+    if angle_eps.unaskedTorque:
+      events_sp.zp.add(EventNameZP.angleEpsUnaskedTorque)
+    if angle_eps.unaskedTorqueSeen:
+      events_sp.zp.add(EventNameZP.angleEpsUnaskedTorqueRestart)
 
     # the sender's cause holds from a DRIVE ending until DRIVE resumes: a new one is an edge
     new_cause = cause != self.angle_cause_prev
