@@ -20,6 +20,7 @@ from collections.abc import Callable
 from opendbc.car.structs import car
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.sunnypilot.system.eps_flash import view
+from openpilot.sunnypilot.system.eps_flash.page import stamp
 from openpilot.system.ui.lib.application import gui_app
 
 COMMAND, STATUS = "EpsFlashCommand", "EpsFlashStatus"
@@ -93,8 +94,9 @@ class EpsFlashController:
         # a backup can outlast the timeout: count it from the end of the job, not the opening of the page
         device.set_override_interactive_timeout(self.SCREEN_TIMEOUT_S)
 
-  def command(self, cmd: str):
-    self._send({"cmd": cmd, "id": next(_ids)})
+  def command(self, cmd: str, parked: bool = False):
+    """parked: the driver confirmed the page's question (view.ask_parked), for this one operation."""
+    self._send({"cmd": cmd, "id": next(_ids), **stamp(), **({"parked": True} if parked else {})})
 
   def poll(self) -> bool:
     """Read EpsFlashStatus at most every REFRESH_S; True when it was read."""

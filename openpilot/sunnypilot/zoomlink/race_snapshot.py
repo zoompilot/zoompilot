@@ -31,7 +31,9 @@ OURS_SRC = 128
 ECHO_SCALE = 0.0315            # CRZ_EVENTS.ACCEL_CMD_ECHO (0.0315, -4)
 BEFORE_NS = 5_000_000_000
 AFTER_NS = 1_000_000_000
-RACE_FAULTS = ("accFaulted",)  # the race lost the PCM's command (Mazda carstate.update_race)
+# The race lost the PCM's command (Mazda carstate.update_race): raceLost, or raceOff for the loss that ended its
+# trial. accFaulted is the PCM's own inhibit.
+RACE_FAULTS = ("accFaulted", "raceLost", "raceOff")
 RADAR_ENDED = "radarEndedCruise"  # the radar ended cruise on its own (below): reported with the race's faults
 PEDAL_CLEAR_S = 1.0            # no pedal this long before it, or the driver ended cruise
 MAX_SNAPSHOTS = 3

@@ -333,7 +333,11 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LiveTorqueCarParams", {PERSISTENT, BYTES}},  // the CarParams LiveTorqueParameters was written under (torqued keys its restore on it)
     {"LiveTorqueParametersSP", {PERSISTENT | DONT_LOG, BYTES}},
     {"MazdaEpsAngleMode", {PERSISTENT | BACKUP, BOOL, "1"}},  // angle EPS: steer by angle (1) or by torque as on stock (0), read at car start
-    {"MazdaRadarMode", {PERSISTENT | BACKUP, INT, "0"}},  // alpha long: silence the radar over UDS (0) or race it (1), read at car start
+    // How longitudinal takes a Mazda, read at car start (opendbc sunnypilot/car/mazda/long_mode.py)
+    {"MazdaAlphaLong", {PERSISTENT | BACKUP, INT}},  // a radar race platform held on the alpha long interface: 1 set up so before, 2 the race failed here; unset until params_migration has looked
+    {"MazdaRaceTrial", {PERSISTENT, JSON}},  // the car's first drives under the radar race: distance and races lost (race_trial.py)
+    {"MazdaRadarMode", {PERSISTENT | BACKUP, INT, "0"}},  // alpha long: silence the radar over UDS (0) or race it (1)
+    {"MazdaStockCruise", {PERSISTENT | BACKUP, BOOL, "0"}},  // a radar race platform: the car's own MRCC instead of openpilot longitudinal
     {"MazdaTjaButton", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"ModelManager_CarryOver", {PERSISTENT, JSON}},  // model picks waiting to be re-queued after a selector bump (models/default_bootstrap.py)
     {"OffroadModeRequested", {CLEAR_ON_MANAGER_START, BOOL}},

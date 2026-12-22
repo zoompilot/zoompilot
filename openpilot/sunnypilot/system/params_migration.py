@@ -84,6 +84,29 @@ def _migrate_tesla_mads_screen_button(_params):
     cloudlog.exception(f"Error migrating TeslaMadsScreenButton: {e}")
 
 
+def _migrate_mazda_longitudinal(_params):
+  # Mazda's radar race platforms run openpilot longitudinal by default, with no alpha switch. A device that has
+  # already been in a Mazda keeps what it had: the car's own cruise where the alpha switch was off, the alpha
+  # interface where it was on with the radar teardown. (On with the race is what the default is.) Written once, so
+  # a fresh install's first drive is not taken for an old setup at the next boot.
+  try:
+    from opendbc.sunnypilot.car.mazda.long_mode import HOLD_KEPT, HOLD_NONE, HOLD_PARAM, RADAR_MODE_PARAM, RADAR_MODE_RACE, \
+      STOCK_CRUISE_PARAM  # lazy: avoids heavy import at module level
+    if _params.get(HOLD_PARAM) is not None:
+      return
+
+    hold = HOLD_NONE
+    if _resolve_brand(_params) == "mazda":
+      if not _params.get_bool("AlphaLongitudinalEnabled"):
+        _params.put_bool(STOCK_CRUISE_PARAM, True, block=True)
+      elif _params.get(RADAR_MODE_PARAM, return_default=True) != RADAR_MODE_RACE:
+        hold = HOLD_KEPT
+    _params.put(HOLD_PARAM, hold, block=True)
+    cloudlog.info(f"params_migration: {HOLD_PARAM} seeded {hold}, {STOCK_CRUISE_PARAM} {_params.get_bool(STOCK_CRUISE_PARAM)}")
+  except Exception as e:
+    cloudlog.exception(f"Error migrating Mazda longitudinal: {e}")
+
+
 def _migrate_model_bundle_slots(_params):
   # Pre-split, a chestnut user's big-model selection lived in the single
   # ActiveBundle. Seed both slots; validation drops whichever does not match
@@ -139,6 +162,9 @@ def run_migration(_params):
 
   # seed TeslaMadsScreenButton for existing Tesla installs
   _migrate_tesla_mads_screen_button(_params)
+
+  # keep an existing Mazda install on the longitudinal setup it had
+  _migrate_mazda_longitudinal(_params)
 
   # seed the chestnut model slot from the pre-split single slot
   _migrate_model_bundle_slots(_params)

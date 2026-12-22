@@ -1,3 +1,10 @@
+zoompilot v2026.12.21
+=====================
+* Mazda angle steering EPS firmware (experimental)
+  * Restore stock can rescue an EPS that refuses part of a flash.
+  * Updating and restoring are faster.
+  * Steering stays off if the EPS has angle firmware openpilot doesn't recognize.
+
 zoompilot v2026.12.20
 =====================
 * Mazda angle mode (experimental): less drift in highway curves (refit steer ratio).

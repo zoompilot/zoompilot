@@ -120,6 +120,11 @@ def test_opening_reads_and_an_erase_waits_for_its_dialog(stack, params):
     assert [c["cmd"] for c in sent] == ["identify", "install"]
     layout._on_action("backup")
     assert [c["cmd"] for c in sent] == ["identify", "install", "backup"], "a backup erases nothing: no dialog"
+    layout._ctl.status = STATES["unfinished_ask_parked"]
+    layout._on_action("restore_stock")
+    layout._ctl.status = STATES["unfinished"]
+    stack.get_active_widget()._confirm_button_callback()
+    assert sent[-1]["parked"] is True and "parked" not in sent[1], "the answer to the question that was on the screen"
   finally:
     layout.hide_event()
 

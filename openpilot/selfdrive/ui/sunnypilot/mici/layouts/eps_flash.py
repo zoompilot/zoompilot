@@ -200,7 +200,8 @@ class EpsFlashLayoutMici(NavScroller):
   def _on_action(self, a: str):
     if a in view.SLIDER:
       # the one confirmation of an erase: the red slider
-      gui_app.push_widget(BigConfirmationDialog(view.SLIDER[a], _warning_icon(), lambda: self._ctl.command(a), red=True))
+      st, asked = self._ctl.status, view.ask_parked(self._ctl.status)
+      gui_app.push_widget(BigConfirmationDialog(view.slider(a, st), _warning_icon(), lambda: self._ctl.command(a, parked=asked), red=True))
     elif a == "log":
       gui_app.push_widget(LogPage(self._ctl.status))
     else:

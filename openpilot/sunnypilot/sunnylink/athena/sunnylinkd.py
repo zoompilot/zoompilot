@@ -96,6 +96,7 @@ PLAIN_TEXT_PARAMS = {"OsmLocationTitle"}
 # device's own toggles do, never while engaged, and onroad a change cycles the onroad state
 ONROAD_CYCLE_PARAMS = {
   "AlphaLongitudinalEnabled",
+  "MazdaStockCruise",
   "OpenpilotEnabledToggle",
   "RecordAudio",
   "RecordFront",

@@ -23,10 +23,11 @@ import re
 import time
 from typing import NamedTuple
 
-from openpilot.sunnypilot.system.eps_flash.session import STOCK_F188, load_releases
+from openpilot.sunnypilot.system.eps_flash.session import KIT_NAMES, NEWER_OPEN, PART, STOCK_F188, closed, load_releases
 
 TITLES = {
   "backup": "back up",
+  "check": "check eps",
   "install": "install angle firmware",
   "update": "update",
   "finish": "finish install",
@@ -38,12 +39,19 @@ ACTIONS = tuple(TITLES)
 
 # the one confirmation of an erasing action: the mici slider
 SLIDER = {"install": "slide to install", "update": "slide to update", "restore_stock": "slide to restore",
-          "finish": "slide to install"}
+          "finish": "slide to install", "check": "slide to check"}
 # the same confirmation on the tizi, which has no slider: a dialog with the action as its red button
 _ERASE = "The EPS is erased and rewritten. Keep the ignition on until it is done."
 CONFIRM = {"install": f"Install the angle firmware? {_ERASE}", "update": f"Update the angle firmware? {_ERASE}",
            "restore_stock": f"Restore the stock firmware? {_ERASE}",
-           "finish": "Finish the install? The EPS is written again. Keep the ignition on until it is done."}
+           "finish": "Finish the install? The EPS is written again. Keep the ignition on until it is done.",
+           "check": "Check the EPS? Park the car. Do not start the engine or move the car: steering assist is off for about " +
+                    "10 seconds. Nothing is erased."}
+
+# on the card with the check button (the mici's slider has no room for more)
+BACKUP_FIRST = "Back up this EPS: the read shows what it holds."
+OTHER_F188 = "Not firmware this comma knows. Back up, then send us the log."
+CHECK_FIRST = "Stay parked, engine off: check eps stops steering assist for 10 s."
 
 LINE_MAX = 26      # characters on one line of a mici card at its font; longer text drops words, never shrinks
 
@@ -52,11 +60,14 @@ LINE_MAX = 26      # characters on one line of a mici card at its font; longer t
 # it fixes the gate at once, and keeps the comma up through a rest.
 TEXT_BUDGET = 66        # characters a 3-line detail holds at the mici's 32 pt, with room for word wrap
 LOW_BATTERY_V = 12.0    # under this, the comma may shut down while the car rests (power_monitoring: 11.8 V)
-GATE_TEXT = (("key refused", "Ignition off for 10 min, then try again."),
+GATE_TEXT = (("storage full", "The comma's storage is full. Delete drives, then try again."),
+             ("car moving", "Stop the car and shift to park."),
+             ("key refused", "Ignition off for 10 min, then try again."),
              ("car not read", "Start the car once with the comma connected."),
              ("onroad", "Wait: going offroad."), ("controls running", "Wait: going offroad."),
              ("engine running: switch the engine", "Switch the engine off."),
              ("engine running", "Switch the engine off, then wait 4 min."),
+             ("erase refused", "Ignition off for 10 s, then on, then try again."),
              ("ignition off", "Press START twice, no brake, for ignition on."),
              ("no engine signal", "Wait: reading the engine."),
              ("engine off: start", "Start the engine, or charge the battery."),
@@ -68,20 +79,43 @@ BACKUP_TIME = "Start the engine, then back up. About 17 min."   # one code read 
 
 RUNNING = {"identify": "Reading EPS", "backup": "Backing up", "install": "Installing", "update": "Updating",
            "finish": "Installing",
-           "restore_stock": "Restoring"}
+           "restore_stock": "Restoring", "check": "Checking EPS"}
 # the camera latches an LKAS fault while the EPS is in its boot, and other modules log it as missing: a restart
 # clears the dash
 RESTART = "Ignition off and on to clear the dash."
-WINDOW = "Ignition off 5 s, then on."
 DONE = {"backup": ("Backed up", "Copy the backup off the comma."), "install": ("Installed", RESTART),
-        "update": ("Updated", RESTART), "finish": ("Installed", RESTART), "restore_stock": ("Restored", RESTART)}
+        "update": ("Updated", RESTART), "finish": ("Installed", RESTART), "restore_stock": ("Restored", RESTART),
+        "check": ("Checked", RESTART)}
 
 STALE_S = 3.0        # a status older than this: the flasher is not running
 START_GRACE_S = 6.0  # no status at all this long after the page opened: the flasher is not running
 
+NO_DUMP = "No backup of this EPS on the comma. Copy it back, or ask us."
+NO_RELEASE = "This version has no release for this EPS."
+PART_CARD = "Started by a newer version or another project. Put that version back."      # session.NEWER, for the card
+# session.FOREIGN, cut to the card's three lines; the log page has the whole sentence
+FOREIGN_CARD = "Another project's firmware. Restore stock with its software first."
 # why an operation (or a read) stopped, as (title, line)
 REASONS = {"key": ("Key refused", "Ignition off for 10 min, then try again."),
            "programming": ("EPS not ready", "Engine off 4 min, then ignition off and on."),
+           "moving": ("Car moving", "Stop the car and shift to park, then try again."),
+           "speed": ("No speed signal", "No speed on the car's bus. Ignition off and on, then try again."),
+           "unknown": ("Unknown firmware", FOREIGN_CARD),
+           "part": ("Unknown part", PART_CARD),
+           "unlisted": ("Unknown firmware", "openpilot will not steer with this EPS firmware. Send us the log."),
+           "other": ("Unknown firmware", "A stock version we do not know. Send us the log."),
+           "worn": ("Erase limit", "A part has reached its erase limit. Send us the log."),
+           "rest": ("Key refused", "Ignition off for 10 min, then try again."),
+           "read": ("Read failed", "Nothing was written. Ignition off and on, then try again."),
+           "storage": ("Storage error", "The comma cannot save files. Free space or restart it, then try again."),
+           "backup": ("No stock backup", "No stock backup of this EPS on the comma."),
+           "refused": ("Stopped", "A part refused its erase: only restore stock is open."),
+           "session": ("Stopped", "Ignition off for 10 s, then on, then try again."),
+           "finish": ("Cannot finish", "The EPS holds something else. Tap restore stock."),
+           "content": ("Not stock", "This EPS does not hold the stock image. Back up again."),
+           "changed": ("Stopped", "The EPS is not as it was read. Look again, then choose."),
+           "silent": ("No EPS answer", "Ignition on, then try again."),
+           "no_release": ("No release", NO_RELEASE),
            "panda": ("Panda not ready", "Restart the comma."),
            "vin": ("Car not read yet", "Start the car once with the comma connected.")}
 MARK = {"done": "ok", "fail": "failed", "todo": ""}
@@ -133,25 +167,26 @@ def _release_names() -> tuple[dict, dict]:
   # the numbered releases (V3 on); the first two, from before the numbering, keep "build 0A" / "build 0C"
   rel = [r for r in load_releases() if re.fullmatch(r"V\d+(\.\d+)*", r.get("name") or "")]
   return ({r["result_sha256"]: r["name"] for r in rel if r.get("result_sha256")},
-          {r["build"]: r["name"] for r in rel if isinstance(r.get("build"), int)})
+          {(r["build"], r["cal_id"]): r["name"] for r in rel if isinstance(r.get("build"), int) and r.get("cal_id") is not None})
 
 
-def release_name(sha: str | None = None, build: int | None = None) -> str | None:
-  """The release's own name (V5.1), as the releases list and the patch files call it."""
-  by_sha, by_build = _release_names()
-  return by_sha.get(sha or "") or (by_build.get(build) if isinstance(build, int) else None)
+def release_name(sha: str | None = None, build: int | None = None, cal_id: int | None = None) -> str | None:
+  """The release's own name (V5.1), as the releases list and the patch files call it. Never by its build number alone:
+  others' images reuse ours."""
+  by_sha, by_pair = _release_names()
+  return by_sha.get(sha or "") or by_pair.get((build, cal_id))
 
 
 def angle_line(st: dict) -> str:
   """'V5, update to V5.1': the release the unit holds, and the newer one offered."""
   i = _ident(st)
   o = st.get("offers") or {}
-  now = release_name(i.get("result_sha256"), i.get("build"))
+  now = release_name(i.get("result_sha256"), i.get("build"), i.get("cal_id"))
   line = now or (f"build {i['build']:02X}" if isinstance(i.get("build"), int) else short(i.get("image") or ""))
   if o.get("update"):
     patch = o.get("patch") or {}
     to = o.get("update_to")
-    to = release_name(patch.get("result_sha256"), to) or (f"{to:02X}" if isinstance(to, int) else None)
+    to = release_name(patch.get("result_sha256"), to, patch.get("cal_id")) or (f"{to:02X}" if isinstance(to, int) else None)
     line = short(f"{line}, update to {to}" if to else f"{line}, update available")
   return line
 
@@ -200,6 +235,85 @@ def stale(st: dict | None, now: float, opened: float) -> bool:
   return isinstance(t, (int, float)) and now - t > STALE_S
 
 
+def _stuck(st: dict) -> tuple[str, str] | None:
+  """The recovery ran out of tries, or no image fits (session.repair_changed). The button stays for another try."""
+  j = st.get("journal") or {}
+  stuck = [a for a in j.get("stuck") or [] if a in KIT_NAMES]
+  if firmware(st) != "unfinished" or not stuck:
+    return None
+  return "No steering assist", f"{_parts(stuck)} of the EPS will not erase. Send us the log."
+
+
+def _limit(st: dict) -> tuple[str, str] | None:
+  """A part of a running EPS reached the kit's erase limit, and nothing else is left to do about it."""
+  o, fw = st.get("offers") or {}, firmware(st)
+  if not o.get("worn") or o.get("no_dump") or fw not in ("stock", "angle") or any(o.get(k) for k in ("flash", "update", "restore", "check")):
+    return None
+  return ("Stock firmware" if fw == "stock" else "Angle firmware"), f"The EPS works. {_reached(o['worn'])}: no more changes."
+
+
+def _reached(worn) -> str:
+  n = [str(PART[a]) for a in sorted(worn)]
+  return f"Part {n[0]} has reached its erase limit" if len(n) == 1 else f"Parts {', '.join(n[:-1])} and {n[-1]} have reached the erase limit"
+
+
+def _no_restore(st: dict) -> str:
+  """Why a release that runs cannot go back to stock, or "": the button is not there then."""
+  o = st.get("offers") or {}
+  if o.get("restore") or not o:
+    return ""
+  return "No stock backup here: no update, no restore." if o.get("no_dump") else f"{_reached(o['worn'])}: no restore." if o.get("worn") else ""
+
+
+def _way_on(st: dict) -> bool:
+  return any(a != "log" for a, _ in buttons(st))
+
+
+def _parts(blocks) -> str:
+  n = sorted(PART[a] for x in blocks if (a := int(x, 16)) in PART)
+  return f"Part {' and '.join(map(str, n))}" if n else ""
+
+
+def _marked(st: dict) -> str | None:
+  """The part that refused its erase on a unit that runs again (session.closed): the next erase may fail too."""
+  j = st.get("journal") or {}
+  ours = [a for a in j.get("refused") or {} if a in KIT_NAMES]
+  if not (ours or (j.get("locked") and "refused" not in j)) or firmware(st) not in ("stock", "angle"):      # an older kit names no block
+    return None
+  return _parts(ours) if len(ours) == 1 else "A part"
+
+
+def _warning(part: str, barred: bool) -> str:
+  """On the card, for both screens: what the next erase may cost. No promise that a restore works after it: a block can
+  refuse for good."""
+  if barred:
+    return f"{part} refused: no updates. A restore could leave the car without power steering."
+  return f"{part} refused an erase. Trying again could leave the car without power steering."
+
+
+def ask_parked(st: dict | None) -> bool:
+  """The driver has to say that the car is parked with the engine off: the EPS sits in its boot and nothing else can."""
+  return bool((st or {}).get("ask_parked"))
+
+
+def slider(action: str, st: dict | None) -> str:
+  """The mici's confirmation; two lines fit beside its handle."""
+  if ask_parked(st):
+    return "slide if parked,\nengine off"
+  return "may stop power\nsteering: slide" if _marked(st or {}) and action not in ("finish", "check") else SLIDER[action]
+
+
+def confirm(action: str, st: dict | None) -> str:
+  """The question before an erase."""
+  if ask_parked(st):
+    return f"Is the car parked with the engine off? The comma cannot read it from this car. {CONFIRM[action]}"
+  part = _marked(st or {}) if action not in ("finish", "check") else None
+  if part is None:
+    return CONFIRM[action]
+  return (f"{part} of this EPS refused an erase before. Trying again could leave the car without power steering. If it does: ignition " +
+          f"off and on, then restore stock. If that fails, send us the log. {CONFIRM[action]}")
+
+
 def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
   """The one status card: (title, line)."""
   if is_stale:
@@ -215,12 +329,11 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
     pct = int(st.get("pct") or 0)
     if action == "identify":
       return title, ""
-    if st.get("window"):
-      # recovery: the boot answers only from its start-up window, right after the ignition comes on
-      return title, WINDOW
     if action == "backup":
       left = _min_left(st.get("eta_s"))
       return title, f"{pct}%, {left}" if left else f"{pct}%"
+    if action == "check":
+      return title, "No steering assist. Do not start the engine or move the car."
     return title, f"{pct}%. Keep the ignition on."
   if state == "failed" and reason == "gate":
     # stopped by a check right before the erase (the battery dipped): nothing changed
@@ -234,15 +347,29 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
     return "Can't read EPS", short((st.get("result") or {}).get("msg") or "")
   if st.get("key_refused") and firmware(st) in ("stock", "angle", "unfinished"):
     return REASONS["key"]
-  if action != "identify" and state == "fatal":
-    j = st.get("journal") or {}
-    then = "restore stock" if j.get("lock_refusal") or j.get("direction") == "restore" or \
-      (st.get("offers") or {}).get("recover") else "finish install"
+  if (limit := _limit(st)) is not None:
+    return limit
+  blocked = (st.get("offers") or {}).get("blocked")
+  if firmware(st) == "unfinished" and (st.get("offers") or {}).get("no_dump"):
+    return "No steering assist", NO_DUMP
+  if firmware(st) == "unfinished" and blocked in REASONS:
+    return "No steering assist", REASONS[blocked][1]
+  if (stuck := _stuck(st)) is not None:
+    return stuck
+  if action != "identify" and state == "fatal" and _way_on(st):
+    if firmware(st) != "unfinished" and (st.get("offers") or {}).get("check"):
+      return "Stopped", CHECK_FIRST            # it stopped after the last write: the EPS runs
+    then = "finish install" if (st.get("offers") or {}).get("resume") else "restore stock"
     return "Stopped", f"Ignition off and on, then {then}."
-  if action != "identify" and state == "failed":
+  if action != "identify" and state == "failed" and _way_on(st):
     return "Stopped", "Nothing changed. Try again."
   if action == "restore_stock" and state == "done" and _ident(st).get("modified"):
-    return "Kept old firmware", "A block refused its erase."     # repair could only complete the old release
+    # the recovery could only complete an angle release, or did with the fewest erases
+    part = _marked({**st, "identity": {**_ident(st), "recognized": True}})
+    return "Stock not restored", (f"The EPS works. {part} of it would not erase." if part else
+                                  "The EPS works, on angle firmware." + (" You can try again." if _way_on(st) else ""))
+  if action not in ("identify", "check") and state == "done" and action in DONE and (st.get("offers") or {}).get("check"):
+    return DONE[action][0], CHECK_FIRST          # it runs; the end check did not (session._may_read_again)
   if action != "identify" and state == "done" and action in DONE:
     if action == "backup":
       # the next step is the install: say what it needs (engine off, a charger) before the reminder
@@ -251,21 +378,55 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
   fw = firmware(st)
   gate = gate_text(_primary_gates(st))
   if fw == "unfinished":
+    o = st.get("offers") or {}
+    if o.get("no_finish") and not gate:
+      return "Flash unfinished", "This version cannot finish it. Restore stock."
+    if ask_parked(st) and not gate:
+      return "Flash unfinished", "No engine signal. Go on only if parked with the engine off."
     return "Flash unfinished", gate or "No steering assist until it is finished."
+  part, o = _marked(st), st.get("offers") or {}
+  if (st.get("journal") or {}).get("newer_open") and part and (o.get("flash") or o.get("update") or o.get("restore")) and not gate and not o.get("check"):
+    return "Newer flash open", _warning(part, False)          # the warning goes first; the title keeps the note
+  if (st.get("journal") or {}).get("newer_open") and fw in ("stock", "angle") and not gate and not o.get("check"):
+    return "Stock firmware" if fw == "stock" else "Angle firmware", NEWER_OPEN
   if fw == "angle":
+    if o.get("check") and not gate:
+      return "Angle locked", CHECK_FIRST
+    if o.get("backup_first"):
+      return "Angle locked", gate_text(st.get("gates_backup")) or (REASONS[blocked][1] if blocked in REASONS else BACKUP_FIRST)
+    if (why := _no_restore(st)) and not gate:
+      return "Angle firmware", f"{angle_line(st)}. {why}"
+    if part and not gate:
+      now = release_name(_ident(st).get("result_sha256"), _ident(st).get("build"), _ident(st).get("cal_id"))
+      return f"{now} firmware" if now else "Angle firmware", _warning(part, closed(st.get("journal")))
     return "Angle firmware", gate or angle_line(st)
+  if fw == "stock" and blocked in REASONS:
+    return "Unknown firmware", gate or REASONS[blocked][1]
+  if fw == "stock" and o.get("check"):
+    return "Check needed", gate_text(st.get("gates_erase")) or CHECK_FIRST
+  if fw == "stock" and part and not o.get("no_dump"):
+    return "Stock firmware", (gate or _warning(part, False)) if o.get("flash") else f"The EPS works. {part} refused its erase: no install."
   if fw == "stock":
     # the backup lives only on the device until someone copies it off; say so until the install
     if not gate and st.get("backup") and (st.get("offers") or {}).get("flash"):
       return "Stock firmware", "Copy the backup off the comma."
-    if not gate and (st.get("offers") or {}).get("backup") and not (st.get("offers") or {}).get("flash"):
+    if not gate and o.get("no_release"):
+      return "Stock firmware", NO_RELEASE
+    if not gate and o.get("backup") and not o.get("flash"):
       return "Stock firmware", BACKUP_TIME
     return "Stock firmware", gate
   if fw == "unknown":
-    return "Unknown firmware", "Not a release this comma knows."
+    if blocked in REASONS:
+      return "Unknown firmware", gate or REASONS[blocked][1]
+    if o.get("check"):
+      return "Unknown firmware", gate or CHECK_FIRST
+    back = gate_text(st.get("gates_backup"))
+    if not _ident(st).get("modified"):
+      return "Unknown firmware", back or OTHER_F188
+    return "Unknown firmware", back or BACKUP_FIRST
+  if _ident(st).get("where") == "other":
+    return "Unknown EPS", "Not an EPS this comma knows. Send us the log."
   if fw == "none":
-    if (st.get("offers") or {}).get("recover"):
-      return "No EPS answer", gate or "Tap restore stock."
     return "No EPS answer", gate or "Trying again every 15 s."
   return "EPS firmware", gate or "Wait: reading the EPS."
 
@@ -301,7 +462,7 @@ def _stop_allowed(st: dict) -> bool:
   its first erase. After an erase, or when the unit already sits in its boot, it is not offered."""
   if st.get("action") == "backup":
     return True
-  if st.get("action") == "identify":
+  if st.get("action") in ("identify", "check"):
     return False
   return not st.get("erasing_started") and not st.get("from_boot")
 
@@ -316,9 +477,12 @@ def buttons(st: dict | None) -> list[tuple[str, bool]]:
   ready_erase = not (st.get("gates_erase") or [])
   ready_backup = not (st.get("gates_backup") or [])
   fw = firmware(st)
-  j = st.get("journal") or {}
   out: list[tuple[str, bool]] = []
-  if fw == "stock":
+  if fw in ("unknown", "angle", "stock") and o.get("check"):
+    out.append(("check", ready_erase))        # first of all: what runs, and the lock
+  elif (fw == "unknown" and o.get("backup")) or (fw == "angle" and o.get("backup_first")):
+    out.append(("backup", ready_backup))      # nothing of ours can be done with it; the read says what it is
+  elif fw == "stock":
     if o.get("flash"):
       out.append(("install", ready_erase))
     else:
@@ -326,15 +490,13 @@ def buttons(st: dict | None) -> list[tuple[str, bool]]:
   elif fw == "angle":
     if o.get("update"):
       out.append(("update", ready_erase))
-    out.append(("restore_stock", bool(o.get("restore")) and ready_erase))
+    if o.get("restore"):
+      out.append(("restore_stock", ready_erase))        # where not, the card says why (_no_restore)
   elif fw == "unfinished":
-    if o.get("resume") and j.get("direction") in ("flash", "update") and not j.get("lock_refusal"):
+    if o.get("resume"):
       out.append(("finish", ready_erase))
-    if o.get("restore") or o.get("release") or o.get("repair"):
+    if o.get("restore"):
       out.append(("restore_stock", ready_erase))
-  elif fw == "none" and o.get("recover"):
-    # after one of our flashes the unit answers nothing (it hangs or resets itself): restored through its boot
-    out.append(("restore_stock", ready_erase))
   return out + log
 
 
@@ -344,7 +506,7 @@ def log_lines(st: dict | None) -> list[str]:
 
 
 LOG_WORD = {"backup": "backup", "install": "install", "finish": "install", "update": "update",
-            "restore_stock": "restore"}
+            "restore_stock": "restore", "check": "check"}
 
 
 def log_title(st: dict | None) -> str:
@@ -414,7 +576,7 @@ def guide(st: dict | None) -> Card | None:
     return Card("installed", _step(5), None, RESTART)
   if firmware(st) == "angle":
     return _angle_update(st)
-  if firmware(st) != "stock" or st.get("key_refused"):
+  if firmware(st) != "stock" or st.get("key_refused") or _marked(st) or (st.get("offers") or {}).get("check"):
     return None
   o = st.get("offers") or {}
   car = st.get("car")
@@ -475,7 +637,8 @@ def _angle_update(st: dict) -> Card | None:
   """An angle unit with a newer release: the same rest as the install, without its step line. The battery
   comes first: charging it also keeps the comma up through the rest."""
   car = st.get("car")
-  if not car or firmware(st) != "angle" or not (st.get("offers") or {}).get("update") or st.get("key_refused"):
+  if not car or firmware(st) != "angle" or not (st.get("offers") or {}).get("update") or st.get("key_refused") or \
+     (st.get("offers") or {}).get("check") or _marked(st):
     return None
   gates = st.get("gates_erase") or []
   battery = next((t for g in gates if (t := _battery_text(g)) is not None), None)

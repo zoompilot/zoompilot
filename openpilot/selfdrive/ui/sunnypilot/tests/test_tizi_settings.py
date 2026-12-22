@@ -33,27 +33,68 @@ def test_moved_switches_appear_once(params):
   assert developer._alpha_long_toggle not in developer._scroller._items
 
   alpha = AlphaLongitudinalToggles()
-  assert [key for key, _ in alpha._refresh_toggles] == ["AlphaLongitudinalEnabled", "ExperimentalModeSetSpeed"]
-  # the Mazda radar method sits right under the alpha switch it belongs to
-  assert alpha.items == [alpha._alpha_long_toggle, alpha._radar_mode, alpha._set_speed_toggle]
+  assert [key for key, _ in alpha._refresh_toggles] == ["AlphaLongitudinalEnabled", "MazdaStockCruise", "ExperimentalModeSetSpeed"]
+  # a car shows the Mazda cruise switch or the alpha switch, never both; the Mazda radar method sits right under
+  # the alpha switch it belongs to
+  assert alpha.items == [alpha._stock_cruise_toggle, alpha._alpha_long_toggle, alpha._radar_mode, alpha._set_speed_toggle]
 
 
-@pytest.mark.parametrize(("brand", "pcm", "visible"), [
-  ("mazda", b'PX2G-188K2-H', True),
-  ("mazda", b'PYFB-188K2-A', True),  # unverified: offered too, with the note
-  ("toyota", b'PX2G-188K2-H', False),
+@pytest.mark.parametrize(("car", "settings", "stock_cruise", "alpha", "radar", "note"), [
+  # a radar race platform: longitudinal with no alpha switch, and the way back to the car's own cruise
+  ({}, {}, True, False, False, None),
+  # held on the alpha interface after the race failed here
+  ({}, {"MazdaAlphaLong": 2}, False, True, True, "did not work"),
+  # an older body: alpha long, the race untested
+  ({"platform": "MAZDA_CX5"}, {}, False, True, True, "not tested"),
+  # a part the race fails on: alpha long by the teardown only
+  ({"pcm": b'DENY-188K2-A'}, {}, False, True, False, None),
+  # a stock older EPS, and another brand: no longitudinal
+  ({"long_capable": False}, {}, False, False, False, None),
+  ({"brand": "toyota", "long_capable": False}, {}, False, False, False, None),
 ])
-def test_radar_method_shows_where_the_race_is_offered(params, monkeypatch, brand, pcm, visible):
-  from opendbc.car.structs import car
+def test_mazda_rows_follow_how_longitudinal_is_offered(params, mazda_car, monkeypatch, car, settings, stock_cruise, alpha, radar, note):
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
+
+  monkeypatch.setattr("opendbc.car.mazda.values.RACE_DENIED_PCM_PREFIXES", (b'DENY-',))
+  mazda_car(settings, **car)
+  rows = AlphaLongitudinalToggles()
+  rows.update_state()
+  assert rows._stock_cruise_toggle.is_visible == stock_cruise
+  assert rows._alpha_long_toggle.is_visible == alpha
+  assert rows._radar_mode.is_visible == radar
+  if radar:
+    # what is known of the race on this car leads the description
+    assert rows._radar_mode.description.startswith("Radar Active") and note in rows._radar_mode.description
+
+
+def test_mazda_cruise_switch_sets_longitudinal_and_cycles_onroad(params, mazda_car, monkeypatch):
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
   from openpilot.selfdrive.ui.ui_state import ui_state
 
-  monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand=brand, alphaLongitudinalAvailable=True,
-                                                                carFw=[{'ecu': 'engine', 'fwVersion': pcm}]))
-  alpha = AlphaLongitudinalToggles()
-  alpha.update_state()
-  assert alpha._radar_mode.is_visible == visible
-  assert ("not validated" in alpha._radar_mode.description) == (pcm == b'PYFB-188K2-A')
+  mazda_car()
+  monkeypatch.setattr(ui_state, "started", True)
+  rows = AlphaLongitudinalToggles()
+  rows.update_state()
+  assert ui_state.has_longitudinal_control
+  rows._stock_cruise_toggle.action_item.toggle._callback(True)
+  assert params.get_bool("MazdaStockCruise") and params.get_bool("OnroadCycleRequested")
+  # the rows that need longitudinal follow on this frame
+  assert not ui_state.has_longitudinal_control
+  rows.update_state()
+  assert rows._set_speed_toggle.is_visible and not rows._set_speed_toggle.action_item.enabled
+  rows._stock_cruise_toggle.action_item.toggle._callback(False)
+  assert not params.get_bool("MazdaStockCruise") and ui_state.has_longitudinal_control
+  params.remove("OnroadCycleRequested")
+
+
+def test_a_car_taken_off_the_race_keeps_its_alpha_switch(params, mazda_car):
+  """The race trial turns the alpha switch on for the next start: the params pass must leave it."""
+  from openpilot.selfdrive.ui.ui_state import ui_state
+
+  mazda_car({"MazdaAlphaLong": 2, "AlphaLongitudinalEnabled": True})
+  ui_state.update_params()
+  assert params.get_bool("AlphaLongitudinalEnabled")
+  assert ui_state.long_offer.alpha_switch and ui_state.has_longitudinal_control
 
 
 def test_radar_method_follows_the_alpha_switch_and_cycles_onroad(params, monkeypatch):
@@ -76,6 +117,7 @@ def test_radar_method_follows_the_alpha_switch_and_cycles_onroad(params, monkeyp
 
 def test_alpha_longitudinal_heads_cruise(params, monkeypatch):
   from opendbc.car.structs import car
+  from opendbc.sunnypilot.car.mazda.long_mode import LongOffer
   from openpilot.cereal import custom
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.cruise import CruiseLayout
   from openpilot.selfdrive.ui.ui_state import ui_state
@@ -83,6 +125,7 @@ def test_alpha_longitudinal_heads_cruise(params, monkeypatch):
   monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(alphaLongitudinalAvailable=True, openpilotLongitudinalControl=True))
   monkeypatch.setattr(ui_state, "CP_SP", custom.CarParamsSP.new_message())
   monkeypatch.setattr(ui_state, "has_longitudinal_control", True)
+  monkeypatch.setattr(ui_state, "long_offer", LongOffer(alpha_switch=True, on=True))
   params.put_bool("ExperimentalModeSetSpeed", True, block=True)
   cruise = CruiseLayout()
   # plain toggles, no sub-panel
@@ -117,11 +160,13 @@ def test_assists_grey_out_without_long(params, monkeypatch):
 ])
 def test_speed_assist_hidden_without_any_long(params, monkeypatch, alpha, has_long, visible):
   from opendbc.car.structs import car
+  from opendbc.sunnypilot.car.mazda.long_mode import LongOffer
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
   from openpilot.selfdrive.ui.ui_state import ui_state
 
   monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(alphaLongitudinalAvailable=alpha, openpilotLongitudinalControl=has_long))
   monkeypatch.setattr(ui_state, "has_longitudinal_control", has_long)
+  monkeypatch.setattr(ui_state, "long_offer", LongOffer(alpha_switch=alpha, on=has_long))
   layout = AlphaLongitudinalToggles()
   layout.update_state()
   assert layout._set_speed_toggle.is_visible == visible

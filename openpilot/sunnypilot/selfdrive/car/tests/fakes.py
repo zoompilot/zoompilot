@@ -47,3 +47,11 @@ class FakeClock:
 
   def __call__(self):
     return self.t
+
+
+def mazda_cp(platform="MAZDA_CX5_2022", pcm=b'PX2G-188K2-H', long_capable=True, brand="mazda"):
+  """A Mazda as CarParamsPersistent has it (capnp), for what the settings and sunnylink read of it: the platform,
+  the engine part, and whether openpilot longitudinal can run on the car at all."""
+  from opendbc.car.structs import car
+  return car.CarParams.new_message(brand=brand, carFingerprint=platform, alphaLongitudinalAvailable=long_capable,
+                                   carFw=[{'ecu': 'engine', 'fwVersion': pcm}] if pcm else [])

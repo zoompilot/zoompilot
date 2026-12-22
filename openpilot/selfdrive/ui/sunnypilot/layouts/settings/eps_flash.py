@@ -7,7 +7,7 @@ See the LICENSE.md file in the root directory for more details.
 Developer > EPS Firmware on the tizi (comma 3X): the mici page (mici/layouts/eps_flash.py) on the big screen. Both
 show eps_flash/view.py's card, steps and buttons and share the poll, the commands and the offroad hold
 (eps_flash_page.py); only the drawing differs. The tizi has no slider, so an erase is confirmed in a dialog
-(view.CONFIRM), and the last log opens as a text page.
+(view.confirm), and the last log opens as a text page.
 
 The page is a sub-panel of Developer, drawn inside the settings panel and not pushed on the navigation stack, so it
 is open between its show_event and hide_event. Settings passes hide_event down when it closes or changes panel. The
@@ -202,11 +202,13 @@ class EpsFlashLayout(SubPanelPage):
   # ---- actions
   def _on_action(self, a: str):
     if a in view.CONFIRM:
-      def done(result, a=a):
+      asked = view.ask_parked(self._ctl.status)
+
+      def done(result, a=a, asked=asked):
         # a dialog left up past the screen timeout outlives the page: nothing is sent from a closed page
         if result == DialogResult.CONFIRM and self._open:
-          self._ctl.command(a)
-      dialog = ConfirmDialog(view.CONFIRM[a], cap(view.TITLES[a]), callback=done)
+          self._ctl.command(a, parked=asked)
+      dialog = ConfirmDialog(view.confirm(a, self._ctl.status), cap(view.TITLES[a]), callback=done)
       dialog._confirm_button.set_button_style(ButtonStyle.DANGER)
       gui_app.push_widget(dialog)
     elif a == "log":
