@@ -80,6 +80,31 @@ def test_opening_reads_and_erasing_actions_open_the_slider(gui, params):
   assert [c["cmd"] for c in sent] == ["identify", "backup"], "install waits for the slider; a backup needs none"
 
 
+def test_the_drivers_word_that_the_car_is_parked_goes_with_the_command_it_was_asked_for(gui, params):
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts import eps_flash
+  from openpilot.system.ui.lib.application import gui_app
+  sent, pushed = [], []
+  layout = eps_flash.EpsFlashLayoutMici(status_source=lambda: None, send=sent.append)
+  layout.show_event()
+  orig = gui_app.push_widget
+  gui_app.push_widget = pushed.append
+  try:
+    layout._ctl.status = STATES["unfinished_ask_parked"]
+    layout._on_action("restore_stock")
+    layout._ctl.status = STATES["unfinished"]        # the signal is back: nothing is asked
+    layout._on_action("restore_stock")
+  finally:
+    gui_app.push_widget = orig
+  for d in pushed:
+    d._confirm_callback()
+  assert [c.get("parked") for c in sent if c["cmd"] == "restore_stock"] == [True, None]
+  # each line of its label is clear of the slider's handle (520 px, the handle 180)
+  from openpilot.system.ui.lib.application import FontWeight
+  from openpilot.system.ui.lib.text_measure import measure_text_cached
+  label = eps_flash.view.slider("restore_stock", STATES["unfinished_ask_parked"])
+  assert all(measure_text_cached(gui_app.font(FontWeight.DISPLAY), t, 48).x <= 520 - 180 for t in label.split("\n"))
+
+
 def test_the_developer_page_carries_the_entry_for_a_mazda(gui, params):
   from openpilot.selfdrive.ui.sunnypilot.mici.layouts.developer import DeveloperLayoutMiciSP
   layout = DeveloperLayoutMiciSP()

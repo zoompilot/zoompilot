@@ -47,7 +47,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.system.eps_flash import session as S
-from openpilot.sunnypilot.system.eps_flash.page import PAGE, eps_page_holds
+from openpilot.sunnypilot.system.eps_flash.page import boot_clock, boot_id, eps_page_holds, PAGE
 from openpilot.sunnypilot.system.race_probe.car import GEAR, Car
 
 COMMAND, STATUS, SESSION, LOCK = "EpsFlashCommand", "EpsFlashStatus", "EpsFlashSession", "EpsFlashLock"
@@ -59,6 +59,10 @@ KEY_REFUSAL_MAX_AGE_S = 12 * 3600.0
 # ENGINE_DATA on bus 0 at 100 Hz, RPM big-endian 16 bit at 0.25 rpm/bit. 40 route starts of this car (2026-12-07):
 # engine off reads 0.75 rpm, a running engine 500 rpm and up within 1.2 s of cranking.
 ENGINE_ID, ENGINE_BUS = 0x202, 0
+MIN_FREE_MB = 32.0    # before an erase: the journal, the counts and the log take well under 1 MB
+COMMAND_MAX_AGE_S = 10.0    # a tap older than this is not run; params' writer can be seconds late (page.FRESH_S)
+FLUSH_EVERY_S = 30.0        # what the disk refused is offered to it again
+SPEED_WAIT_S = 3.0    # for the speed frame asked for right before the EPS enters its boot
 DRIVE_FRESH_S = 3.0   # gear and speed (race_probe.car): the can socket keeps 1 batch in 10, a gear frame about 1/s
 ENGINE_RUNNING_RPM = 300.0
 ENGINE_FRESH_S = 1.0
@@ -125,7 +129,7 @@ def gate_problems(device_started: bool | None, panda: dict | None, running: set[
     ign = panda is not None and panda["ignition"]
     if engine_need == "off" and S.ERASE_NEEDS_ENGINE_OFF and ign:
       if engine is None:
-        bad.append("no engine signal yet")
+        bad.append(S.NO_ENGINE)
       elif engine:
         bad.append("engine running: switch the engine off" if rest == "" else
                    f"engine running: switch it off, then {REST_S / 60:.0f} min")
@@ -149,35 +153,35 @@ def rotate(path: str, max_bytes: int = LOG_MAX) -> None:
 
 
 def interrupted(journal: dict | None) -> bool:
-  return journal is not None and journal.get("phase") not in ("done", "aborted before erase")
+  return journal is not None and journal.get("phase") not in ("done", "released", "aborted before erase")
 
 
-PAGE_ACTIONS = ("identify", "backup", "install", "update", "restore_stock", "finish")
+PAGE_ACTIONS = ("identify", "check", "backup", "install", "update", "restore_stock", "finish")
 WRITES_EPS = ("install", "update", "restore_stock", "finish")      # page actions that can change the EPS image
 
 
 def resolve(action: str, journal: dict | None, identity: dict | None) -> str | None:
   """The page's action as the session step that does it. The page has two words for an unfinished unit,
-  "finish install" and "restore stock"; which recovery runs is picked here from the journal:
-  a refused first erase (lock bit, nothing erased) -> release; a refused later erase -> repair from the own dump;
-  any other stop -> resume the journal's direction (finish) or rewrite the own dump (restore)."""
+  "finish install" (the journal's own direction, session.finishable) and "restore stock" (session.recover: the unit's CRCs decide)."""
   j = journal or {}
   where = (identity or {}).get("where")
   in_boot = where == "boot" or (where is None and interrupted(j))
   if action in ("identify", "backup"):
     return action
+  if action == "check":
+    return "check" if where == "app" else None
   if action == "install":
     return "flash" if where == "app" else None
   if action == "update":
     return "update" if where == "app" else None
   if action == "finish":
-    if in_boot and j.get("direction") in ("flash", "update") and not j.get("lock_refusal"):
+    if in_boot and j.get("direction") in ("flash", "update") and not S.refusal(j):
       return "resume_" + j["direction"]
     return None
   if action == "restore_stock":
     if not in_boot:
       return "restore" if where == "app" else None
-    return {"first": "release", "later": "repair"}.get(j.get("lock_refusal"), "resume_restore")
+    return "recover"
   return None
 
 
@@ -365,7 +369,7 @@ class CarWatch:
       with open(self.path) as f:
         rec = json.load(f)
       return rec if isinstance(rec, dict) and isinstance(rec.get("ign"), bool) else None
-    except (OSError, ValueError):
+    except S.UNREADABLE:
       return None
 
   def _resume(self, now: float, ign: bool) -> bool:
@@ -426,11 +430,14 @@ class Daemon:
     self.status = S.Status()
     self.cancel_flag = threading.Event()
     self.identity: dict | None = None
+    self.parked = False
+    self.flush_at = 0.0
     self.last_cmd_id = None
     self.result: dict | None = None
     self.action: str | None = None
     self.error: str | None = None
     self.rpm: tuple[float, float] | None = None     # (monotonic, rpm) of the last ENGINE_DATA
+    self.kph: tuple[float, float] | None = None       # the speed in the same frame
     self.car = Car(DRIVE_FRESH_S)                   # gear and speed, for the page to close out of park
     self.rx0: int | None = None                     # the panda's bus 0 receive count, for the frames since
     self.watch = CarWatch(self._car_log, path=os.path.join(store_root, WATCH_FILE))
@@ -489,6 +496,18 @@ class Daemon:
       return None
     return self.rpm[1] > ENGINE_RUNNING_RPM
 
+  def standstill(self) -> str | None:
+    """None at speed 0, "moving", or "absent": ENGINE_DATA's SPEED (0x202, bus 0, from the engine computer, so it is there
+    with the engine off and with the EPS in its boot; the erase gates already need this frame for the engine), read from a
+    frame that arrives after the call. The main loop keeps feeding it while a session runs."""
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < SPEED_WAIT_S:
+      kph = self.kph
+      if kph is not None and kph[0] > t0:
+        return "moving" if kph[1] > 0.0 else None
+      time.sleep(0.02)
+    return "absent"
+
   def running(self) -> set[str]:
     if self.sm.recv_frame.get("managerState", 0) == 0:
       return set()
@@ -504,11 +523,29 @@ class Daemon:
     need = None if voltage_only else "off" if min_mv == S.VOLTAGE_ERASE_MV else "on_or_charger"
     # the rest and a clean ignition cycle are asked of an erase from the application; a unit in its boot is past them
     rest = need == "off" and not self._from_boot()
-    return gate_problems(started, self.panda(), self.running(), [v for _, v in self.volts], min_mv, self.brand(),
-                         need_elm327=self.params.get_bool(SESSION), voltage_only=voltage_only,
-                         vin_known=self.vin_known(), key_refused=keyed and self.key_refused() is not None,
-                         engine=self.engine(), engine_need=need,
-                         rest=self.watch.rest_problem(time.monotonic()) if rest else "")
+    bad = gate_problems(started, self.panda(), self.running(), [v for _, v in self.volts], min_mv, self.brand(),
+                        need_elm327=self.params.get_bool(SESSION), voltage_only=voltage_only,
+                        vin_known=self.vin_known(), key_refused=keyed and self.key_refused() is not None,
+                        engine=self.engine(), engine_need=need,
+                        rest=self.watch.rest_problem(time.monotonic()) if rest else "")
+    if need == "off" and self.kph is not None and time.monotonic() - self.kph[0] <= ENGINE_FRESH_S and self.kph[1] > 0.0:
+      bad.append("car moving")
+    if need == "off":
+      try:
+        free = self.store().free_mb()
+      except OSError:
+        free = 0.0
+      if free < MIN_FREE_MB:
+        bad.append(f"storage full: {free:.0f} MB free, need {MIN_FREE_MB:.0f} MB")
+    if need == "off" and self._refused_this_ignition():
+      bad.append("erase refused: ignition off and on first")      # one try per ignition cycle
+    return bad
+
+  def _refused_this_ignition(self) -> bool:
+    """The car watch keeps the time of the ignition-on across restarts of this process (CarWatch); where it could not
+    be trusted the ignition counts as new, and the EPS has been through its own reset then (the boot's S3)."""
+    at, on = (self.store().journal() or {}).get("refused_on"), self.watch.on_since
+    return isinstance(at, (int, float)) and on is not None and abs(self.watch._wall(on) - at) < 5.0
 
   def _car_log(self, msg: str) -> None:
     cloudlog.info("epsflashd car: " + msg)
@@ -544,6 +581,8 @@ class Daemon:
           self.car.update(now, c.address, bytes(c.dat))
           if c.address == ENGINE_ID and len(c.dat) >= 2:
             self.rpm = (now, ((c.dat[0] << 8) | c.dat[1]) * 0.25)
+          if c.address == ENGINE_ID and len(c.dat) >= 4:
+            self.kph = (now, ((c.dat[2] << 8) | c.dat[3]) * 0.01)
     # bus 0 frames from the panda's own count: the can socket here keeps only its latest batch (1 in 10)
     rx0 = p["rx0"] if p is not None else None
     frames = (rx0 - self.rx0) & 0xFFFFFFFF if rx0 is not None and self.rx0 is not None else 0
@@ -599,6 +638,17 @@ class Daemon:
     return not self.cancel_flag.is_set()
 
   def _run(self, action: str):
+    """The worker. Whatever happens in it, the page gets an end: a job that died must not look like one that runs."""
+    try:
+      self._operate(action)
+    except Exception as e:
+      cloudlog.exception("epsflashd worker")
+      fatal = bool(self.status.snapshot().get("erased"))
+      self.result = {"ok": False, "msg": f"{type(e).__name__}: {e}", "fatal": fatal}
+      self.params.put_bool(SESSION, False)
+      self.status.set(state="fatal" if fatal else "failed", result=self.result, step="")
+
+  def _operate(self, action: str):
     store = self.store()
     prev = self.status.snapshot()
     if action == "identify":
@@ -620,46 +670,52 @@ class Daemon:
     ctx = None
     try:
       if action != "identify" and self.key_refused() is not None:
-        raise S.Abort("the EPS refused a key: ignition off for 10 minutes, then try again")
+        raise S.Abort("the EPS refused a key: ignition off for 10 minutes, then try again", reason="rest")
       if action in ("backup", "install", "update", "restore_stock", "finish") and not self.vin_known():
-        raise S.Abort("the car's VIN is not known yet: start the car once with the comma, then try again")
+        raise S.Abort("the car's VIN is not known yet: start the car once with the comma, then try again", reason="vin")
       if not self._wait_elm327():
-        raise S.Abort("pandad did not put the panda in the flash safety mode (ELM327)")
+        raise S.Abort("pandad did not put the panda in the flash safety mode (ELM327)", reason="panda")
       tr = self.transport_factory()
       ctx = S.Ctx(tr, store, self.status, S.load_patches(self.patch_dirs), self.gates, self._confirm,
-                  self.cancel_flag.is_set, lambda on: self.params.put_bool(LOCK, on))
+                  self.cancel_flag.is_set, lambda on: self.params.put_bool(LOCK, on), standstill=self.standstill,
+                  parked=self.parked, was_locked=self.params.get_bool(LOCK))
       step = resolve(action, store.journal(), self.identity)
       if step == "identify":
         out = {"ok": True, "msg": "read"}
+      elif step == "check":
+        out = {"ok": True, "msg": f"checked: {S.check_running(ctx)['image']}"}
       elif step == "backup":
         e = S.run_backup(ctx)
         out = {"ok": True, "msg": f"backup {e['ts']}: code {e['code_is']}"}
       elif step in ("flash", "restore", "update"):
         j = S.run_flash(ctx, step)
         out = {"ok": True, "msg": f"{step} done: {j['target_f188']}"}
-      elif step in ("resume_flash", "resume_update", "resume_restore"):
+      elif step in ("resume_flash", "resume_update"):
         j = S.run_flash(ctx, step.split("_")[1], resume=True)
         out = {"ok": True, "msg": f"{step}: {j['target_f188']}"}
-      elif step == "release":
-        S.release_writ(ctx)
-        out = {"ok": True, "msg": "released: the unchanged application runs"}
-      elif step == "repair":
-        j = S.repair_changed(ctx)
-        out = {"ok": True, "msg": f"repaired {', '.join(j['repair'])} from the own dump: {j['target_f188']}"}
+      elif step == "recover":
+        j = S.recover(ctx)
+        out = {"ok": True, "msg": "released: the unchanged application runs" if j["phase"] in ("released", "releasing") else
+               f"{j['what']}: {j['target_f188']}"}
       else:
-        raise S.Abort(f"nothing to do for {action}")
+        raise S.Abort(f"nothing to do for {action}", reason="changed")
     except S.Abort as e:
-      out = {"ok": False, "msg": str(e), "fatal": e.fatal}
+      out = {"ok": False, "msg": str(e), "fatal": e.fatal, "reason": S.reason_of(e), "gates": e.gates}
     except Exception as e:
       cloudlog.exception("epsflashd")
-      out = {"ok": False, "msg": f"{type(e).__name__}: {e}"}
+      out = {"ok": False, "msg": f"{type(e).__name__}: {e}", "reason": S.reason_of(e)}
+    erased = bool(self.status.snapshot().get("erased"))
+    if not out["ok"]:
+      out["fatal"] = bool(out.get("fatal")) or erased
+    j = store.journal()
+    if out.get("fatal") and erased and S.refusal(j) and self.watch.on_since is not None:
+      store.keep_journal({**(j or {}), "refused_on": self.watch._wall(self.watch.on_since)})      # outlives this process
     if not out["ok"]:
       self.status.set(failed_step=self.status.fail_running())
-      nrc = S.key_refused(out["msg"])
-      if nrc is not None:
-        store.set_key_refusal({"nrc": nrc, "wall": time.time(), "action": action, "msg": out["msg"]})  # noqa: TID251
+      if out["reason"] == "key":
+        store.set_key_refusal({"wall": time.time(), "action": action, "msg": out["msg"]})  # noqa: TID251
         self.status.plain("The EPS refused the key. Ignition off for 10 min, then try again.")
-      elif S.programming_refused(out["msg"]):
+      elif out["reason"] == "programming":
         out["context"] = self._refusal_context(ctx)
         self.status.line("refusal context: " + json.dumps(out["context"], default=str))
         if self.watch.rest_problem(time.monotonic()) is not None:
@@ -669,11 +725,9 @@ class Daemon:
         else:
           out["hint"] = "charger"
           self.status.plain("The EPS is not ready. Switch the engine off and charge the battery, then try again.")
-      stopped_by = self.status.snapshot().get("stopped_by")
-      out["reason"] = "key" if nrc is not None else "programming" if S.programming_refused(out["msg"]) else \
-        "panda" if "ELM327" in out["msg"] else "vin" if "VIN" in out["msg"] else "gate" if stopped_by else None
+      stopped_by = out.get("gates") or self.status.snapshot().get("stopped_by")
       if stopped_by:
-        out["gates"] = stopped_by
+        out["gates"], out["reason"] = stopped_by, out["reason"] or "gate"
     # read the EPS after every operation (and on "identify"): passive, what the page shows is what the unit holds now
     if ctx is not None and self.params.get_bool(SESSION):
       try:
@@ -717,6 +771,7 @@ class Daemon:
     elif not busy and c in PAGE_ACTIONS:
       self.cancel_flag.clear()
       self.action = c
+      self.parked = cmd.get("parked") is True      # what the page asked and the driver confirmed, for this run only
       self.worker = threading.Thread(target=self._run, args=(c,), daemon=True)
       self.worker.start()
 
@@ -730,6 +785,10 @@ class Daemon:
     d["busy"] = busy
     d["gates_backup"] = self.gates(S.VOLTAGE_BACKUP_MV)
     d["gates_erase"] = self.gates(S.VOLTAGE_ERASE_MV, keyed=True)
+    # a unit read in its boot without the engine's frame: the page asks the driver instead (session._gates)
+    d["ask_parked"] = S.NO_ENGINE in d["gates_erase"] and S.sits_in_boot(self.identity)
+    if d["ask_parked"]:
+      d["gates_erase"].remove(S.NO_ENGINE)
     d["key_refused"] = self.key_refused() is not None
     v = [x for _, x in self.volts]
     d["battery_v"] = round(min(v) / 1000, 2) if v else None
@@ -748,7 +807,7 @@ class Daemon:
     ident = self.identity
     if ident is None and d["interrupted"]:
       ident = {"where": "boot", "f188": None, "assumed": True}
-    d["offers"] = S.offers(ident, store, patches, hardware=True) if not busy else {}
+    d["offers"] = S.offers(ident, store, patches, hardware=True, locked_out=self.params.get_bool(LOCK)) if not busy else {}
     b = store.backups()
     d["backup"] = b[-1] if b else None
     d["backups"] = len(b)
@@ -760,19 +819,41 @@ class Daemon:
 
   def step(self):
     self.update()
+    now = time.monotonic()
+    if now >= self.flush_at and not (self.worker is not None and self.worker.is_alive()):
+      self.flush_at = now + FLUSH_EVERY_S
+      self.store().flush()
     raw = self.params.get(COMMAND)
     if raw:
       self.params.remove(COMMAND)
       try:
         cmd = raw if isinstance(raw, dict) else json.loads(raw)
-      except ValueError:
+      except S.UNREADABLE:
         cmd = {}
-      if cmd.get("id") != self.last_cmd_id:
-        self.last_cmd_id = cmd.get("id")
-        self.handle(cmd)
+      if not isinstance(cmd, dict) or cmd.get("id") == self.last_cmd_id:
+        return
+      self.last_cmd_id = cmd.get("id")
+      why = stale_command(cmd)
+      if why is not None:
+        cloudlog.error(f"epsflashd: {why}, dropped: {cmd}")      # the page shows what it showed: the buttons as they were
+        return
+      self.handle(cmd)
+
+
+def stale_command(cmd: dict) -> str | None:
+  """Why a command may not run, or None: it carries the boot it was given in and that boot's clock (page.stamp), never the
+  wall clock, which jumps when it syncs. One without them, from another boot or too old is a tap nobody expects any more."""
+  at = cmd.get("at")
+  if not isinstance(at, (int, float)) or isinstance(at, bool) or not isinstance(cmd.get("boot"), str):
+    return "command without its time"
+  if cmd["boot"] != boot_id():
+    return "command from another boot"
+  age = boot_clock() - at
+  return None if -0.5 <= age <= COMMAND_MAX_AGE_S else f"command {age:.1f} s old"
 
 
 def start(d: Daemon) -> None:
+  d.params.remove(COMMAND)              # a tap from before this process
   d.params.put_bool(SESSION, False)
   d.params.put_bool(LISTEN, False)
   if interrupted(d.store().journal()) and not d.params.get_bool(LOCK):
@@ -793,13 +874,17 @@ def tick(d: Daemon, publish: bool) -> None:
       d.params.put(STATUS, d.snapshot())
     except Exception as e:
       cloudlog.exception("epsflashd snapshot")
-      d.params.put(STATUS, {"t": time.monotonic(), "error": f"{type(e).__name__}: {e}", "busy": d.worker is not None
-                            and d.worker.is_alive()})
+      try:
+        d.params.put(STATUS, {"t": time.monotonic(), "error": f"{type(e).__name__}: {e}", "busy": d.worker is not None
+                              and d.worker.is_alive()})
+      except Exception:
+        cloudlog.exception("epsflashd status")      # the page goes stale; a flash in the worker goes on
 
 
 def main():
   params = Params()
-  params.put_bool(SESSION, False)       # first, before anything that can fail
+  params.remove(COMMAND)                # first, before anything that can fail
+  params.put_bool(SESSION, False)
   params.put_bool(LISTEN, False)
   d = Daemon(params=params)
   rk = Ratekeeper(10, print_delay_threshold=None)
