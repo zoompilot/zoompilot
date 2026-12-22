@@ -483,6 +483,63 @@ class FakeCcp:
     self.t += s
 
 
+class PassCcp(FakeCcp):
+  """The KSD5 application's timing: a 4 ms pass reads one mailbox (a second CRO in it overwrites the first) and answers it; one
+  reply on the bus, one waiting for it, a third lost (0x39ABA). delay: each way between the client and the bus, plus the
+  bus's own wait, now and then longer than a pass. loss: frames lost each way. Reading past the end is a crash."""
+
+  def __init__(self, mem, seed, delay=0.002, loss=0.0):
+    super().__init__(mem)
+    self.r, self.delay, self.loss = random.Random(seed), delay, loss
+    self.tx, self.rx, self.wire, self.mail, self.wait = [], [], [], None, None
+    self.next_pass, self.replies_lost, self.open, self.most, self.top = 0.001, 0, set(), 0, 0
+
+  def _bus(self):
+    return 0.0003 + (self.r.uniform(0.002, 0.010) if self.r.random() < 0.1 else self.r.uniform(0, 0.001))
+
+  def send(self, arb, d):
+    if d[0] == ccp.UPLOAD:
+      self.open.add(d[1])
+      self.most = max(self.most, len(self.open))
+    if self.r.random() >= self.loss:
+      self.tx.append((max([self.t + self.delay + self._bus()] + [t for t, _ in self.tx]), bytes(d)))
+
+  def _pass(self):
+    now = self.next_pass
+    self.next_pass += 0.004
+    if self.mail is not None:
+      super().send(ccp.CRO_ID, self.mail)
+      self.top = max(self.top, self.mta if self.mta < 0xFFF80000 else 0)
+      self.mail = None
+      self.replies_lost += self.wait is not None
+      self.wait = self.q.pop()[1]
+    if self.wait is not None and (not self.wire or self.wire[-1] <= now):
+      self.wire = [now + self._bus()]
+      if self.r.random() >= self.loss:
+        self.rx.append((self.wire[0] + self.delay, self.wait))
+      self.wait = None
+    elif self.wire and self.wire[-1] <= now:
+      self.wire = []
+
+  def recv(self, timeout_s):
+    end = self.t + timeout_s
+    while True:
+      t = min([self.next_pass] + [x[0] for x in self.tx[:1] + self.rx[:1]])
+      if t > end:
+        self.t = max(self.t, end)
+        return None
+      self.t = max(self.t, t)
+      if self.rx and self.rx[0][0] <= t:
+        d = self.rx.pop(0)[1]
+        if d[2] in self.open:
+          self.open = {c for c in self.open if (d[2] - c) & 0xFF > 128}      # it and every earlier one are settled
+        return ccp.DTO_ID, d
+      if self.tx and self.tx[0][0] <= t:
+        self.mail = self.tx.pop(0)[1]
+      else:
+        self._pass()
+
+
 class TestCcp:
   def test_never_sends_a_write_or_program_command(self):
     rd = ccp.CcpReader(FakeCcp(bytes(16)))
@@ -523,12 +580,52 @@ class TestCcp:
     assert out == mem[0x10100:0x10120]
     assert f2.cros[0][4:8] == (0xFF00).to_bytes(4, "big")      # SET_MTA restarted below the window
 
-  def test_lost_reply_restarts_and_the_data_is_exact(self):
+  def test_a_lost_reply_is_read_again_and_the_data_is_exact(self):
     mem = image(3)[:0x60000]
-    f = FakeCcp(mem, drop={7, 40})
+    for drop, gaps in (({7}, 1), ({7, 40}, 1), ({7, 110}, 2), ({102}, 1)):      # 102 UPLOADs a run
+      f = FakeCcp(mem, drop=drop)
+      rd = ccp.CcpReader(f)
+      assert rd.read(0x5FB80, 0x200) == mem[0x5FB80:0x5FD80]      # crosses the indirection window
+      assert rd.restarts == gaps, drop
+
+  def test_a_gap_in_the_alias_window_costs_one_more_read_from_0xff00(self):
+    mem = image(4)[:0x60000]
+    f = FakeCcp(mem, drop={600, 1200, 1800})
     rd = ccp.CcpReader(f)
-    assert rd.read(0x5FB80, 0x200) == mem[0x5FB80:0x5FD80]      # crosses the indirection window
-    assert rd.restarts == 2
+    assert rd.read(0x10000, 0x3000) == mem[0x10000:0x13000]
+    assert rd.restarts == 3
+    assert [int.from_bytes(c[4:8], "big") for c in f.cros if c[0] == ccp.SET_MTA] == [0xFF00, 0xFF00]
+
+  @pytest.mark.parametrize("seed", range(6))
+  def test_losses_everywhere(self, seed):
+    # replies and requests lost at random, on an EPS with one mailbox and a 4 ms pass: exact, never past the end
+    mem = image(5)[:0x60000]
+    f = PassCcp(mem, seed, loss=0.01)
+    assert ccp.CcpReader(f).read(0x5F000, 0x1000) == mem[0x5F000:]
+    assert f.top <= 0x60000
+
+  @pytest.mark.parametrize("delay", [0.0005, 0.002, 0.006, 0.012])
+  def test_two_in_flight_never_lose_a_reply(self, delay):
+    mem = image(6)[:0x60000]
+    f = PassCcp(mem, 1, delay=delay)
+    rd = ccp.CcpReader(f)
+    assert rd.read(0x4000, 0x2000) == mem[0x4000:0x6000]
+    assert rd.restarts == 0 and f.replies_lost == 0 and f.most == 2
+    one_at_a_time = 0x2000 / 5 * (2 * delay + 0.004)
+    assert f.t < one_at_a_time or delay < 0.001
+
+  def test_an_eps_that_answers_nothing_but_mta0_ends(self):
+    f = FakeCcp(bytes(0x60000))
+    f.send = (lambda orig: (lambda a, d: None if d[0] == ccp.UPLOAD else orig(a, d)))(f.send)
+    with pytest.raises(ccp.NoResponse):
+      ccp.CcpReader(f).read(0, 0x1000)
+
+  def test_cancel_in_a_run_waits_for_what_is_in_flight(self):
+    f = PassCcp(bytes(0x60000), 1)
+    rd = ccp.CcpReader(f, cancelled=lambda: f.n_upload >= 50)
+    with pytest.raises(ccp.Cancelled):
+      rd.read(0, 0x4000)
+    assert f.mail is None and f.wait is None and not f.tx and not f.open      # nothing left for the DISCONNECT to run into
 
   def test_restart_limit(self):
     f = FakeCcp(bytes(0x60000), drop=set(range(1, 10000)))
@@ -562,7 +659,7 @@ class TestView:
   def test_stock_without_backup_offers_back_up_only(self):
     st = {"identity": APP_STOCK, **GATES_OK, "offers": {"backup": True, "flash": False}}
     assert view.buttons(st) == [("backup", True)]
-    assert view.status(st) == ("Stock firmware", "Start the engine, then back up. About 17 min.")
+    assert view.status(st) == ("Stock firmware", "Start the engine, then back up. About 10 min.")
 
   def test_stock_with_backup_offers_install_only(self):
     st = {"identity": APP_STOCK, **GATES_OK, "backup": {"ts": "t"}, "offers": {"backup": True, "flash": True}}
@@ -800,6 +897,23 @@ class FakeSM:
       return [SimpleNamespace(ignitionLine=p["ignition"], ignitionCan=False, safetyModel=p["safety"],
                               safetyParam=p["param"], voltage=p["voltage"])]
     return SimpleNamespace(processes=[SimpleNamespace(name=n, running=True) for n in self.running])
+
+
+def test_engine_data_is_seen_in_the_short_can_messages_of_a_session(tmp_path, monkeypatch):
+  # pandad sends a can message every 2 ms then: ENGINE_DATA is in one of five, never in the last one here
+  from openpilot.selfdrive.pandad import can_list_to_can_capnp as pack
+  d = daemon(tmp_path, monkeypatch, rpm=None)[0]
+  short = [pack([(0x202, bytes([0x0C, 0x80, 0x01, 0x00]) + bytes(4), 0)])] + [pack([(0x9E, bytes(8), 0)])] * 5
+  monkeypatch.setattr(epsflashd.messaging, "sub_sock", lambda name, **kw: name)
+  monkeypatch.setattr(epsflashd.messaging, "drain_sock_raw", lambda sock: short)
+  d.update()
+  assert d.engine() is None and d.can_sock is None      # no session: the SubMaster's message, and there is none here
+  d.worker = SimpleNamespace(is_alive=lambda: True)
+  d.update()
+  assert d.engine() is True and d.kph[1] == 2.56
+  d.worker = None
+  d.update()
+  assert d.can_sock is None
 
 
 def daemon(tmp_path, monkeypatch, **sm):
@@ -1877,7 +1991,7 @@ class TestGuide:
 
   def test_step_1_back_up_with_the_engine_running(self):
     st = {"identity": APP_STOCK, **GATES_OK, "offers": {"backup": True}}
-    assert view.card(st) == view.Card("back up", "step 1 of 5", None, "Stay parked, engine on. About 17 min.")
+    assert view.card(st) == view.Card("back up", "step 1 of 5", None, "Stay parked, engine on. About 10 min.")
     off = {**st, "gates_backup": ["engine off: start the engine (or a charger)"]}
     assert view.card(off) == view.Card("start engine", "step 1 of 5", None, "Start the engine and stay parked.")
     low = {**st, "gates_backup": ["battery 11.80 V, need 12.0 V (engine running or a charger)"]}

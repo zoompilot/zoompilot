@@ -75,7 +75,7 @@ GATE_TEXT = (("storage full", "The comma's storage is full. Delete drives, then 
              ("not a Mazda", "This is for Mazda only."), ("no panda", "Wait: the panda is starting."),
              ("no deviceState", "Wait: the comma is starting."), ("flash safety mode", "Wait: the panda is starting."))
 BATTERY_RE = re.compile(r"battery ([\d.]+) V, need ([\d.]+) V \((.*)\)")
-BACKUP_TIME = "Start the engine, then back up. About 17 min."   # one code read (923 s), one data read (79 s)
+BACKUP_TIME = "Start the engine, then back up. About 10 min."   # 85,200 reads of 5 bytes, 6.5 ms each on the emulator
 
 RUNNING = {"identify": "Reading EPS", "backup": "Backing up", "install": "Installing", "update": "Updating",
            "finish": "Installing",
@@ -100,7 +100,7 @@ RUNS = {"part": "Newer or another project's. openpilot will not steer until that
         "unknown": "Another project's firmware. openpilot will not steer until its software restores stock."}
 # a lock that is on, over firmware that may be fine: only the read takes it off
 UNLOCK_CHECK = "check eps to let openpilot steer again. Parked, engine off: no steering assist for 10 s."
-UNLOCK_BACKUP = "Back up to let openpilot steer again. Parked, engine on, about 17 min."
+UNLOCK_BACKUP = "Back up to let openpilot steer again. Parked, engine on, about 10 min."
 UNLOCK_START = "Start the engine, stay parked, then back up to let openpilot steer again."
 # why an operation (or a read) stopped, as (title, line)
 REASONS = {"key": ("Key refused", "Ignition off for 10 min, then try again."),
@@ -613,7 +613,7 @@ def guide(st: dict | None) -> Card | None:
     if not gates and lock:
       return Card("back up", "", None, UNLOCK_BACKUP)         # no step line: the reason needs its room
     if not gates:
-      return Card("back up", _step(1), None, "Stay parked, engine on. About 17 min.")
+      return Card("back up", _step(1), None, "Stay parked, engine on. About 10 min.")
     # the backup runs with the engine running: starting it fixes the ignition, the engine and the battery at once
     if any(g.startswith(("ignition off", "engine off: start", "battery")) for g in gates):
       low = any(g.startswith("battery") for g in gates)

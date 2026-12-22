@@ -424,6 +424,7 @@ void pandad_run(Panda *panda) {
 
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
   while (!do_exit) {
+    const uint64_t tick = nanos_since_boot();
     can_recv(panda, &pm);
 
     // Process peripheral state at 20 Hz
@@ -463,6 +464,13 @@ void pandad_run(Panda *panda) {
       } else {
         LOGD("%s", log.c_str());
       }
+    }
+
+    // An EPS backup waits for the reply to every 5 bytes: collect CAN every 2 ms, not once a tick. The last one starts
+    // early enough to leave the tick at 10 ms.
+    while (eps_flash && !do_exit && nanos_since_boot() - tick < 7e6) {
+      util::sleep_for(2);
+      can_recv(panda, &pm);
     }
 
     rk.keepTime();

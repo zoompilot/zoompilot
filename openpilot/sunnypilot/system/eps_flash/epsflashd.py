@@ -66,6 +66,7 @@ SPEED_WAIT_S = 3.0    # for the speed frame asked for right before the EPS enter
 DRIVE_FRESH_S = 3.0   # gear and speed (race_probe.car): the can socket keeps 1 batch in 10, a gear frame about 1/s
 ENGINE_RUNNING_RPM = 300.0
 ENGINE_FRESH_S = 1.0
+SESSION_BATCHES = 8       # can messages looked at a pass during a session: 16 ms and more of the bus, ENGINE_DATA comes every 10
 LISTEN = "EpsFlashListen"
 # The rest before an erase from the application: the ignition comes on with the engine off REST_S before it. The
 # EPS judges each ignition cycle. The owner's car, 2026-12-15: the ignition on 14 s after the engine stopped and the
@@ -440,6 +441,7 @@ class Daemon:
     self.rpm: tuple[float, float] | None = None     # (monotonic, rpm) of the last ENGINE_DATA
     self.kph: tuple[float, float] | None = None       # the speed in the same frame
     self.car = Car(DRIVE_FRESH_S)                   # gear and speed, for the page to close out of park
+    self.can_sock = None                            # every can message, while a session runs
     self.rx0: int | None = None                     # the panda's bus 0 receive count, for the frames since
     self.watch = CarWatch(self._car_log, path=os.path.join(store_root, WATCH_FILE))
     self.listening = False
@@ -568,6 +570,19 @@ class Daemon:
       self.params.put_bool(LISTEN, want)
       self.listening = want
 
+  def _can(self) -> list:
+    """The bus since about 10 ms ago. The SubMaster keeps the last message only: 10 ms of it, but 2 ms during a session
+    (pandad.cc), which most frames are not in, so then the last SESSION_BATCHES are read."""
+    frames = list(self.sm["can"]) if self.sm.updated.get("can", False) else []
+    if self.worker is None or not self.worker.is_alive():
+      self.can_sock = None
+      return frames
+    if self.can_sock is None:
+      self.can_sock = messaging.sub_sock("can")
+    for raw in messaging.drain_sock_raw(self.can_sock)[-SESSION_BATCHES:]:
+      frames += messaging.log_from_bytes(raw).can
+    return frames
+
   def update(self):
     self.sm.update(0)
     p = self.panda()
@@ -576,14 +591,13 @@ class Daemon:
       self.volts.append((now, p["voltage"]))
     while self.volts and now - self.volts[0][0] > VOLTAGE_WINDOW_S:
       self.volts.popleft()
-    if self.sm.updated.get("can", False):
-      for c in self.sm["can"]:
-        if c.src == ENGINE_BUS and c.address in (ENGINE_ID, GEAR):
-          self.car.update(now, c.address, bytes(c.dat))
-          if c.address == ENGINE_ID and len(c.dat) >= 2:
-            self.rpm = (now, ((c.dat[0] << 8) | c.dat[1]) * 0.25)
-          if c.address == ENGINE_ID and len(c.dat) >= 4:
-            self.kph = (now, ((c.dat[2] << 8) | c.dat[3]) * 0.01)
+    for c in self._can():
+      if c.src == ENGINE_BUS and c.address in (ENGINE_ID, GEAR):
+        self.car.update(now, c.address, bytes(c.dat))
+        if c.address == ENGINE_ID and len(c.dat) >= 2:
+          self.rpm = (now, ((c.dat[0] << 8) | c.dat[1]) * 0.25)
+        if c.address == ENGINE_ID and len(c.dat) >= 4:
+          self.kph = (now, ((c.dat[2] << 8) | c.dat[3]) * 0.01)
     # bus 0 frames from the panda's own count: the can socket here keeps only its latest batch (1 in 10)
     rx0 = p["rx0"] if p is not None else None
     frames = (rx0 - self.rx0) & 0xFFFFFFFF if rx0 is not None and self.rx0 is not None else 0

@@ -106,7 +106,7 @@ MAX_REFUSALS = 3        # refusals of a block no image can do without; after the
 # segment medians are 12.56-13.79 V (Mazda's variable-voltage alternator).
 # Engine state (epsflashd, ENGINE_DATA 0x202): an erase needs the engine off, because a tester's EPS refused the
 # programming session (NRC 0x22 to 10 02) with the engine running, and ours accepted it parked with the engine off.
-# A read-only backup needs the engine running or a charger (CHARGER_MV with the engine off; it takes 30-60 min and a
+# A read-only backup needs the engine running or a charger (CHARGER_MV with the engine off; it takes 10-20 min and a
 # rested battery sags below the floor), and stops below the floor.
 # Erase floor 11.3 V: owner decision 2026-12-15 (11.5 V from 2026-12-07), so a rested battery can try: the owner's
 # car read 11.49-11.74 V with the ignition on and the engine off, and its EPS accepted programming then. A charger is
