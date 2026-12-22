@@ -87,6 +87,16 @@ class TestMADSStateMachine(OpenpilotTestCase):
         self.state_machine.state = state
         assert self.state_machine.update()[1] is not blocked          # steering
 
+  def test_a_brake_pause_does_not_come_back_with_a_suspect_law(self):
+    # the silent resume on release is an engagement like any other
+    for suspect in (True, False):
+      self.clear_events()
+      self.events_sp.add(EventNameSP.silentLkasEnable)
+      if suspect:
+        self.events_sp.zp.add(EventNameZP.angleEpsLawSuspectRestart)
+      self.state_machine.state = State.paused
+      assert self.state_machine.update()[1] is not suspect
+
   def test_a_suspect_steering_law_keeps_cruise_out_too(self):
     from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import EngagementEvents
     for blocked in (True, False):

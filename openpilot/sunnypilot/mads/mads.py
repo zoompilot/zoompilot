@@ -46,6 +46,7 @@ class ModularAssistiveDrivingSystem:
     self.allow_always = False
     self.no_main_cruise = False
     self.lateral_held = False
+    self.steering_law_suspect = False
     self.selfdrive = selfdrive
     self.selfdrive.enabled_prev = False
     self.state_machine = StateMachine(self)
@@ -128,6 +129,19 @@ class ModularAssistiveDrivingSystem:
     # the brake under disengage) wins: the pause would otherwise mask it.
     if self.events_sp.zp.has(EventNameZP.stockLkasOff) and self.enabled and not self.events_sp.contains(ET.USER_DISABLE):
       self.transition_paused_state()
+
+  def end_suspect_steering(self, CS: structs.CarState) -> None:
+    """The angle EPS suspects its own steering law and goes on steering (Mazda, angleEpsLawSuspectRestart: for the rest of the drive).
+    One press of CANCEL or of the brake ends steering then, whatever cruise is doing and whatever the brake is set to do for
+    steering: it is what a frightened driver presses. A new press of the brake: with the foot already on it when the warning
+    comes, the warning would otherwise take the steering away at that moment. The panda has no part in it: it lets the angle
+    EPS's STANDBY through while it still allows lateral, and its MADS heartbeat ends that."""
+    suspect = self.events_sp.zp.has(EventNameZP.angleEpsLawSuspectRestart)
+    cancel = any(be.type == ButtonType.cancel and be.pressed for be in CS.buttonEvents)
+    brake = CS.brakePressed and not self.selfdrive.CS_prev.brakePressed and self.steering_law_suspect
+    if suspect and self.enabled and (cancel or brake):
+      self.events_sp.add(EventNameSP.lkasDisable)
+    self.steering_law_suspect = suspect
 
   def transition_paused_state(self):
     if self.state_machine.state != State.paused:
@@ -235,6 +249,7 @@ class ModularAssistiveDrivingSystem:
       if (CS.brakePressed or CS.regenBraking) and self.events_sp.has(EventNameSP.lkasEnable):
         self.events_sp.zp.add(EventNameZP.silentPedalPressed)
 
+    self.end_suspect_steering(CS)
     self.update_stock_lkas()
 
     if self.should_silent_lkas_enable(CS):

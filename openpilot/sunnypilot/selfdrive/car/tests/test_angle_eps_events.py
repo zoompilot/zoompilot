@@ -677,10 +677,17 @@ class TestLawSuspect:
     sound = log.SelfdriveState.AudibleAlert
     alert = {w: EVENTS_ZP[getattr(EventNameZP, e)][ET.WARNING] for w, e in LAW_EVENTS.items()}
     urgent, held, calm = alert["takeControl"], alert["takeControlHeld"], alert["holding"]
-    assert urgent.alert_text_1 == "TAKE CONTROL" and urgent.alert_size == log.SelfdriveState.AlertSize.full and urgent.priority == Priority.HIGHEST
+    assert (urgent.alert_text_1, urgent.alert_text_2) == ("STEERING STUCK", "Hold wheel, press CANCEL or brake")
+    assert urgent.alert_size == log.SelfdriveState.AlertSize.full and urgent.priority == Priority.HIGHEST
     assert urgent.audible_alert == sound.warningImmediateSystem and urgent.creation_delay == 0.
     assert (held.alert_text_1, held.alert_text_2, held.alert_size) == (urgent.alert_text_1, urgent.alert_text_2, urgent.alert_size)
     assert held.audible_alert == sound.none and calm.audible_alert == sound.prompt and calm.alert_size == log.SelfdriveState.AlertSize.mid
+
+  def test_its_headline_is_no_other_alerts(self):
+    # "Take Control, Turn Exceeds Steering Limit" is an everyday one
+    from openpilot.selfdrive.selfdrived.events import EVENTS
+    texts = [a.alert_text_1.lower() for m in (EVENTS, EVENTS_ZP) for ev in m.values() for a in ev.values() if hasattr(a, "alert_text_1")]
+    assert "take control" in texts and texts.count("steering stuck") == 2 and texts.count("keep holding") == 1
 
   def test_the_warning_is_only_there_while_openpilot_steers(self):
     from opendbc.car.mazda.angle_v6 import LawWarning

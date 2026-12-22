@@ -69,6 +69,11 @@ def road_edge_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster
                Priority.LOW, VisualAlert.none, audible, 0.1)
 
 
+# What ends it stands on the screen: a frightened driver brakes first (eps_angle BLIND_warning_line.md, amendment 3). One press of
+# either is enough while the law is suspect, whatever the settings (mads.py end_suspect_steering)
+LAW_SUSPECT_ALERT = ("STEERING STUCK", "Hold wheel, press CANCEL or brake", AlertStatus.critical, AlertSize.full, Priority.HIGHEST, VisualAlert.steerRequired)
+
+
 def speed_assist_switched_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   state = "On" if SelfdrivedZP.switched_to else "Off"
   return NormalPermanentAlert(f"Speed Assist {state}", duration=1.5)
@@ -333,24 +338,16 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # sending its target, since letting go would take the torque away in the bend. It stays while openpilot is engaged, also
   # where steering has ended by itself and does not come back (AngleSender.law_off).
   EventNameZP.angleEpsLawSuspect: {
-    ET.WARNING: Alert(
-      "TAKE CONTROL",
-      "Steering May Be Stuck",
-      AlertStatus.critical, AlertSize.full,
-      Priority.HIGHEST, VisualAlert.steerRequired, log.SelfdriveState.AudibleAlert.warningImmediateSystem, .2),
+    ET.WARNING: Alert(*LAW_SUSPECT_ALERT, log.SelfdriveState.AudibleAlert.warningImmediateSystem, .2),
   },
   EventNameZP.angleEpsLawSuspectHeld: {
-    ET.WARNING: Alert(
-      "TAKE CONTROL",
-      "Steering May Be Stuck",
-      AlertStatus.critical, AlertSize.full,
-      Priority.HIGHEST, VisualAlert.steerRequired, AudibleAlert.none, .2),
+    ET.WARNING: Alert(*LAW_SUSPECT_ALERT, AudibleAlert.none, .2),
   },
   # the driver was already holding against it when it came: he needs to know why, not a siren
   EventNameZP.angleEpsLawSuspectHolding: {
     ET.WARNING: Alert(
       "Keep Holding",
-      "The steering pushes against you",
+      "Steering stuck, press CANCEL or brake",
       AlertStatus.userPrompt, AlertSize.mid,
       Priority.HIGH, VisualAlert.steerRequired, AudibleAlert.prompt, .2),
   },
