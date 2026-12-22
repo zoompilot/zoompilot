@@ -218,15 +218,13 @@ std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroa
   // eps_flash: ELM327 instead, relay closed as in NO_OUTPUT; it lets 8-byte frames out on 0x600-0x7FF only, and
   // epsflashd narrows that to 0x730 and 0x6B0 (eps_flash/canio.py)
   // race_probe (RaceProbeSession, offroad only, never with eps_flash): Mazda's probe mode while the ignition is on,
-  // with the race's bus hold off, so raceprobed can see where the PCM reads. The panda forgets the overrides
-  // only when its mode is set (it drops to SILENT when it loses the heartbeat), so they follow each set.
+  // which races with the bus hold off, so raceprobed can see where the PCM reads.
   bool should_close_relay = !ignition_local || !is_onroad;
   race_probe_mode = false;
   bool ignition_panda = (health.flags_pkt & (HEALTH_FLAG_IGNITION_LINE | HEALTH_FLAG_IGNITION_CAN)) != 0U;
   if (should_close_relay && race_probe && !eps_flash && ignition_panda) {
     if ((health.safety_mode_pkt != (uint8_t)(cereal::CarParams::SafetyModel::MAZDA)) || (health.safety_param_pkt != MAZDA_RACE_PROBE_PARAM)) {
       panda->set_safety_model(cereal::CarParams::SafetyModel::MAZDA, MAZDA_RACE_PROBE_PARAM);
-      panda->set_race_probe(0, true);
     }
     race_probe_mode = true;
   } else if (should_close_relay && eps_flash) {
