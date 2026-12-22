@@ -73,8 +73,8 @@ def fill_angle_eps(angle_eps, car_state, controller) -> None:
     angle_eps.lagSample = int(lag) if lag is not None else -128
     angle_eps.absOkB = int(ok_b) & 0xFF if ok_b is not None else 0
     angle_eps.fineBad = int(fine_bad) & 0xFF if fine_bad is not None else 0
-    timer = getattr(fb, "pass_timer", None)   # MEAS_PASS (rc4): TCNT_1 counts of 0.8 us into the main tick
-    angle_eps.passTimer = int(timer) & 0xFFFF if timer is not None else 0
+  timer = getattr(fb, "pass_timer", None)   # MEAS_PASS: TCNT_1 counts of 0.8 us into the main tick. V6 sends it without the others
+  angle_eps.passTimer = int(timer) & 0xFFFF if timer is not None else 0
   timer_max = getattr(fb, "pass_timer_max", None)
   angle_eps.passTimerMax = int(timer_max) & 0xFFFF if timer_max is not None else 0
   # V6's LIMIT page and the log-only checks (opendbc angle_v6.LimitWatch), for logs; untouched until there is something

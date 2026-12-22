@@ -742,7 +742,8 @@ struct CarStateZP @0xc879af11c43cb400 {
     # lagSample: SAS minus the coarse angle on the page's own tick, 1/16 deg, saturated at +-127, -128 while the SAS was
     # invalid (and before the first sample). absOkB / fineBad: the flag bytes the lag pages carry (ABS_OK_B on LAG_A,
     # FINE_BAD on LAG_F). passTimer: the cave's pass timer (SET 15, EPS rc4 on), TCNT_1 counts of 0.8 us from the main
-    # tick's start to the page's build (a 4 ms tick is 5000), 0 before the first such page.
+    # tick's start to the page's build (a 4 ms tick is 5000), 0 before the first such page. An EPS may send it alone: hasMeasurement
+    # stays false then.
     hasMeasurement @19 :Bool;
     coarseOffset @20 :Int16;
     coarseConf @21 :UInt16;

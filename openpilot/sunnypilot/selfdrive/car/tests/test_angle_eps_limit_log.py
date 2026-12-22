@@ -76,9 +76,9 @@ def test_limit_page_and_watch():
   assert (a.appliedLimit, a.appliedSlew) == (1379, 909)
   page(fb, 30_000_000, angle.Page.TRIM, [0x12, 0x34, angle.MEAS_PASS << 1], 3)
   page(fb, 40_000_000, angle.Page.TRIM, [0x01, 0x00, angle.MEAS_PASS << 1], 4)
-  # passTimerMax from the first MEAS_PASS page on; passTimer stays with the other measurement pages (none here), as before
+  # the largest and the latest from the first MEAS_PASS page on, though no other measurement page came
   a = fill(fb, watch)
-  assert (a.passTimerMax, a.passTimer, a.hasMeasurement) == (0x1234, 0, False)
+  assert (a.passTimerMax, a.passTimer, a.hasMeasurement) == (0x1234, 0x100, False)
 
 
 def test_a_watch_that_turned_itself_off():

@@ -77,3 +77,18 @@ def test_measurement_pages():
   assert fb.pass_timer == 0x1234 and a.passTimer == 0x1234
   meas(fb, 80_000_000, angle.MEAS_PASS, 0xFF, 0xFF, 10)
   assert fill(fb).passTimer == 0xFFFF
+
+
+def test_the_pass_timer_alone():
+  """V6 keeps this one of the measurement pages; the places of the others carry the ordinary TRIM page. It is logged all the same, and
+  nothing claims a measurement that never came."""
+  fb = feedback()
+  for k in range(16):
+    timer = 3000 + k
+    page = (angle.MEAS_PASS, timer >> 8, timer & 0xFF) if k % 8 == 7 else (5, 0xFF, 0xF0)       # SET 5, trim -16
+    meas(fb, 10_000_000 * (k + 1), *page, ctr=k % 15 + 1)
+    a = fill(fb)
+    last = 0 if k < 7 else 3007 if k < 15 else 3015
+    assert (a.passTimer, a.passTimerMax) == (last, last)
+    assert not a.hasMeasurement and (a.coarseOffset, a.coarseConf, a.lagSample, a.absOkB, a.fineBad) == (0,) * 5
+    assert fb.assist_set == 5 and a.thetaTrim == pytest.approx(fb.trim_deg) and fb.trim_deg < 0 and not fb.permanent_fault
