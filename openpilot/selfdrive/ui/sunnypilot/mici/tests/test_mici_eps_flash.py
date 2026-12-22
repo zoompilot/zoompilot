@@ -242,6 +242,18 @@ def test_every_card_text_fits_the_card(gui, params):
     assert len(lines) <= eps_flash.detail_lines(c), (name, lines)
 
 
+def test_the_lock_alert_fits_the_drive_screen(gui, params):
+  from openpilot.selfdrive.selfdrived.events import ET
+  from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
+  from openpilot.selfdrive.ui.mici.onroad.alert_renderer import ALERT_MARGIN, Alert, AlertRenderer
+  from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import EVENTS_ZP, EventNameZP
+  a = EVENTS_ZP[EventNameZP.angleEpsFlashLocked][ET.PERMANENT]
+  r = AlertRenderer(alert_source=lambda: Alert(a.alert_text_1, a.alert_text_2, a.alert_size, a.alert_status))
+  w = 536 - SIDE_PANEL_WIDTH
+  helpers.render(r, w, 240)
+  assert r._alert_text2_label.rect.y + r._alert_text2_label.get_content_height(int(w - 2 * ALERT_MARGIN)) <= 240
+
+
 def test_the_owners_screen_reads_as_sentences(gui, params):
   from openpilot.sunnypilot.system.eps_flash import view
   assert view.card(STATES["angle_update_low_unrested"]) == \

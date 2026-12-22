@@ -91,6 +91,7 @@ PATCH_DIRS = (os.path.join(os.path.dirname(os.path.abspath(__file__)), "patches"
 STOCK_SHA256 = "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c"   # KSD5-3210X-C-00 / KJ01-3210X-A-00
 STOCK_REST_SHA256 = "c4341c009b6a55b876bebbb9adceda5398d8de96283571bcb439afbba15def3b"   # its first 0x30000 bytes: all but the kit's three blocks
 STOCK_F188 = "KSD5-3210X-C-00"
+STOCK_NUMBER = r"KSD5-[0-9A-Z]{5}-[A-Z]-[0-9]{2}"
 BOOT_F188 = "KJ01-3210X-A-00"
 MAX_CYCLES = 90
 # The owner's policy (2026-12-21) for a unit that runs again after a refused erase: one more Install or Update per block,
@@ -155,6 +156,9 @@ UNREADABLE = (OSError, ValueError, RecursionError)      # what a file that is da
 # What the disk refused, by path: the newest content, kept until it takes it (Store.flush). After the first erase no file
 # may stop a flash: the EPS is left in its boot then, and finishing is what helps.
 _UNSAVED: dict = {}
+
+# Key refusals that are over, but whose file the disk would not let go of: not counted again while this process runs.
+_KEY_OVER: set[str] = set()
 
 
 def _keep_json(path: str, obj) -> str | None:
@@ -224,6 +228,14 @@ def finishable(j: dict | None, patches, hardware: bool = True) -> bool:
                                                              _newer(patches, cand[1], j["source_sha256"])))
 
 
+def _read_bytes(path: str) -> bytes | None:
+  try:
+    with open(path, "rb") as f:
+      return f.read()
+  except OSError:
+    return None
+
+
 def _clean_journal(j) -> dict | None:
   """What a journal says, with the types the kit relies on; None when it is no journal at all."""
   if not isinstance(j, dict):
@@ -271,7 +283,8 @@ class Store:
     self.dumps = os.path.join(self.unit_dir, "dumps")
     self.logs = os.path.join(self.unit_dir, "logs")
     for d in (self.dumps, self.logs):
-      os.makedirs(d, exist_ok=True)
+      with contextlib.suppress(OSError):        # the daemon opens this on every pass: what needs the folder fails by itself, and says so
+        os.makedirs(d, exist_ok=True)
     self.backup_path = os.path.join(self.unit_dir, "backup.json")
     self.journal_path = os.path.join(self.unit_dir, "journal.json")
     self.cycles_path = os.path.join(self.unit_dir, "erase_cycles.json")
@@ -282,21 +295,38 @@ class Store:
   # The EPS refused a security key (NRC 0x35/0x36/0x37 to 27): each try costs an attempt, and on the owner's car two
   # wrong keys left it refusing programming for a long time. No key is sent again until the car has been off.
   def key_refusal(self) -> dict | None:
+    if self.key_refusal_path in _KEY_OVER:
+      return None
     got = _read_json(self.key_refusal_path, None)
     if got is None and os.path.exists(self.key_refusal_path):
       # one was written and cannot be read: a key was refused, at the file's time
-      got = {"nrc": None, "wall": os.path.getmtime(self.key_refusal_path)}
+      try:
+        got = {"nrc": None, "wall": os.path.getmtime(self.key_refusal_path)}
+      except OSError:
+        got = {"nrc": None, "wall": time.time()}  # noqa: TID251 its age cannot be read: only the car being off ends it
     return got if isinstance(got, dict) and isinstance(got.get("wall"), (int, float)) else None
 
   def set_key_refusal(self, entry: dict) -> None:
+    _KEY_OVER.discard(self.key_refusal_path)
     _keep_json(self.key_refusal_path, entry)
 
-  def clear_key_refusal(self) -> None:
-    _UNSAVED.pop(self.key_refusal_path, None)
+  def clear_key_refusal(self) -> str:
+    """The wait is over, whatever the disk says: the file goes, or what is there instead of one (a folder) goes out of the way, or it
+    stays and is not counted again in this run. How, for the log."""
+    path = self.key_refusal_path
+    _UNSAVED.pop(path, None)
     try:
-      os.remove(self.key_refusal_path)
+      os.remove(path)
+      return "removed"
     except FileNotFoundError:
-      pass
+      return "removed"
+    except OSError as e:
+      try:
+        os.rename(path, next(p for k in range(1, 1000) if not os.path.lexists(p := f"{path}.old{k}")))
+        return "moved away"
+      except (OSError, StopIteration):
+        _KEY_OVER.add(path)
+        return f"the disk keeps it ({e}), not counted again in this run"
 
   def backups(self) -> list[dict]:
     """The records of the dumps, as far as they can be read. Which one counts: restore_entry."""
@@ -334,17 +364,18 @@ class Store:
     if not raw or ours(j):
       return
     more = os.path.join(self.unit_dir, "journal.foreign.more")
-    before = b""
-    for n in (*kept, "journal.foreign.more"):
-      if os.path.isfile(os.path.join(self.unit_dir, n)):
-        with open(os.path.join(self.unit_dir, n), "rb") as f:
-          before = f.read()
-        if before == raw or (n == "journal.foreign.more" and raw + b"\n" in before):
-          return
+    if any(_read_bytes(os.path.join(self.unit_dir, n)) == raw for n in kept):      # one that cannot be read is not this one
+      return
+    before = _read_bytes(more) if os.path.lexists(more) else b""
+    if before is not None and raw + b"\n" in before:
+      return
     path = free
-    if len(kept) >= MAX_FOREIGN and not os.path.isdir(more):
-      path, raw = more, (before if os.path.exists(more) else b"") + raw + b"\n"
-    tmp = os.path.join(self.unit_dir, "journal.foreign.tmp")
+    if len(kept) >= MAX_FOREIGN and before is not None:         # else one more number: what cannot be read is not written over
+      path, raw = more, before + raw + b"\n"
+    # whatever has the name already (a folder, a file without rights) must not bar the copy, and with it the restore
+    tmp = next(p for k in range(1000) if not os.path.isdir(p := os.path.join(self.unit_dir, f"journal.foreign.tmp{k or ''}")))
+    with contextlib.suppress(OSError):
+      os.remove(tmp)
     try:
       with open(tmp, "wb") as f:
         f.write(raw)
@@ -355,6 +386,10 @@ class Store:
       with contextlib.suppress(OSError):
         os.remove(tmp)
       raise
+
+  def any_journal(self) -> bool:
+    """Whether this comma has, or had, a journal of this unit: ours or not, readable or not."""
+    return self.journal_path in _UNSAVED or any(n.startswith("journal") for n in os.listdir(self.unit_dir))
 
   def blocked(self) -> dict | None:
     got = _read_json(self.blocked_path, None)
@@ -495,7 +530,11 @@ def load_patches(dirs=PATCH_DIRS) -> list[tuple[str, dict]]:
   for d in dirs:
     if not os.path.isdir(d):
       continue
-    for n in sorted(os.listdir(d)):
+    try:
+      names = sorted(os.listdir(d))
+    except OSError:
+      continue
+    for n in names:
       if n.endswith(".json"):
         path = os.path.join(d, n)
         try:
@@ -864,6 +903,27 @@ def _worn_out(ctx: Ctx, blocks) -> None:
     raise Abort(f"part {' and '.join(str(PART[a]) for a in at)} of the EPS has reached its erase limit ({MAX_CYCLES}): send the log", reason="worn")
 
 
+_CHANGES: dict[tuple[str, int], dict[int, int]] = {}
+
+
+def _changes(p: dict, block: tuple[int, int]) -> dict[int, int]:
+  """What a patch makes of stock in one block: {address: byte}."""
+  k = (p["result_sha256"], block[0])
+  if k not in _CHANGES:
+    at = [(int(a, 16), bytes.fromhex(d)) for a, d in p["runs"]]
+    _CHANGES[k] = {a + i: x for a, d in at for i, x in enumerate(d) if block[0] <= a + i < block[1]}
+  return _CHANGES[k]
+
+
+def update_blocks(patches, held: str | None, new: str | None) -> set[int]:
+  """What an update from one release to another erases: the blocks they differ in, by their patches of the same stock image, and
+  0x50000 (always the first erase). Every block where one of them has no patch here."""
+  p = {x["result_sha256"]: x for _, x in patches if x["stock_sha256"] == STOCK_SHA256}
+  if held not in p or new not in p:
+    return set(PART)
+  return {b[0] for b in KIT_BLOCKS if b == V.GUARD or _changes(p[held], b) != _changes(p[new], b)}
+
+
 def closed(j: dict | None) -> bool:
   """No Install or Update: a block refused twice since its last good erase. A block refused again without a change leaves
   the image that runs whole but for blocks this run erased, and the recovery puts those back (TestRefusedErase)."""
@@ -888,10 +948,11 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool, l
     # no journal and no text takes this button away: the nine CRCs decide, when it is pressed (recover)
     out["restore"] = restore_e is not None
     j = store.journal()
-    # the releases share 0x30000: only an update never erases it
     out["no_finish"] = unfinished(j, patches) and not finishable(j, patches, hardware)
-    out["resume"] = restore_e is not None and finishable(j, patches, hardware) and \
-      not gone & ({0x40000, 0x50000} if j["direction"] == "update" else set(PART))
+    out["resume"] = restore_e is not None and finishable(j, patches, hardware)
+    if out["resume"] and gone:
+      cand, _ = usable_patch(patches, STOCK_SHA256, hardware)
+      out["resume"] = not gone & (update_blocks(patches, j["source_sha256"], cand[1]["result_sha256"]) if j["direction"] == "update" else set(PART))
     out["why"]["flash"] = "the unit is in its boot: only Finish or Restore"
     if restore_e is None:
       out["why"]["restore"] = out["why"]["resume"] = "no stock dump of this unit"
@@ -911,7 +972,8 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool, l
     out["why"]["flash"] = "the EPS already runs a modified image"
     # update: a known older release -> the newest patch, built from the unit's own stock backup (never patch on patch)
     cand, why = usable_patch(patches, STOCK_SHA256, hardware)
-    if gone & {0x40000, 0x50000}:
+    need = update_blocks(patches, identity.get("result_sha256"), cand[1]["result_sha256"] if cand else None)
+    if gone & need:
       out["why"]["update"] = "a part has reached its erase limit"
     elif closed(store.journal()):
       out["why"]["update"] = "a block refused its erase: no update until a restore of stock erased and wrote it"
@@ -925,6 +987,7 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool, l
       out["why"]["update"] = "already the newest release"
     else:
       out["update"] = True
+      out["update_erases"] = [f"0x{a:05X}" for a in sorted(need)]
       out["update_to"] = cand[1].get("build")
       out["patch"] = {k: cand[1].get(k) for k in ("name", "build", "cal_id", "result_sha256", "result_f188", "test_only")}
     return out
@@ -936,6 +999,9 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool, l
   out["why"]["restore"] = "the EPS runs its stock image"
   if restore_e is None:
     out["why"]["flash"] = "no stock dump of this unit: back up first"
+  elif out["blocked"] is not None:
+    # its number is stock's, but the last read was not: an install would stop before its first erase. A backup reads it anew
+    out["why"]["flash"] = "the last read found another image than the stock one our releases are built on"
   elif gone:
     out["why"]["flash"] = "a part has reached its erase limit"
   elif closed(store.journal()):
@@ -1148,8 +1214,16 @@ def _backup_reads(ctx: Ctx, reader, ident: dict, ts: str) -> dict:
     done_before += C.CODE[1]
     st.plain("Read the firmware again to check it.")
     if c1 != c2:
+      proven = journal_image(ctx.store.journal(), ident["f188"])
+      # one bad transfer costs a proven release nothing: the other read is that image, byte for byte. Anything else is angle
+      # firmware without a read to trust
+      doubt = bool(ident.get("modified")) and (proven is None or proven not in (sha256(c1), sha256(c2)))
+      if doubt:
+        st.line("angle firmware, and neither read is the image the journal names: angle mode locked")
+        ctx.set_lock(True)
+        ctx.store.set_blocked({"why": "reads", "crcs": {}, "images": images_key(ctx.patches), "where": "app", "f188": ident["f188"]})
       st.plain("The two reads differ: no backup saved.")
-      raise Abort("the two code passes differ: dumps kept, nothing recorded as a backup")
+      raise Abort("the two code passes differ: dumps kept, nothing recorded as a backup", reason="reads" if doubt else None)
   st.step("compare", "done")
   data_name = f"{ts}_data_1.bin"
   d1 = read("data", *C.DATA, "data", data_name)
@@ -1169,18 +1243,27 @@ def _backup_reads(ctx: Ctx, reader, ident: dict, ts: str) -> dict:
     entry["assist_set_why"] = assist_why
   if code_2 is not None:
     entry["code_2"] = code_2
+  angle = None
+  if kind == "unknown image":
+    # two equal reads, and no image of ours: whose it is cannot be told. Angle firmware, or what may be, is locked, before the disk
+    # is asked for anything
+    angle = "its part number" if ident.get("modified") else may_be_angle(c1, ctx.patches) or ("the angle page" if _sends_angle(ctx) else None)
+    if angle:
+      st.line(f"unknown image, angle mode locked: {angle}")
+      ctx.set_lock(True)
   ctx.store.add_backup(entry)
   if code_ok and (kind == "patch result" or (kind == "stock" and ctx.store.journal() is not None)):
     _proven(ctx, code_sha, ident["f188"], kind)
   elif code_ok and kind == "stock":
     ctx.set_lock(False)           # a lock from another car, on a unit this comma never flashed
+    ctx.store.set_blocked(None)
   else:
-    # two equal reads, and no image of ours: whose it is cannot be told. Angle firmware, or what may be, is locked
-    angle = "its part number" if ident.get("modified") else may_be_angle(c1, ctx.patches) or ("the angle page" if _sends_angle(ctx) else None)
-    if angle:
-      st.line(f"unknown image, angle mode locked: {angle}")
-      ctx.set_lock(True)
-    why = "part" if code_ok and ident.get("modified") else "unlisted" if angle or ctx.was_locked else "other"
+    # a stock version we do not know, whole, on a unit this comma has no journal of: a lock that is on came from another car
+    free = angle is None and code_ok and re.fullmatch(STOCK_NUMBER, ident["f188"] or "") is not None and not ctx.store.any_journal()
+    if free and ctx.was_locked:
+      st.line("a stock version, never flashed here: the angle lock came from another car, cleared")
+      ctx.set_lock(False)
+    why = "part" if code_ok and ident.get("modified") else "unlisted" if angle or (ctx.was_locked and not free) else "other"
     ctx.store.set_blocked({"why": why, "crcs": {}, "images": images_key(ctx.patches), "where": "app", "f188": ident["f188"]})
   st.step("stock", "done" if kind == "stock" and code_ok else "fail")
   msg = f"backup done: code {kind} ({code_sha[:16]}), checks {'pass' if code_ok else 'FAIL: ' + ', '.join(bad)}"
@@ -1935,8 +2018,8 @@ def pick_image(got: dict, images: dict[str, tuple[dict, int]], named: list, refu
   that may only be released (test-only ones, on hardware). Nothing to rewrite: the unit holds that image whole.
   An image counts when the journal names it (the driver started it, or it ran), or when a block only it has shows that
   the unit held it. Only where the journal lost what ran, an offered release that shares a block with the unit does too.
-  The first of: no refused block to erase, or the fewest refusals; named or held, else the lowest build that shares; the
-  fewest intact blocks erased; the order given."""
+  The first of: no refused block to erase, or the fewest refusals; named or held, else the lowest build that shares and that
+  openpilot still drives, else the lowest that shares; the fewest intact blocks erased; the order given."""
   holds = {e: {s for s, (crcs, _) in images.items() if crcs[e] == got[e]} for e in KIT_BLOCKS}
   order = [s for s in dict.fromkeys(named) if s in images]
   best = None
@@ -1946,9 +2029,9 @@ def pick_image(got: dict, images: dict[str, tuple[dict, int]], named: list, refu
     if any(got[e] != crcs[e] for e in got if e not in KIT_BLOCKS) or (changed and sha in no_write):
       continue
     if sha in order or not changed or any(holds[e] == {sha} for e in KIT_BLOCKS):
-      guess = 0
+      guess = (False, 0)
     elif None in named and R.offered(build) and any(sha in holds[e] for e in KIT_BLOCKS):
-      guess = build
+      guess = (build not in A.BUILDS, build)
     else:
       continue
     refusals = sum(refused.get(a, 0) for a, _ in ({*changed, V.GUARD} if changed else ()))

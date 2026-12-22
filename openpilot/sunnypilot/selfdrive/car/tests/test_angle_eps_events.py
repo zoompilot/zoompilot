@@ -548,10 +548,14 @@ class TestEpsFlashLock:
 
   @pytest.mark.parametrize("steer_control_type", ["angle", "torque"])
   def test_locked_refuses_steering_and_says_why(self, steer_control_type):
+    from openpilot.selfdrive.selfdrived.events import ET
     events, events_sp = self.events(True, steer_control_type)
     assert events.has(EventName.steerUnavailable)
     assert events_sp.zp.has(EventNameZP.angleEpsFlashLocked)
-    assert EventNameZP.angleEpsFlashLocked in EVENTS_ZP
+    alert = EVENTS_ZP[EventNameZP.angleEpsFlashLocked][ET.PERMANENT]
+    text = f"{alert.alert_text_1} {alert.alert_text_2}"
+    # it stands for a flash that did not finish and for firmware the page does not know: it claims neither
+    assert "No openpilot steering" in text and "EPS page" in text and not any(w in text for w in ("Flash", "Finished", "Resume", "estore"))
 
   def test_unlocked_adds_nothing(self):
     events, events_sp = self.events(False)

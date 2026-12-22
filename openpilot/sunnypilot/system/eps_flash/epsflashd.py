@@ -432,6 +432,7 @@ class Daemon:
     self.identity: dict | None = None
     self.parked = False
     self.flush_at = 0.0
+    self.disk_errors: dict[str, str] = {}
     self.last_cmd_id = None
     self.result: dict | None = None
     self.action: str | None = None
@@ -591,15 +592,27 @@ class Daemon:
     self.watch.feed(now, p["ignition"] if p is not None else None, self.engine(), frames,
                     p["power_save"] if p is not None else None)
     self._auto_read(now)
-    # a refused key is forgotten once the car has been off long enough (or the refusal is old)
+
+  def _forget_key(self, now: float) -> None:
+    """A refused key is forgotten once the car has been off long enough (or the refusal is old)."""
     refusal = self.key_refused()
     if refusal is not None:
       off_s = self.watch.off_s(now)
       rested = off_s is not None and off_s >= KEY_REST_S
       old = time.time() - float(refusal.get("wall", 0)) >= KEY_REFUSAL_MAX_AGE_S  # noqa: TID251 wall clock: survives a reboot
       if rested or old:
-        self.store().clear_key_refusal()
-        cloudlog.warning("epsflashd: key refusal cleared (" + ("car off" if rested else "old") + ")")
+        how = self.store().clear_key_refusal()
+        cloudlog.warning("epsflashd: key refusal cleared (" + ("car off" if rested else "old") + "): " + how)
+
+  def _disk(self, job, *args) -> None:
+    """Housekeeping of the loop that needs the disk. A disk that fails must not keep the page's commands from being read: said once."""
+    try:
+      job(*args)
+      self.disk_errors.pop(job.__name__, None)
+    except OSError as e:
+      if self.disk_errors.get(job.__name__) != str(e):
+        self.disk_errors[job.__name__] = str(e)
+        cloudlog.exception(f"epsflashd {job.__name__}")
 
   def _auto_read(self, now: float) -> None:
     """Read the EPS by itself while the page is open, the ignition on and the EPS not answering yet."""
@@ -737,8 +750,11 @@ class Daemon:
     self.params.put_bool(SESSION, False)
     self.status.line(("OK: " if out["ok"] else "FATAL: " if out.get("fatal") else "FAILED: ") + out["msg"])
     if not out["ok"]:
-      self.status.plain("Stopped: nothing changed." if not out.get("fatal") else "Stopped after an erase.")
-    if action in WRITES_EPS:
+      locked = ctx is not None and not ctx.was_locked and self.params.get_bool(LOCK)
+      self.status.plain("Stopped after an erase." if out.get("fatal") else
+                        "Stopped. The EPS is unchanged, but openpilot will not steer until its firmware is known." if locked else
+                        "Stopped: nothing changed.")
+    if action in (*WRITES_EPS, "check", "backup"):          # these two find an EPS that something else changed
       # card reuses the last fingerprint's firmware list until the comma restarts: drop it, so the next ignition
       # reads the EPS's new version (the angle-mode toggle follows carFw) without a restart
       self.params.remove("CarParamsCache")
@@ -820,9 +836,10 @@ class Daemon:
   def step(self):
     self.update()
     now = time.monotonic()
+    self._disk(self._forget_key, now)
     if now >= self.flush_at and not (self.worker is not None and self.worker.is_alive()):
       self.flush_at = now + FLUSH_EVERY_S
-      self.store().flush()
+      self._disk(self.store().flush)
     raw = self.params.get(COMMAND)
     if raw:
       self.params.remove(COMMAND)

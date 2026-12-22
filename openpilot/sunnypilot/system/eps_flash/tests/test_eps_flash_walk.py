@@ -84,7 +84,7 @@ JOURNALS = {
         source_sha256="dd" * 32),
 }
 COUNTS = {"": {}, **{f"{b} worn": {b: 90} for b in sorted(S.KIT_NAMES)}, "all worn": dict.fromkeys(S.KIT_NAMES, 91)}
-BLOCKED = (None, "part", "unknown", "unlisted", "other", "worn")
+BLOCKED = (None, "part", "unknown", "unlisted", "other", "reads", "worn")
 GATES = {"met": ([], False), "no engine signal": ([], True), "storage full": (["storage full: 3 MB free, need 32 MB"], False)}
 LAST = ({"state": "idle"}, {"state": "failed", "action": "restore_stock", "result": {"ok": False}}, {"state": "fatal", "action": "update",
       "result": {"ok": False}},
@@ -280,7 +280,8 @@ def put(c, content, where, journal, dumps, lock):
   c.boot_comma()
 
 
-FINAL = {view.REASONS[k][1] for k in ("part", "unknown", "unlisted", "other", "worn", "finish", "backup")} | {view.FOREIGN_CARD, view.PART_CARD}
+FINAL = {view.REASONS[k][1] for k in ("part", "unknown", "unlisted", "other", "reads", "worn", "finish", "backup")} | \
+  {view.FOREIGN_CARD, view.PART_CARD, *view.RUNS.values()}
 
 
 def test_every_button_does_something(tmp_path, monkeypatch):

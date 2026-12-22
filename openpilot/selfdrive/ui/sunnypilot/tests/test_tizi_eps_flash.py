@@ -276,3 +276,18 @@ def test_the_page_opens_only_offroad(stack, params, monkeypatch):
   assert not dev.eps_flash_btn.action_item.enabled
   dev._open_eps_flash()
   assert dev._eps_flash is None
+
+
+def test_the_lock_alert_fits_the_drive_screen(gui, params):
+  # one line each, never wrapped (AlertRenderer._draw_centered); the sidebar may be open
+  from openpilot.selfdrive.selfdrived.events import ET
+  from openpilot.selfdrive.ui import UI_BORDER_SIZE
+  from openpilot.selfdrive.ui.layouts.sidebar import SIDEBAR_WIDTH
+  from openpilot.selfdrive.ui.onroad import alert_renderer as r
+  from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import EVENTS_ZP, EventNameZP
+  from openpilot.system.ui.lib.application import FontWeight, gui_app
+  from openpilot.system.ui.lib.text_measure import measure_text_cached
+  a = EVENTS_ZP[EventNameZP.angleEpsFlashLocked][ET.PERMANENT]
+  room = 2160 - SIDEBAR_WIDTH - 2 * (UI_BORDER_SIZE + r.ALERT_MARGIN + r.ALERT_PADDING)
+  assert measure_text_cached(gui_app.font(FontWeight.BOLD), a.alert_text_1, r.ALERT_FONT_BIG).x <= room
+  assert measure_text_cached(gui_app.font(FontWeight.NORMAL), a.alert_text_2, r.ALERT_FONT_SMALL).x <= room

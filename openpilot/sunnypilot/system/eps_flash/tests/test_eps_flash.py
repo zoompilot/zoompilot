@@ -1170,19 +1170,103 @@ class TestKeyRefusal:
     wait(d)
     assert runs == ["flash"] and sent == [] and not d.result["ok"]
     # ignition on: kept; off for 10 minutes: cleared
-    d.update()
+    d.step()
     assert d.key_refused() is not None
     d.sm.p = {**OK_PANDA, "ignition": False}
-    d.update()
+    d.step()
     d.watch.off_since -= epsflashd.KEY_REST_S + 1
-    d.update()
+    d.step()
     assert d.key_refused() is None
 
   def test_an_old_refusal_expires(self, tmp_path, monkeypatch):
     d, _ = daemon(tmp_path, monkeypatch)
     d.store().set_key_refusal({"nrc": 0x35, "wall": time.time() - epsflashd.KEY_REFUSAL_MAX_AGE_S - 1})  # noqa: TID251
-    d.update()
+    d.step()
     assert d.key_refused() is None
+
+  @pytest.mark.parametrize("what", ["good file", "garbage", "folder", "no rights", "read-only directory", "error on delete"])
+  def test_the_wait_ends_whatever_the_disk_does(self, tmp_path, monkeypatch, what):
+    """The review's test_k. Until the car was off for 10 minutes anything of that name counts as a refused key; then it is over, once, and
+    the loop takes commands before, at and after it."""
+    d, params = daemon(tmp_path, monkeypatch)
+    monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: dict(APP_STOCK))
+    told = []
+    monkeypatch.setattr(epsflashd.cloudlog, "warning", told.append)
+    monkeypatch.setattr(epsflashd.cloudlog, "exception", lambda m: told.append("EXCEPTION " + m))
+    st = d.store()
+    path, folder = st.key_refusal_path, st.unit_dir
+    if what == "folder":
+      os.makedirs(os.path.join(path, "x"))
+    elif what in ("garbage", "no rights"):
+      with open(path, "w") as f:
+        f.write("{")
+      os.chmod(path, 0 if what == "no rights" else 0o600)
+    else:
+      st.set_key_refusal({"nrc": 0x35, "wall": time.time()})  # noqa: TID251
+    if what == "read-only directory":
+      os.chmod(folder, 0o555)
+    if what == "error on delete":
+      def broken(*a):
+        raise OSError(5, "Input/output error")
+      monkeypatch.setattr(S.os, "remove", broken)
+      monkeypatch.setattr(S.os, "rename", broken)
+
+    def tap(n):
+      params.put(epsflashd.COMMAND, {"cmd": "identify", "id": n, **page.stamp()})
+      epsflashd.tick(d, True)
+      wait(d)
+      assert params.get(epsflashd.COMMAND) is None and d.last_cmd_id == n and d.error is None and "error" in params.get(epsflashd.STATUS)
+      return params.get(epsflashd.STATUS)["key_refused"]
+    try:
+      assert tap(1) and tap(2) and not told
+      monkeypatch.setattr(d.watch, "off_s", lambda now: epsflashd.KEY_REST_S + 1)
+      assert [tap(n) for n in range(3, 8)] == [False] * 5 and d.key_refused() is None
+      assert len(told) == 1 and "key refusal cleared (car off)" in told[0]
+      kept = what in ("read-only directory", "error on delete")
+      assert ("not counted again in this run" in told[0]) is kept and os.path.lexists(path) is kept
+      assert ("moved away" in told[0]) is (what == "folder") is os.path.isdir(path + ".old1")
+      # the next refusal counts again, saved or not
+      monkeypatch.setattr(d.watch, "off_s", lambda now: None)
+      d.store().set_key_refusal({"nrc": 0x36, "wall": time.time()})  # noqa: TID251
+      assert d.key_refused()["nrc"] == 0x36 and tap(9)
+    finally:
+      os.chmod(folder, 0o755)
+
+  @pytest.mark.parametrize("what", ["the unit's folder is a file", "dumps is a file", "no right to the unit's folder", "no right to the patches",
+                                    "the flush fails"])
+  def test_a_disk_that_fails_on_every_pass_leaves_the_commands_working(self, tmp_path, monkeypatch, what):
+    d, params = daemon(tmp_path, monkeypatch)
+    monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: dict(APP_STOCK))
+    told = []
+    monkeypatch.setattr(epsflashd.cloudlog, "exception", told.append)
+    folder, locked = d.store().unit_dir, None
+    if "file" in what:
+      gone = folder if "unit" in what else os.path.join(folder, "dumps")
+      shutil.rmtree(gone)
+      open(gone, "w").close()
+    elif "right" in what:
+      locked = folder if "unit" in what else str(tmp_path / "locked")
+      os.makedirs(locked, exist_ok=True)
+      if "patches" in what:
+        d.patch_dirs = (locked, *d.patch_dirs)
+      os.chmod(locked, 0)
+    else:
+      def flush(self):
+        raise OSError(5, "Input/output error")
+      monkeypatch.setattr(S.Store, "flush", flush)
+    try:
+      for n in range(1, 5):
+        d.flush_at = 0.0
+        params.put(epsflashd.COMMAND, {"cmd": "identify", "id": n, **page.stamp()})
+        epsflashd.tick(d, True)
+        wait(d)
+        st = params.get(epsflashd.STATUS)
+        assert params.get(epsflashd.COMMAND) is None and d.last_cmd_id == n and d.error is None and "offers" in st, (n, st)
+        assert d.result["ok"] and d.identity["where"] == "app"
+      assert [t for t in told if "car.log" not in t] == (["epsflashd flush"] if "flush" in what else [])      # said once; the car log is no loop
+    finally:
+      if locked is not None:
+        os.chmod(locked, 0o755)
 
   def test_programming_refused_says_what_to_try(self, tmp_path, monkeypatch):
     d, _ = daemon(tmp_path, monkeypatch)
@@ -1871,9 +1955,13 @@ def test_a_write_drops_the_fingerprint_cache_so_the_new_eps_is_read(tmp_path, mo
   d.handle({"cmd": "identify"})
   wait(d)
   assert params.get("CarParamsCache") == b"old"
-  d.handle({"cmd": "install"})
-  wait(d)
-  assert d.result["ok"] and params.get("CarParamsCache") is None
+  monkeypatch.setattr(S, "run_backup", lambda ctx: {"ts": "t", "code_is": "stock"})
+  monkeypatch.setattr(S, "check_running", lambda ctx: {"image": "V5.2"})
+  for cmd in ("install", "check", "backup"):       # the last two find what something else changed
+    params.put("CarParamsCache", b"old")
+    d.handle({"cmd": cmd})
+    wait(d)
+    assert d.result["ok"] and params.get("CarParamsCache") is None
 
 
 def test_the_page_closes_when_the_car_leaves_park_but_never_under_a_job():
@@ -2420,7 +2508,8 @@ class TestRefusedErase:
     (_, line), buttons = c.page()
     part, warned = f"Part {S.PART[block]}", view.confirm(action, c.d.snapshot())
     assert action in buttons and part in warned and "could leave the car without power steering" in warned and "send us the log" in warned
-    assert line == f"{part} refused an erase. Trying again could leave the car without power steering."
+    assert line == ("Part 1 refused: tap update. A restore could leave the car without power steering."
+                    if block == 0x30000 and "update" in buttons else f"{part} refused an erase. Trying again could leave the car without power steering.")
     assert view.slider(action, c.d.snapshot()) == "may stop power\nsteering: slide"
     if again == "ok":
       assert c.tap(action) and c.held() == ("stock" if action == "restore_stock" else "new") and not c.journal()["refused"]
@@ -2488,7 +2577,8 @@ class TestRefusedErase:
     held, n = "new" if when == "restart" else start, len(c.eps.tried)
     (title, line), buttons = c.page()
     assert c.held() == held and c.d.params.get_bool("EpsFlashLock")
-    assert buttons == ["check"] and "check eps stops steering assist" in line and title == ("Angle locked" if when == "lock" else "Unknown firmware")
+    assert line == (view.UNLOCK_CHECK if when == "lock" else view.CHECK_FIRST) and "steering assist for 10 s" in line
+    assert buttons == ["check"] and title == ("Angle locked" if when == "lock" else "Unknown firmware")
     c.eps.on_request = lambda req: self.die(req[:4] == b"\x31\x01\xFF\x01")     # the check itself cut: the same doubt
     assert not c.tap("check") and c.page()[1] == buttons and c.held() == held and c.d.params.get_bool("EpsFlashLock")
     assert c.tap("check") and not c.d.params.get_bool("EpsFlashLock") and len(c.eps.tried) == n
@@ -2619,7 +2709,7 @@ class TestRefusedErase:
     else:                                   # finished; the read at the end would stop the assist of a rolling car
       assert c.held() == "stock" and c.eps.where == "app" and c.d.params.get_bool("EpsFlashLock")
       c.frame, c.eps.on_request = (0.0, 0.0), lambda req: None
-      assert c.page() == (("Check needed", view.CHECK_FIRST), ["check"]) and c.tap("check") and c.page()[1] == ["install"]
+      assert c.page() == (("Check needed", view.UNLOCK_CHECK), ["check"]) and c.tap("check") and c.page()[1] == ["install"]
 
   def test_a_restore_whose_end_was_cut_gets_its_lock_cleared(self, car):
     c = car("old")
@@ -2653,7 +2743,7 @@ class TestRefusedErase:
     assert title == "Unknown firmware" and "V5" not in line and "V5" not in view.angle_line(st) and buttons == ["check"]
     assert not st["offers"]["update"] and not st["offers"]["restore"]
     assert view.release_name(None, *pair) is None
-    assert not c.tap("check") and view.status(c.d.snapshot()) == view.REASONS["unknown"]
+    assert not c.tap("check") and view.status(c.d.snapshot()) == ("Unknown firmware", view.RUNS["unknown"])
     assert c.d.params.get_bool("EpsFlashLock") and c.page()[1] == ["check"] and not c.eps.tried
     for action in ("update", "restore_stock"):               # not offered; and asked all the same
       c.d._run(action)
@@ -2665,7 +2755,7 @@ class TestRefusedErase:
     c = self.fork_unit(car, monkeypatch, self.FORK[0], journal=True, silent=True)
     assert c.page()[0][0] == "Angle firmware"                # parked it says nothing, and our journal says V5.2
     assert not c.tap(action) and not c.eps.tried and bytes(c.eps.flash) == c.fork
-    assert c.page() == (("Unknown firmware", view.FOREIGN_CARD), ["check"]) and c.d.params.get_bool("EpsFlashLock")
+    assert c.page() == (("Unknown firmware", view.RUNS["unknown"]), ["check"]) and c.d.params.get_bool("EpsFlashLock")
 
   def test_a_fork_unit_whose_backup_is_the_fork_is_told_so(self, car, monkeypatch):
     c = self.fork_unit(car, monkeypatch, self.FORK[0], journal=False)
@@ -2902,7 +2992,7 @@ class TestRefusedErase:
       before = self.files(c)
       assert c.page()[1] == ["check"] and not c.tap("check")
       assert self.files(c) == before and open(c.d.store().journal_path, "rb").read() == raw and not c.eps.tried
-      assert c.page() == (("Unknown firmware", view.PART_CARD), ["check"]) and c.d.params.get_bool("EpsFlashLock")
+      assert c.page() == (("Unknown firmware", view.RUNS["part"]), ["check"]) and c.d.params.get_bool("EpsFlashLock")
       c.eps.flash[0x10100] ^= 1
       assert c.tap("check") and not c.d.params.get_bool("EpsFlashLock") and c.page()[1] == ["update", "restore_stock"]
       assert (raw in self.kept(c).values()) is foreign
@@ -2918,7 +3008,7 @@ class TestRefusedErase:
     before = open(c.d.store().journal_path).read()
     for action in ("check", "restore_stock", "update"):
       c.d._run(action)
-      assert not c.d.result["ok"] and view.status(c.d.snapshot())[1] == view.PART_CARD
+      assert not c.d.result["ok"] and view.status(c.d.snapshot())[1] == view.RUNS["part"]
       assert open(c.d.store().journal_path).read() == before and not c.eps.tried
       assert c.d.params.get_bool("EpsFlashLock")          # nothing here proves the image: the version that knows it does
     # and in its boot: only our own blocks are unknown, so stock goes back
@@ -3023,7 +3113,7 @@ class TestRefusedErase:
     os.remove(c.d.store().journal_path)
     c.eps.flash[0x20100] ^= 1
     assert not c.tap("check") and c.d.params.get_bool("EpsFlashLock") and not c.eps.tried
-    assert S.FOREIGN in view.log_lines(c.d.status.snapshot()) and c.page() == (("Unknown firmware", view.FOREIGN_CARD), ["check"])
+    assert S.FOREIGN in view.log_lines(c.d.status.snapshot()) and c.page() == (("Unknown firmware", view.RUNS["unknown"]), ["check"])
 
   def test_an_old_journal_that_lost_the_release_takes_the_lowest_never_the_newest(self, car):
     c = car("older", released=False)
@@ -3034,6 +3124,59 @@ class TestRefusedErase:
     self.age(c, source_sha256=None)
     c.monkeypatch.setattr(R, "V53_RELEASED", True)                # a later kit, with V5.3 out
     assert c.recover() == "older"
+
+  def test_the_guessed_source_of_an_old_resumed_restore_is_no_image_the_unit_held(self, car):
+    """The old kit writes the newest release it knows as the source of a second restore. Here that is V5.3, not released and never on it."""
+    c = car("older", released=False)
+    c.eps.flash[0x40000:0x60000] = b"\xFF" * 0x20000
+    c.eps.writ, c.eps.erases = True, {0x30000: ["locked"]}
+    c.d.store().set_journal({"direction": "restore", "phase": "aborted after erase", "resume": True, "lock_refusal": "later", "refused": {"0x30000": 1},
+                             "source_sha256": P.sha256(c.img["new"]), "target_sha256": P.sha256(c.img["stock"]), "erased_blocks": ["0x50000"]})
+    assert c.tap("restore_stock") and c.held() == "older" and 0x30000 not in c.eps.tried
+
+  def test_a_block_refused_and_cut_does_not_keep_another_cut_one_from_its_rewrite(self, car):
+    c = car("old")
+    c.eps.flash[0x50000:0x60000], c.eps.writ = b"\xFF" * 0x10000, True      # the other two read right, and both were cut on their last page
+    c.eps.erases = {0x40000: ["locked"]}
+    old, stock = P.sha256(c.img["old"]), P.sha256(c.img["stock"])
+    c.d.store().set_journal({"direction": "restore", "phase": "aborted after erase", "lock_refusal": "later", "refused": {"0x40000": 1},
+                             "open": ["0x30000", "0x40000", "0x50000"], "source_sha256": old, "target_sha256": stock, "prior_sha256": old})
+    assert c.tap("restore_stock") and c.held() == "old" and 0x30000 in c.eps.tried and 0x40000 not in c.eps.tried
+
+  def test_a_release_that_is_not_out_is_never_guessed(self, monkeypatch):
+    crcs = lambda *kit: dict.fromkeys(V.MEM_TABLE, 1) | dict(zip(S.KIT_BLOCKS, kit, strict=True))  # noqa: E731
+    monkeypatch.setattr(R, "V53_RELEASED", False)
+    got, own = crcs(2, 9, 9), (crcs(1, 1, 1), -1)
+    later = {"0x15": (crcs(2, 5, 5), 0x15), "0x16": (crcs(2, 6, 6), 0x16)}       # they alone share the block
+    assert S.pick_image(got, {"own": own, **later}, ["own", None], {0x30000: 1}).sha == "own"
+    first = {"0x0A": (crcs(2, 4, 4), 0x0A)}                                      # the only one that is out, though openpilot does not drive it
+    assert S.pick_image(got, {"own": own, **later, **first}, ["own", None], {0x30000: 1}).sha == "0x0A"
+
+  @pytest.mark.parametrize("driven", [True, False])
+  def test_a_lost_name_goes_to_a_release_openpilot_still_drives(self, car, monkeypatch, driven):
+    """All releases share 0x30000. An old kit's journal lost the name, and only that block is left, refused: 0x0A is the lowest build
+    that fits, but openpilot no longer drives it. Where it drives none of them, the lowest is still better than no steering assist."""
+    c = car("stock", released=False)
+    first = checksums.fix(patched(c.img["stock"], [(0x37ED7, b"+"), (0x48C00, b"\0\x04\xC0\0"), (0x4C000, b"angle, first" * 8)]))
+    c.img["first"] = first
+    c.patches.append(P.make(c.img["stock"], first, "first", for_car=True, build=0x0A, cal_id=0xF272))
+    (c.tmp_path / "patches" / "0a.json").write_text(json.dumps(c.patches[-1]))
+    if not driven:
+      monkeypatch.setattr(S.A, "BUILDS", (0x15,))                 # and V5.3 is not released: never taken
+    c.eps.flash[0x30000:0x60000] = c.img["old"][0x30000:0x40000] + b"\xFF" * 0x20000
+    c.eps.writ, c.eps.erases = True, {0x30000: ["locked"]}
+    c.d.store().set_journal({"direction": "restore", "phase": "aborted after erase", "resume": True, "lock_refusal": "later", "locked": True,
+                             "refused": {"0x30000": 1}, "target_sha256": P.sha256(c.img["stock"])})
+    assert c.tap("restore_stock") and c.held() == ("older" if driven else "first") and 0x30000 not in c.eps.tried
+    # the update leaves the refused part alone; a restore needs it, and a second refusal closes the updates: the page says which first
+    assert view.card(c.d.snapshot()).detail == "The EPS works. Part 1 of it would not erase. Tap update."
+    (_, line), buttons = c.page()
+    assert buttons == ["update", "restore_stock"] and view.card(c.d.snapshot()).detail == line
+    assert line == "Part 1 refused: tap update. A restore could leave the car without power steering."
+    assert "without power steering" in view.confirm("update", c.d.snapshot())
+    n = len(c.eps.tried)
+    assert c.tap("update") and c.held() == "old" and 0x30000 not in c.eps.tried[n:]
+    assert c.page() == (("V5.2 firmware", view._warning("Part 1", False)), ["restore_stock"])
 
   def test_one_try_per_ignition_cycle(self, car, monkeypatch):
     c = car("old")
@@ -3210,6 +3353,11 @@ class TestRefusedErase:
     assert pick(crcs(2, 9, 9), ["own", "older"], {0x30000: 1}) == ("older", [b40, b50])
     assert pick(crcs(2, 9, 9), ["own"], {0x30000: 1}) == ("own", [b30, b40, b50])       # not a release: none was held
     assert pick(crcs(2, 9, 9), ["own", None], {0x30000: 1}) == ("older", [b40, b50])    # the journal lost it: the lowest build
+    images["first"] = (crcs(2, 4, 4), 0x0A)                                             # lower still, but openpilot does not drive it
+    assert pick(crcs(2, 9, 9), ["own", None], {0x30000: 1}) == ("older", [b40, b50])
+    assert pick(crcs(2, 4, 9), ["own", None], {0x30000: 1}) == ("first", [b50])         # held: a block only it has
+    assert pick(crcs(2, 9, 9), ["own", None, "first"], {0x30000: 1}) == ("first", [b40, b50])           # or named
+    del images["first"]
     assert pick(crcs(2, 9, 9), ["own", None], {0x40000: 1}) == ("own", [b30, b40, b50])
     assert pick(crcs(9, 9, 9), ["own", "old", None], {0x30000: 1}) == ("own", [b30, b40, b50])
     assert pick(crcs(2, 1, 9), ["own", "older"], {0x30000: 2, 0x40000: 1}) == ("older", [b40, b50])   # the fewest refusals
@@ -3737,7 +3885,7 @@ class TestRefusedErase:
     assert not c.d.params.get_bool("EpsFlashLock")
     c.page()
     c.d._run("check")
-    assert c.d.params.get_bool("EpsFlashLock") and c.page() == (("Unknown firmware", view.PART_CARD), ["check"])
+    assert c.d.params.get_bool("EpsFlashLock") and c.page() == (("Unknown firmware", view.RUNS["part"]), ["check"])
     c.d.params.put_bool("EpsFlashLock", False)
     self.put_journal(c, {**self.FOREIGN_JOURNALS[0], "phase": "done"})
     c.boot_comma()
@@ -3751,7 +3899,7 @@ class TestRefusedErase:
     assert c.d.params.get_bool("EpsFlashLock")
     c.eps.flash[0x10100] ^= 1
     c.page()
-    assert not c.tap("check") and c.d.params.get_bool("EpsFlashLock") and c.page() == (("Unknown firmware", view.PART_CARD), ["check"])
+    assert not c.tap("check") and c.d.params.get_bool("EpsFlashLock") and c.page() == (("Unknown firmware", view.RUNS["part"]), ["check"])
     c.eps.flash[0x10100] ^= 1                       # their kit put V5.2 back
     assert c.tap("check") and not c.d.params.get_bool("EpsFlashLock") and list(self.kept(c).values()) == [raw]
     c.boot_comma()
@@ -3798,7 +3946,7 @@ class TestRefusedErase:
       c.page()
       c.d._run("check")
       assert not c.d.result["ok"] and c.d.params.get_bool("EpsFlashLock") and open(c.d.store().journal_path, "rb").read() == before
-      assert c.page()[0] == ("Unknown firmware", view.FOREIGN_CARD)
+      assert c.page()[0] == ("Unknown firmware", view.RUNS["unknown"])
       self.again(c)
 
   @pytest.mark.parametrize("block", [0x50000, 0x40000])
@@ -3900,21 +4048,350 @@ class TestRefusedErase:
     else:
       self.back_up(c, monkeypatch)
     locks = self.WHO_LOCKS[name][how == "check"]
-    assert c.d.params.get_bool("EpsFlashLock") is (locked if locks is None else True)
+    # no journal and no dump of this unit, and nothing of an angle image in it: a lock that is on came from another car
+    left = locked and how != "backup"
+    assert c.d.params.get_bool("EpsFlashLock") is (left if locks is None else True)
     if name == "another number" and how == "check":
       return                                 # the page offers it no check
     title, line = c.page()[0]
     buttons = c.page()[1]
-    assert title != "Stock firmware" and buttons and set(buttons) <= {"check", "backup", "install"}
+    assert title != "Stock firmware" and buttons and set(buttons) <= {"check", "backup"}       # never an install it would only stop
     if locks is None or "number" in name or "byte" in name or "only" in name:
       assert line == view.REASONS["unlisted" if c.d.params.get_bool("EpsFlashLock") else "other"][1]
-    if "install" in buttons:                 # stock's number, and a stock dump here: a press reads first, and stops
-      assert not c.tap("install") and not c.eps.tried and not c.d.params.get_bool("EpsFlashLock")
+    if how == "backup, stock dump here" and name in ("another stock version", "a byte of stock, elsewhere") and not locked:
+      assert buttons == ["backup"] and "another image" in c.d.snapshot()["offers"]["why"]["flash"]
+      c.d._run("install")                    # and asked all the same: it reads first, and stops
+      assert not c.d.result["ok"] and not c.eps.tried and not c.d.params.get_bool("EpsFlashLock")
     # the way out: the EPS holds a release again
     c.eps.flash[:] = c.img["old"]
     c.page()
     self.back_up(c, monkeypatch)
     assert not c.d.params.get_bool("EpsFlashLock") and c.page()[0][0] in ("Angle firmware", "V5.2 firmware")
+
+  def test_the_drawn_card_says_what_the_backup_found(self, car, monkeypatch):
+    """Both screens draw view.card: the five steps must not ask for the same backup again. Right after it, too."""
+    c = car("stock")
+    self.lose_dump(c)
+    for name, why in (("another stock version", "other"), ("damaged, stock's number", "unlisted")):
+      c.eps.flash[:] = self.unknown(c, name)
+      c.page()
+      assert why == "unlisted" or view.card(c.d.snapshot()).title == "back up"
+      self.back_up(c, monkeypatch)
+      c.page()
+      st = c.d.snapshot()
+      assert view.card(st) == view.Card("unknown firmware", "", None, view.REASONS[why][1])
+      assert view.card({**st, "action": "backup", "state": "done"}).detail == view.REASONS[why][1]
+    c.eps.flash[:] = c.img["stock"]
+    self.back_up(c, monkeypatch)
+    c.page()
+    assert c.d.snapshot()["offers"]["blocked"] is None and c.page()[1] == ["install"]
+    for name in ("damaged, stock's number", "a fork"):         # a stock dump is here now, so check eps is offered: still what it found first
+      c.eps.flash[:] = self.unknown(c, name)
+      self.daemon_backup(c, monkeypatch, [])
+      card = view.card(c.d.snapshot())
+      assert c.d.result["ok"] and c.page()[1] == ["check"] and card.title == "backed up" and "openpilot will not steer" in card.detail, card
+
+  @pytest.mark.parametrize("known", [True, False])
+  def test_an_early_end_of_a_backup_leaves_no_unknown_angle_firmware_unlocked(self, car, monkeypatch, known):
+    """Two reads that differ, and a list the disk does not take. A release this comma proved keeps its state after a bad transfer."""
+    c = car("new")
+    if not known:
+      self.lose_dump(c)
+      c.eps.flash[:] = self.unknown(c, "damaged")
+    good = bytes(c.eps.flash)
+    with pytest.raises(S.Abort):
+      self.back_up(c, monkeypatch, [patched(good, [(0x4C010, b"\0")]), good])
+    assert c.d.params.get_bool("EpsFlashLock") is not known
+    c.d.params.put_bool("EpsFlashLock", False)
+    monkeypatch.setattr(S.Store, "add_backup", lambda s, e: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    with pytest.raises(OSError):
+      self.back_up(c, monkeypatch)
+    assert c.d.params.get_bool("EpsFlashLock") is not known
+
+  FREED = {"all hold": True, "checksums wrong": False, "reads differ": False, "its part number": False, "code where stock is blank": False,
+           "a way into it": False, "our stock, changed blocks": False, "the angle page": False, "no stock part number": False,
+           "a journal": False, "a journal that cannot be read": False, "only an old copy of one": False}
+
+  @pytest.mark.parametrize("case", FREED)
+  def test_a_lock_from_another_car_on_an_unknown_stock_version(self, car, monkeypatch, case):
+    """The comma was moved with its lock on. The backup clears it only when every condition holds; here one at a time does not."""
+    c = car("stock")
+    self.lose_dump(c)
+    img = self.unknown(c, {"its part number": "a fork", "code where stock is blank": "only the cave", "a way into it": "only the way in",
+                           "our stock, changed blocks": "a byte of stock, our blocks"}.get(case, "another stock version"))
+    c.eps.flash[:] = patched(img, [(0x45000, b"\x12\x34")]) if case == "checksums wrong" else img
+    st = c.d.store()
+    if case == "a journal":
+      self.put_journal(c, {"direction": "check", "phase": "done"})
+    elif case == "a journal that cannot be read":
+      os.mkdir(st.journal_path)
+    elif case == "only an old copy of one":
+      open(os.path.join(st.unit_dir, "journal.foreign.1.json"), "w").close()
+    elif case == "the angle page":
+      c.eps.listen = lambda ids, s: [(0x6B3, bytes([0, 0, 0, 0, 0x15, 0x6A, 0xDB, 0]))]
+    elif case == "no stock part number":
+      monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0, identify=S.identify: {**identify(ctx, listen_s), "f188": "KSD5-3210X"})
+    c.d.params.put_bool("EpsFlashLock", True)
+    if case == "reads differ":
+      with pytest.raises(S.Abort):
+        self.back_up(c, monkeypatch, [img, patched(img, [(0x45000, b"\0")])])
+    else:
+      self.back_up(c, monkeypatch)
+      assert st.blocked()["why"] == ("other" if self.FREED[case] else "part" if case == "its part number" else "unlisted")
+    assert c.d.params.get_bool("EpsFlashLock") is not self.FREED[case]
+
+  def test_copies_of_foreign_journals_that_cannot_be_read(self, car):
+    """They are in nobody's way, and nothing is written over them."""
+    for full in (False, True):
+      c = car("old")
+      st = c.d.store()
+      for k in range(S.MAX_FOREIGN if full else 1):
+        os.mkdir(os.path.join(st.unit_dir, f"journal.foreign.{k + 1}.json"))
+      more = os.path.join(st.unit_dir, "journal.foreign.more")
+      with open(more, "wb") as f:
+        f.write(b"kept")
+      os.chmod(more, 0)
+      raw = self.put_journal(c, {**self.FOREIGN_JOURNALS[0], "phase": "done"})
+      assert c.tap("check")
+      with open(os.path.join(st.unit_dir, f"journal.foreign.{(S.MAX_FOREIGN if full else 1) + 1}.json"), "rb") as f:
+        assert f.read() == raw
+      os.chmod(more, 0o600)
+      with open(more, "rb") as f:
+        assert f.read() == b"kept"
+      assert c.journal()["direction"] == "check"
+      self.again(c)
+
+  def test_the_part_number_the_eps_reports_locks_on_its_own(self, car, monkeypatch):
+    """It says "+", and the bytes read show stock's "-" and nothing of an angle image: something is not what it says, so it locks."""
+    c = car("stock")
+    self.lose_dump(c)
+    c.eps.flash[:] = img = self.unknown(c, "another stock version")
+    assert S.may_be_angle(img, S.load_patches(c.d.patch_dirs)) is None
+    monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0, identify=S.identify: {**identify(ctx), "f188": "KSD5+3210X+C+00", "modified": True})
+    self.back_up(c, monkeypatch)
+    assert c.d.params.get_bool("EpsFlashLock")
+
+  @pytest.mark.parametrize("dump", [True, False])
+  def test_a_driver_with_another_projects_firmware_is_told_what_he_loses_and_the_way_back(self, car, monkeypatch, dump):
+    """As both screens draw it (view.card). While the lock is on: openpilot will not steer, and until when. Stock is back, by the other
+    project's software: the press that lets it steer again, and why. In the boot, where nothing steers, the texts stay as they were."""
+    c = car("stock")
+    if not dump:
+      self.lose_dump(c)
+    press = lambda: c.d._run("check") if dump else self.back_up(c, monkeypatch)  # noqa: E731
+    show = lambda: (c.page(), view.card(c.d.snapshot()))[1]  # noqa: E731
+    c.eps.flash[:] = self.unknown(c, "a fork")
+    assert "steer" not in show().detail.replace("steering assist", "") and not c.d.params.get_bool("EpsFlashLock")
+    press()
+    assert c.d.params.get_bool("EpsFlashLock")
+    for card in (view.card(c.d.snapshot()), show()) if dump else (show(),):
+      assert (card.title, card.detail) == ("unknown firmware", view.RUNS["unknown" if dump else "part"]), card
+    assert all("openpilot will not steer until" in t and "stock" in t for t in view.RUNS.values())
+    c.eps.flash[:] = c.img["stock"]
+    card = show()
+    assert card == view.Card(*(("check needed", "", None, view.UNLOCK_CHECK) if dump else ("back up", "", None, view.UNLOCK_BACKUP)))
+    assert "let openpilot steer again" in card.detail and c.page()[1] == (["check"] if dump else ["backup"])
+    if not dump:
+      st = {**c.d.snapshot(), "gates_backup": ["ignition off"]}
+      assert view.card(st).detail == view.UNLOCK_START and "let openpilot steer again" in view.UNLOCK_START
+    press()
+    assert not c.d.params.get_bool("EpsFlashLock") and c.page()[1] == ["install"] and "again" not in show().detail
+    boot = {"identity": {"where": "boot", "d100": 1, "f188": "KJ01-3210X-A-00"}, "lock": True, "offers": {"restore": True, "blocked": "part"}}
+    assert view.status(boot) == ("No steering assist", view.PART_CARD)
+    pressed = {**boot, "state": "failed", "action": "restore_stock", "result": {"ok": False, "reason": "unknown"}}
+    assert view.status(pressed) == ("Unknown firmware", view.FOREIGN_CARD)
+
+  @pytest.mark.parametrize("dump", [True, False])
+  @pytest.mark.parametrize("case", ["one is the proven image", "neither is", "neither is, nothing proven", "stock's number"])
+  def test_two_reads_that_differ(self, car, monkeypatch, case, dump):
+    """The review's test_u. A release the journal proves loses nothing to one bad transfer: the other read is that image. Else the lock
+    goes on, and the page and the log say so and why, right after it and when the page is opened again, with the engine still running."""
+    c = car("stock" if "stock" in case else "old")
+    good, journal = bytes(c.eps.flash), c.journal()
+    if not dump:
+      self.lose_dump(c)
+      if journal is not None:
+        c.d.store().set_journal(journal)
+    if "nothing" in case:
+      os.remove(c.d.store().journal_path)
+    hurt = patched(good, [(0x20100, b"\x12\x34")])
+    reads = [good if "one is" in case else hurt, patched(hurt, [(0x50010, b"\0\1")])]
+    self.daemon_backup(c, monkeypatch, reads)
+    locks = "neither" in case
+    st, log = c.d.snapshot(), " ".join(view.log_lines(c.d.status.snapshot()))
+    assert not c.d.result["ok"] and c.d.params.get_bool("EpsFlashLock") is locks and c.d.store().backups() == ([] if not dump else c.d.store().backups()[:1])
+    assert ("openpilot will not steer" in log) is locks and ("nothing changed" in log) is not locks
+    if not locks:
+      assert view.card(st).detail == ("Nothing changed. Try again." if dump or c.held() == "stock" else "V5.2. No stock backup here: no update, no restore.")
+      return
+    assert view.card(st).detail == view.REASONS["reads"][1] and "differ" in view.REASONS["reads"][1] and "will not steer" in view.REASONS["reads"][1]
+    c.boot_comma()
+    c.d.gates = lambda mv, **kw: ["engine running: switch it off, then 4 min"] if kw.get("keyed") else []
+    c.page()
+    assert view.card(c.d.snapshot()).detail == view.REASONS["reads"][1] and c.page()[1] == (["check"] if dump else ["backup"])
+    c.d.gates = lambda mv, **kw: []
+    if dump:                                 # either way out: nine CRCs, or a read that is whole
+      c.d._run("check")
+    else:
+      self.daemon_backup(c, monkeypatch, [])
+    c.page()
+    assert not c.d.params.get_bool("EpsFlashLock") and c.d.store().blocked() is None and c.d.identity["recognized"]
+
+  def daemon_backup(self, c, monkeypatch, reads):
+    """The daemon's own back up; reads: what each pass returns, then what the unit holds."""
+    got = list(reads)
+    monkeypatch.setattr(S.C, "CcpReader", lambda *a, **k: SimpleNamespace(
+      restarts=0, connect=lambda: None, disconnect=lambda: True,
+      read=lambda a, n, progress=None: (got.pop(0) if got else bytes(c.eps.flash)) if n == ccp.CODE[1] else bytes(n)))
+    monkeypatch.setattr(S, "read_assist_set", lambda r: (5, None))
+    c.d._run("backup")
+
+  def test_what_an_update_erases_comes_from_the_patches(self, car):
+    """Not from "all releases share 0x30000": a later one that changes that part too is not offered as the way around a refusal there."""
+    c = car("old")
+    pl, sha = S.load_patches(c.d.patch_dirs), {n: P.sha256(i) for n, i in c.img.items()}
+    for held in ("older", "old"):
+      assert S.update_blocks(pl, sha[held], sha["new"]) == {a for a, _ in V.plan(c.img[held], c.img["new"])[0]} | {0x50000} == {0x40000, 0x50000}
+    assert S.update_blocks(pl, "ee" * 32, sha["new"]) == S.update_blocks(pl, sha["old"], None) == set(KIT)
+    assert S.update_blocks(pl, sha["old"], sha["old"]) == {0x50000}                           # the first erase of every flash, needed or not
+    c.d.store().set_journal({**c.journal(), "refused": {"0x30000": 1}, "locked": True})
+    assert "tap update" in c.page()[0][1] and c.d.snapshot()["offers"]["update_erases"] == ["0x40000", "0x50000"]
+    self.wear(c, 0x30000)
+    assert c.page()[1] == ["update"]                                                          # it does not need the worn part
+    later = checksums.fix(patched(c.img["new"], [(0x30010, b"\x12\x34"), (0x4C000, b"angle, later")]))
+    (c.tmp_path / "patches" / "15.json").write_text(json.dumps(P.make(c.img["stock"], later, "later", for_car=True, build=0x15, cal_id=0x6ADB)))
+    S._PATCH_CACHE.clear()
+    pl = S.load_patches(c.d.patch_dirs)
+    assert S.update_blocks(pl, sha["old"], P.sha256(later)) == {a for a, _ in V.plan(c.img["old"], later)[0]} == set(KIT)
+    assert c.page()[1] == [] or "update" not in c.page()[1]                                    # it would need the worn part
+    self.wear(c, 0x30000, 0)
+    assert "update" in c.page()[1] and c.page()[0][1] == view._warning("Part 1", False)       # possible, but no way around it
+
+  def test_the_shipped_updates_leave_part_1_alone(self):
+    pl = S.load_patches((os.path.join(os.path.dirname(S.__file__), "patches"),))
+    shas = {p["build"]: p["result_sha256"] for _, p in pl if p["stock_sha256"] == S.STOCK_SHA256}
+    assert len(shas) == 8 and all(S.update_blocks(pl, h, shas[n]) == {0x40000, 0x50000} for h in shas.values() for n in (0x14, 0x15) if h != shas[n])
+
+  @pytest.mark.parametrize("how", ["a folder", "no rights", "read only"])
+  def test_a_leftover_beside_a_newer_kits_journal_does_not_bar_the_restore(self, car, how):
+    """The review's test_f: something else has the name of the copy's temporary file."""
+    c = self.cut_unit(car)
+    raw = self.put_journal(c, {**self.FOREIGN_JOURNALS[0], "phase": "erased"})
+    tmp = os.path.join(c.d.store().unit_dir, "journal.foreign.tmp")
+    if how == "a folder":
+      os.makedirs(os.path.join(tmp, "x"))
+    else:
+      with open(tmp, "wb") as f:
+        f.write(b"\xff\x00{")
+      os.chmod(tmp, 0 if how == "no rights" else 0o444)
+    c.boot_comma()
+    assert c.tap("restore_stock") and c.held() == "stock" and self.kept_file(c, 1) == raw
+
+  @staticmethod
+  def kept_file(c, n):
+    with open(os.path.join(c.d.store().unit_dir, f"journal.foreign.{n}.json"), "rb") as f:
+      return f.read()
+
+  # ---- from the review: one case for each mutant that these tests had let through
+
+  def cut_update(self, car):
+    """V5.2 to V5.3, stopped after 0x50000 was erased: in its boot, our own journal."""
+    c = car("old")
+    c.eps.flash[0x50000:0x60000], c.eps.writ = b"\xFF" * 0x10000, True
+    c.d.params.put_bool("EpsFlashLock", True)
+    c.d.store().set_journal({"direction": "update", "phase": "erased", "source_sha256": P.sha256(c.img["old"]), "target_sha256": P.sha256(c.img["new"]),
+                             "open": ["0x50000"]})
+    return c
+
+  @staticmethod
+  def say(c, cmd, **kw):
+    c.d.handle({"cmd": cmd, **kw})
+    wait(c.d, 20.0)
+
+  def test_a_newer_kits_half_cut_block_is_written_again(self, car):
+    # 0x40000 reads right but its erase was begun and never finished; 0x30000 refuses, so V5.2 is completed, not stock
+    c = car("old")
+    c.eps.flash[0x50000:0x60000], c.eps.writ, c.eps.erases = b"\xFF" * 0x10000, True, {0x30000: ["locked"]}
+    self.put_journal(c, {"direction": "update", "phase": "aborted after erase", "source_sha256": self.EE, "target_sha256": "dd" * 32, "prior_sha256": self.EE,
+                         "lock_refusal": "later", "refused": {"0x30000": 1}, "open": ["0x40000", "0x50000"]})
+    c.page()
+    self.say(c, "restore_stock")
+    assert c.held() == "old" and sorted(c.eps.tried) == [0x40000, 0x50000]
+
+  @pytest.mark.parametrize("age,runs", [(0.0, True), (9.9, True), (10.1, False), (15.0, False), (18.9, False), (-0.4, True), (-0.6, False), (-60.0, False)])
+  def test_only_a_tap_of_the_last_ten_seconds_is_run(self, car, monkeypatch, age, runs):
+    c = self.cut_update(car)
+    monkeypatch.setattr(epsflashd, "boot_clock", lambda: 5000.0)
+    monkeypatch.setattr(epsflashd.Daemon, "update", lambda s: None)
+    c.page()
+    c.d.params.put(epsflashd.COMMAND, {"cmd": "restore_stock", "id": 1, "at": 5000.0 - age, "boot": page.boot_id()})
+    c.d.step()
+    wait(c.d, 20.0)
+    assert bool(c.eps.tried) is runs and not c.d.params.get(epsflashd.COMMAND)
+
+  def test_the_drivers_word_is_for_one_command(self, car):
+    c = self.cut_update(car)
+    c.d.gates, c.d.standstill = lambda mv, **k: [S.NO_ENGINE], lambda: "absent"
+    c.eps.erases = {0x50000: ["cut", "ok"]}
+    c.page()
+    self.say(c, "restore_stock", parked=True)
+    assert c.eps.tried == [0x50000]                                         # confirmed, and cut
+    c.page()
+    self.say(c, "restore_stock")
+    assert not c.d.result["ok"] and c.eps.tried == [0x50000]                # not asked again: not run
+
+  def test_a_car_that_moves_beats_the_drivers_word(self, car):
+    # the speed frame comes back, above 0, between the gates and the programming session
+    c = self.cut_update(car)
+    c.d.gates, c.d.standstill = lambda mv, **k: [S.NO_ENGINE], lambda: "moving"
+    c.page()
+    seen = []
+    c.eps.on_request = lambda q: seen.append(bytes(q))
+    self.say(c, "restore_stock", parked=True)
+    assert not c.eps.tried and b"\x10\x02" not in seen and view.status(c.d.snapshot())[0] == "Car moving"
+
+  @pytest.mark.parametrize("first", [True, False])
+  def test_without_the_word_a_missing_engine_signal_stops_the_erase(self, car, first):
+    # not there when the button is pressed (first), or there then and gone at the last gate before the erase
+    c = self.cut_update(car)
+    gates = [[S.NO_ENGINE]] if first else [[], [S.NO_ENGINE]]
+    c.page()
+    c.d.gates, c.d.standstill = lambda mv, **k: gates.pop(0) if len(gates) > 1 and not k else gates[0], lambda: None
+    if not first:
+      c.d.snapshot = dict                                             # the page's own look must not use up the first answer
+    self.say(c, "restore_stock")
+    c.d.__dict__.pop("snapshot", None)
+    assert not c.d.result["ok"] and not c.eps.tried and "no engine signal" in json.dumps(c.d.result)
+
+  @pytest.mark.parametrize("nrc", [0x22, 0x72])
+  def test_an_error_after_the_guard_drivers_erase_is_no_refusal(self, car, nrc):
+    # valid end words over a half-written 0x50000: the guard driver erases it (well), then the read after it is answered with an error
+    c = self.cut_update(car)
+    c.eps.flash[0x50000:0x60000] = b"\xFF" * 0x8000 + c.img["old"][0x58000:0x60000]
+    assert c.eps.valid()
+    real, armed = c.eps._answer, [True]
+
+    def once(q):
+      if armed[0] and c.eps.driver == "guard" and c.eps.tried and q[:4] == b"\x31\x01\xFF\x01":
+        armed[0] = False
+        return bytes([0x7F, 0x31, nrc])
+      return real(q)
+    c.page()
+    c.eps._answer = once
+    self.say(c, "restore_stock")
+    assert not armed[0] and c.eps.tried == [0x50000] and c.d.result["fatal"]
+    assert not c.journal().get("refused") and not c.journal().get("lock_refusal")
+
+  def test_a_released_unit_is_named_by_what_it_holds(self, car):
+    # V5.2 to V5.3, whole, and then 0x50000 refused: released without an erase. The journal's source is V5.2, the unit holds V5.3
+    c = car("new")
+    c.eps.writ = True
+    c.d.params.put_bool("EpsFlashLock", True)
+    c.d.store().set_journal({"direction": "update", "phase": "aborted after erase", "source_sha256": P.sha256(c.img["old"]),
+                             "target_sha256": P.sha256(c.img["new"]), "prior_sha256": P.sha256(c.img["old"]), "lock_refusal": "first",
+                             "refused": {"0x50000": 1}})
+    assert c.tap("restore_stock") and c.held() == "new" and not c.eps.tried
+    assert c.page()[0][0] == "V5.3 firmware" and c.d.identity["result_sha256"] == P.sha256(c.img["new"])
 
   def test_one_bad_read_locks_nothing(self, car, monkeypatch):
     c = car("old")
@@ -3984,7 +4461,7 @@ class TestRefusedErase:
     elif holds == "old":
       assert title == ("Angle firmware", "V5.2. No stock backup here: no update, no restore.") and buttons == []
     else:
-      assert title == ("Unknown firmware", view.PART_CARD) and buttons == ["backup"]       # read whole, and none of ours
+      assert title == ("Unknown firmware", view.RUNS["part"]) and buttons == ["backup"]       # read whole, and none of ours
 
   def test_the_guard_drivers_own_erase_counts(self, car):
     # the end words survive a half erase of 0x50000: the next run erases it through the guard driver, and that is refused
