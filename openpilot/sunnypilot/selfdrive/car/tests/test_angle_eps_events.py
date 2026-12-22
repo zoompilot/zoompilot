@@ -343,6 +343,12 @@ class TestPermanentCauses:
               EventNameZP.angleEpsCalInvalid, EventNameZP.angleEpsProtocol)]
     assert len({t[0] for t in texts}) == len(texts)
 
+  @pytest.mark.parametrize("cause", ["authLost", "motorMode", "service", "setInvalid"])
+  def test_v53_stand_downs_raise_nothing_of_their_own(self, cause):
+    # V5.3's hand-backs reach the driver as upstream's steer faults (steerTempUnavailable, steerUnavailable for a motor
+    # mode or an invalid assist set word held for the drive): no alert of their own
+    assert not any(drive(mazda_events(), car_state_sp(), [(cause, cause, 50), ("none", "none", 50)] * 4))
+
 
 @pytest.mark.parametrize("event", [EventNameZP.angleEpsNotSteering, EventNameZP.angleEpsStateFault,
                                    EventNameZP.angleEpsBuildOld, EventNameZP.angleEpsBuildNew, EventNameZP.angleEpsCalUnknown,

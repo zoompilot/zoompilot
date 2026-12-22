@@ -20,6 +20,7 @@ from openpilot.sunnypilot.selfdrive.selfdrived.events_base import EventsBase, Pr
   EngagementAlert, ImmediateDisableAlert, NormalPermanentAlert, AlertCallbackType
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import pcm_machine_owns_sla
 from openpilot.sunnypilot.selfdrive.selfdrived.selfdrived_zp import SelfdrivedZP
+from openpilot.sunnypilot.system.eps_flash.release import OFFERED_NAME
 
 AlertSize = log.SelfdriveState.AlertSize
 AlertStatus = log.SelfdriveState.AlertStatus
@@ -33,7 +34,7 @@ IcbmActivation = custom.CarStateZP.IcbmActivation
 
 IS_MICI = HARDWARE.get_device_type() == 'mici'
 # the angle EPS's update hint: the current release, by its name in the flasher (eps_flash releases.json)
-EPS_UPDATE_TEXT = "Update the EPS to V5.2 in Developer settings"
+EPS_UPDATE_TEXT = f"Update the EPS to {OFFERED_NAME} in Developer settings"
 
 EVENT_NAME_ZP = {v: k for k, v in EventNameZP.schema.enumerants.items()}
 

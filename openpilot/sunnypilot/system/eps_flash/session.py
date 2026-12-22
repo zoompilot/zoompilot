@@ -40,15 +40,31 @@ import re
 import threading
 import time
 
+from opendbc.car.mazda import angle as A
 from openpilot.sunnypilot.system.eps_flash import ccp as C
 from openpilot.sunnypilot.system.eps_flash import checksums
 from openpilot.sunnypilot.system.eps_flash import patch as P
+from openpilot.sunnypilot.system.eps_flash import release as R
 from openpilot.sunnypilot.system.eps_flash import uds_flash as U
 from openpilot.sunnypilot.system.eps_flash import vbf as V
 
 ROOT = "/data/eps_flash"
 DRIVERS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "drivers")
 RELEASES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "releases.json")
+# The V5.3 image's result sha256 (cal_target_r9g): the V5.3 freeze's (INTERFACE_CHANGES.md FROZEN; the for-car build must
+# reproduce it), with its patch patches/angle_15_r9g.json and its releases.json line "V5.3" (test_v53_release_is_frozen).
+# It is offered only once release.V53_RELEASED.
+V53_RESULT_SHA256: str | None = "6b75894084ad94cfb778c15d91d2b1eefb87f61a268bf37838f1bd99355d4bdb"
+V53_BUILD = A.V53_BUILD
+
+# The EPS's active assist set, read over CCP during the backup (reads only) and kept in the backup's metadata for support,
+# checked as V5.3's G item checks it (spec30 stage_v53): no config learn pending (0xFFF8A45A), the configuration word not
+# erased, the set decode run, the set 1..10 and its table offsets consistent. V5.3 steers every valid set
+# (A.V53_ALLOWED_SETS); an unread or invalid one is a warning in the install log, never a refusal (v53_set_warning).
+ASSIST_LEARN = 0xFFF8A45A        # u8 != 0: config learn pending or an invalid configuration
+ASSIST_BLOCK = (0xFFF8A47C, 0x18)  # u32 config word, u32 set, u8 mode (bit 0: decoded), u32 (set-1) x 0x300 at +0x0C,
+                                   # u32 (set-1) x 0x80 at +0x14
+CONFIG_ERASED = 0xFFFFFF
 PATCH_DIRS = (os.path.join(os.path.dirname(os.path.abspath(__file__)), "patches"), os.path.join(ROOT, "patches"))
 
 STOCK_SHA256 = "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c"   # KSD5-3210X-C-00 / KJ01-3210X-A-00
@@ -322,8 +338,9 @@ def _build(p: dict) -> int:
 
 def usable_patch(patches, stock_sha: str, hardware: bool):
   """The newest patch for this stock image (highest build): what Install and Update write. Test-only patches never
-  go to a hardware transport. Two patches with the same newest build are refused."""
-  cands = [(path, p) for path, p in patches if p["stock_sha256"] == stock_sha]
+  go to a hardware transport, and a release not yet released (release.offered) is never offered. Two patches with the
+  same newest build are refused."""
+  cands = [(path, p) for path, p in patches if p["stock_sha256"] == stock_sha and R.offered(_build(p))]
   if hardware:
     cands = [(path, p) for path, p in cands if not p["test_only"]]
   if not cands:
@@ -333,6 +350,13 @@ def usable_patch(patches, stock_sha: str, hardware: bool):
   if len(newest) != 1:
     return None, f"{len(newest)} patches for this image: keep one"
   return newest[0], None
+
+
+def _newer(patches, cand: dict, held_sha: str | None) -> bool:
+  """An update only ever goes to a higher build: a unit on a release not yet offered (release.V53_RELEASED) is never
+  offered the older one as an update."""
+  held = patch_by_result(patches, held_sha)
+  return held is None or _build(cand) > _build(held[1])
 
 
 def patch_by_result(patches, result_sha: str | None):
@@ -547,7 +571,7 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool) -
       out["why"]["update"] = "no verified stock backup of this unit"
     elif cand is None:
       out["why"]["update"] = why
-    elif cand[1]["result_sha256"] == identity.get("result_sha256"):
+    elif cand[1]["result_sha256"] == identity.get("result_sha256") or not _newer(patches, cand[1], identity.get("result_sha256")):
       out["why"]["update"] = "already the newest release"
     else:
       out["update"] = True
@@ -617,7 +641,73 @@ def run_backup(ctx: Ctx) -> dict:
   try:
     reader.connect()
   except C.CcpError as e:
+    reader.disconnect()   # a CONNECT may have landed with its reply lost
     raise Abort(f"CCP CONNECT: {e}") from e
+  try:
+    return _backup_reads(ctx, reader, ident, ts)
+  finally:
+    # the app's connected bit otherwise stays set until power-off, and V5.3 does not steer while it is
+    if not reader.disconnect():
+      st.line("CCP DISCONNECT not acknowledged: power the car fully off before driving")
+      st.plain("Turn the car fully off before driving.")
+
+
+def read_assist_set(reader) -> tuple[int | None, str | None]:
+  """(set, None) when the EPS's decoded assist set is consistent, else (None, why). SET_MTA and UPLOAD only."""
+  try:
+    learn = reader.read(ASSIST_LEARN, 1)[0]
+    b = reader.read(*ASSIST_BLOCK)
+  except C.Cancelled:
+    raise
+  except C.CcpError as e:
+    return None, f"read failed: {e}"
+  cfg, s, mode = int.from_bytes(b[0:4], "big"), int.from_bytes(b[4:8], "big"), b[8]
+  off_a, off_b = int.from_bytes(b[12:16], "big"), int.from_bytes(b[20:24], "big")
+  if learn:
+    return None, f"config learn pending ({learn:#x})"
+  if cfg == CONFIG_ERASED:
+    return None, "configuration erased"
+  if not mode & 1:
+    return None, "set not decoded"
+  if not 1 <= s <= 10:
+    return None, f"set word {s:#x} out of range"
+  if off_a != (s - 1) * 0x300 or off_b != (s - 1) * 0x80:
+    return None, f"set {s} decode inconsistent"
+  return s, None
+
+
+def recorded_assist_set(store: Store) -> tuple[int | None, str]:
+  """The newest assist set a backup of this unit read, else (None, why)."""
+  with_set = [e for e in store.backups() if "assist_set" in e]
+  read = [e for e in with_set if isinstance(e["assist_set"], int)]
+  if read:
+    return read[-1]["assist_set"], ""
+  if with_set:
+    return None, with_set[-1].get("assist_set_why") or "not read"
+  return None, "no backup has read it; back up again"
+
+
+def v53_set_warning(store: Store, patch: dict | None) -> str | None:
+  """For an install or update to V5.3 or later on a car whose backup did not read a valid assist set: a warning for the
+  log (V5.3 does not steer while the EPS reads its set word as invalid, SET_BAD). Never a refusal. None otherwise."""
+  if patch is None or _build(patch) < A.V53_BUILD:
+    return None
+  s, why = recorded_assist_set(store)
+  if s is None:
+    return f"assist set not read ({why}): V5.3 steers only while the EPS reads a valid set (1 to 10)"
+  if s not in A.V53_ALLOWED_SETS:
+    return f"assist set {s} not one V5.3 steers"
+  return None
+
+
+def _backup_reads(ctx: Ctx, reader, ident: dict, ts: str) -> dict:
+  st = ctx.status
+  st.set(step="reading assist set")
+  try:
+    assist_set, assist_why = read_assist_set(reader)
+  except C.Cancelled:
+    raise Abort(f"backup stopped (cancelled, or the battery fell below {VOLTAGE_BACKUP_FLOOR_MV / 1000:.1f} V)") from None
+  st.line(f"assist set {assist_set}" if assist_set is not None else f"assist set not read: {assist_why}")
   t_all = time.monotonic()
   done_before = 0
   whole = C.CODE[1] + C.DATA[1]       # grows by a code read when the first is not the known stock image
@@ -681,7 +771,9 @@ def run_backup(ctx: Ctx) -> dict:
   kind = "stock" if code_sha == STOCK_SHA256 else "patch result" if code_sha in rs else "unknown image"
   entry = {"ts": ts, "code": code_name, "code_sha256": code_sha, "code_ok": code_ok, "code_checks_failed": bad,
            "code_is": kind, "code_proof": "known stock image" if code_2 is None else "two equal reads",
-           "f188": ident["f188"], "data": data_name, "data_sha256": sha256(d1)}
+           "f188": ident["f188"], "data": data_name, "data_sha256": sha256(d1), "assist_set": assist_set}
+  if assist_set is None:
+    entry["assist_set_why"] = assist_why
   if code_2 is not None:
     entry["code_2"] = code_2
   ctx.store.add_backup(entry)
@@ -718,7 +810,7 @@ def plan_images(ctx: Ctx, direction: str, old_sha: str | None = None) -> tuple[b
     cand, why = usable_patch(ctx.patches, STOCK_SHA256, hw)
     if cand is None:
       raise Abort(why)
-    if cand[1]["result_sha256"] == old_sha:
+    if cand[1]["result_sha256"] == old_sha or not _newer(ctx.patches, cand[1], old_sha):
       raise Abort("the EPS already holds the newest release")
     try:
       src, tgt = P.apply(old[1], own_img), P.apply(cand[1], own_img)
@@ -765,6 +857,12 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
     raise Abort("no dump of this unit: back up first")
   if direction in ("flash", "update") and own["code_sha256"] != STOCK_SHA256:
     raise Abort("this unit's dump is not the stock image: never flashed")
+  if direction in ("flash", "update") and not (resume or recovered):
+    # V5.3 does not steer while the EPS reads the car's assist set word as invalid: a warning in the log, never a refusal
+    cand, _ = usable_patch(ctx.patches, STOCK_SHA256, getattr(ctx.tr, "hardware", True))
+    warning = v53_set_warning(ctx.store, cand[1] if cand else None)
+    if warning is not None:
+      st.line(f"warning: {warning}")
   if direction in ("update", "restore"):
     st.step("held", "run")
     j0 = ctx.store.journal() or {}

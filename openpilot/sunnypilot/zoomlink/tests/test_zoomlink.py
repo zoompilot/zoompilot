@@ -481,6 +481,81 @@ def test_a_trim_that_never_learned_has_no_convergence():
   assert a.summary()["trim_converge_s"] == 0.
 
 
+def test_angle_measurement_statistics():
+  """Item M (V5.3 with EN_M): per-drive statistics over the carStateSP samples that had a measurement page."""
+  from openpilot.sunnypilot.zoomlink.angle_report import Angle
+  from openpilot.sunnypilot.zoomlink.feature import Drive
+  a = Angle(Drive())
+  assert a.summary()["meas"] is None
+  # (offset, conf, lag, abs_ok_b, fine_bad)
+  for sample in ((-400, 900, 3, 1, 0), (-400, 900, 3, 1, 0), (-384, 700, -128, 0, 0), (-416, 800, -5, 1, 2), (-400, 800, 8, 1, 0)):
+    a._meas(*sample)
+  m = a.summary()["meas"]
+  assert m == {"coarse_fine_deg": [-0.5, 0.3125, -0.5], "coarse_offset_deg": [-26.0, -24.0, -25.0], "conf_min": 700,
+               "abs_ok_share": 0.8, "fine_bad_share": 0.2, "lag16": [-5, 3, 8], "sas_invalid_share": 0.2,
+               "pass_timer_max_us": None, "pass_timer_p99_us": None}
+  # only invalid lag samples: no lag statistics, the rest as before
+  a = Angle(Drive())
+  a._meas(0, 0, -128, 0, 0)
+  m = a.summary()["meas"]
+  assert m["lag16"] is None and m["coarse_fine_deg"] is None and m["sas_invalid_share"] == 1.0 and m["conf_min"] == 0
+
+
+def test_angle_pass_timer_statistics():
+  """rc4's pass timer: max and 99th percentile (nearest rank) over the samples with one, in us; passTimer 0 is none."""
+  from openpilot.sunnypilot.zoomlink.angle_report import Angle
+  from openpilot.sunnypilot.zoomlink.feature import Drive
+  a = Angle(Drive())
+  for i in range(200):
+    a._meas(0, 0, 0, 0, 0, 0 if i < 10 else 1500 + (i % 3) if i < 199 else 5200 + i)   # 190 samples, one 5399
+  m = a.summary()["meas"]
+  assert (m["pass_timer_max_us"], m["pass_timer_p99_us"]) == (round(5399 * 0.8, 1), 1201.6)
+  a._meas(0, 0, 0, 0, 0, 0)
+  assert a.pass_timer_us() == (round(5399 * 0.8, 1), 1201.6)
+  b = Angle(Drive())
+  b._meas(0, 0, 0, 0, 0)
+  assert b.pass_timer_us() == (None, None) and b.summary()["meas"]["pass_timer_max_us"] is None
+
+
+def test_an_angle_drive_reports_its_measurements(roots):
+  """A V5.3 drive whose EPS sends item M's pages from 1 s in: the report carries meas; samples before the first page
+  (hasMeasurement false) count for nothing."""
+  from opendbc.car.mazda.values import MazdaFlags
+  from openpilot.cereal import messaging
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  from openpilot.sunnypilot.zoomlink.angle_report import Angle
+  assert Angle.VERSION == 3
+  route = "00000037--abcdef0123"
+  segment(roots, route, 0)
+  t0 = 10**12
+  m = messaging.new_message("carParams")
+  m.carParams.brand = "mazda"
+  m.carParams.flags = int(MazdaFlags.ANGLE_EPS)
+  msgs = [(t0, m)]
+  for i in range(50):
+    t = t0 + i * 100_000_000
+    cs = messaging.new_message("carState")
+    cs.carState.vEgo = 20.
+    sp = messaging.new_message("carStateSP")
+    eps = sp.carStateSP.zoompilot.angleEps
+    eps.firmwareBuild, eps.firmwareCalId = 0x15, 0xDEAD
+    if i >= 10:
+      eps.hasMeasurement = True
+      eps.coarseOffset, eps.coarseConf, eps.lagSample = -400 + (i >= 30) * 16, 500 + i, (i % 5) - 2
+      eps.absOkB, eps.fineBad = 1, int(i >= 40)
+      eps.passTimer = 0 if i < 12 else 6000 if i == 45 else 2000   # rc4: none before the first PASS page; one 4.8 ms pass
+    msgs += [(t, cs), (t, sp)]
+  write_qlog(roots / f"{route}--0", msgs)
+  assert drive_summary.step(10)
+  s = drive_summary.load(route)
+  want = {"coarse_fine_deg": [-0.125, 0.125, -0.125], "coarse_offset_deg": [-25.0, -24.0, -24.0], "conf_min": 510,
+          "abs_ok_share": 1.0, "fine_bad_share": 0.25, "lag16": [-2, 0, 2], "sas_invalid_share": 0.0,
+          "pass_timer_max_us": 4800.0, "pass_timer_p99_us": 4800.0}   # 38 samples: the 99th is the largest
+  assert s["meas"] == want
+  [rep] = reports("angle")
+  assert rep["body"]["meas"] == want
+
+
 def test_a_feature_version_rise_rereads_only_the_drives_it_claims(roots, mazda_features):
   """Summaries from before versions: angle and lateral are new, so each drive's first qlog is read up to carParams.
   A Toyota is claimed by neither and keeps its counts; the Mazda is reread for lateral and, since race 2 counts the
