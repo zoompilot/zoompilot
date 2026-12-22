@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from opendbc.car.mazda import angle as A
-from opendbc.car.mazda.unasked_torque import V6_END_FALL
+from opendbc.car.mazda.unasked_torque import V6_END_FALL, V6_END_FALL_PROVISIONAL
 from openpilot.sunnypilot.system.eps_flash import block1 as B1, checksums, epsflashd, patch as P, release as R, \
   session as S, v6_layout as L, vbf as V, view
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import APP_M1, APP_STOCK, FakeCcp, assist_ram, \
@@ -603,3 +603,4 @@ def test_no_v6_ships_while_it_has_placeholders():
     assert {p["cal_id"] for p in ours} <= set(A.CAL_IDS_V6) and 0x6222 not in A.CAL_IDS_V6
     assert {A.V6_IMAGE_SHA256[p["cal_id"]] for p in ours} == {S.V6_RESULT_SHA256}
     assert V6_END_FALL is not None, "curve missing: openpilot would tell a healthy fall after V6's own end as a fault"
+    assert not V6_END_FALL_PROVISIONAL, "the curve is an earlier build's"
