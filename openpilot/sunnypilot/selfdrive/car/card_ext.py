@@ -8,6 +8,7 @@ from opendbc.car import structs
 from opendbc.sunnypilot.car.stock_ecu import StockEcuState
 from openpilot.cereal import custom
 from openpilot.common.params import Params
+from openpilot.sunnypilot.selfdrive.car.angle_eps_off import AngleEpsOff
 from openpilot.sunnypilot.selfdrive.car.race_read import RaceRead
 from openpilot.sunnypilot.selfdrive.car.race_trial import RaceTrial
 from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import StockEcuHandBackServer
@@ -146,6 +147,8 @@ class CardExt:
     self.race_read = RaceRead(CP, params, bool(getattr(CI.CC, "radar_race", False)))
     # and its first drives under the race decide whether the car keeps it (race_trial.py)
     self.race_trial = RaceTrial(self.race_read)
+    # an angle EPS that is done steering for this drive stays so when card restarts
+    self.angle_eps_off = AngleEpsOff(params, self.car_state)
 
   def update_v_cruise_post(self, CS, CS_SP) -> None:
     helper = self.v_cruise_helper
@@ -197,3 +200,4 @@ class CardExt:
     self.handback.update_params()
     self.race_read.flush()
     self.race_trial.flush()
+    self.angle_eps_off.flush()
