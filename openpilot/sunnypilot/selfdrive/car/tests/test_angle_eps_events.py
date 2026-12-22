@@ -584,3 +584,111 @@ def test_no_angle_trial_switches_left():
   for k in gone:
     assert f'"{k}"' not in keys and k not in OFFROAD_ONLY_PARAMS
   assert '{"MazdaEpsAngleMode", {PERSISTENT | BACKUP, BOOL, "1"}}' in keys
+
+
+LAW_EVENTS = {"takeControl": "angleEpsLawSuspect", "takeControlHeld": "angleEpsLawSuspectHeld", "holding": "angleEpsLawSuspectHolding"}
+
+
+def stack_law(monkeypatch, suspect_at=None, fault_at=None, frames=900, v=lambda i: 20.):
+  """The real car interface behind the simulated V6 EPS: carStateSP's angleEps, frame by frame."""
+  law = pytest.importorskip("opendbc.car.mazda.tests.test_mazda_angle_law_suspect", reason="opendbc without LAW_SUSPECT")
+  from opendbc.car.mazda import carcontroller
+  from opendbc.car.mazda.angle import Reason
+  out, init = [], carcontroller.CarController.update
+
+  def update_(self, CC, CC_SP, CS, now_nanos):
+    r = init(self, CC, CC_SP, CS, now_nanos)
+    cs_sp = car_state_sp()
+    fill_angle_eps(cs_sp.zoompilot.angleEps, CS, self)
+    out.append(cs_sp)
+    return r
+  monkeypatch.setattr(carcontroller.CarController, "update", update_)
+  sim = law.SuspectEpsCar()
+
+  def setup(s, i):
+    s.suspect, s.state["v"] = suspect_at is not None and i >= suspect_at, v(i)
+    if i == fault_at:
+      s.fault, s.reason = True, Reason.TRACK_FAULT              # its STANDBY clears it, as on the EPS
+  law.run([("idle", 50, False, lambda i: 0., None), ("engaged", frames, True, lambda i: 0., setup)], sim=sim, controlsd=True)
+  monkeypatch.undo()
+  return out[50:]
+
+
+class TestLawSuspectStack:
+  def alerts(self, recs):
+    """The warning on each frame, as selfdrived gets it."""
+    car_events = mazda_events()
+    out = []
+    for cs_sp in recs:
+      zp = update(car_events, cs_sp).zp
+      out.append(next((e for e in LAW_EVENTS.values() if zp.has(getattr(EventNameZP, e))), None))
+      assert zp.has(EventNameZP.angleEpsLawSuspectRestart) is (cs_sp.zoompilot.angleEps.lawSuspect or cs_sp.zoompilot.angleEps.lawFault)
+    return out
+
+  def test_from_the_bit_to_the_end_of_the_drive(self, monkeypatch):
+    # 20 m/s, the bit at frame 200, a stop at 600, off again at 700, openpilot engaged throughout
+    speed = lambda i: 20. if i < 400 else max(0., 20. - (i - 400) * .1) if i < 700 else min(20., (i - 700) * .05)  # noqa: E731
+    a = self.alerts(stack_law(monkeypatch, suspect_at=200, frames=1000, v=speed))
+    assert set(a[:199]) == {None} and set(a[212:590]) == {"angleEpsLawSuspect"}
+    assert set(a[620:700]) == {None}                               # at a standstill openpilot does not steer, and says nothing
+    assert set(a[720:]) == {"angleEpsLawSuspect"}                  # moving again without steering: the driver has to know
+
+  def test_the_epss_own_stop_is_told_too(self, monkeypatch):
+    a = self.alerts(stack_law(monkeypatch, fault_at=200))
+    assert set(a[:199]) == {None} and set(a[400:]) == {"angleEpsLawSuspect"}      # once openpilot's own fault alert has gone
+
+  def test_a_healthy_drive_has_none(self, monkeypatch):
+    assert set(self.alerts(stack_law(monkeypatch))) == {None}
+
+
+class TestLawSuspect:
+  """The EPS suspects its own steering law and goes on steering (V6): the driver is told, nothing lets go, nothing engages again."""
+
+  def events(self, **fields):
+    car_events = mazda_events()
+    cs_sp = car_state_sp()
+    for k, v in fields.items():
+      setattr(cs_sp.zoompilot.angleEps, k, v)
+    return update(car_events, cs_sp)
+
+  @pytest.mark.parametrize("warning", ["off", *LAW_EVENTS])
+  def test_one_alert_at_a_time(self, warning):
+    zp = self.events(lawSuspect=True, lawWarning=warning).zp
+    got = [w for w, e in LAW_EVENTS.items() if zp.has(getattr(EventNameZP, e))]
+    assert got == ([] if warning == "off" else [warning])
+    assert zp.has(EventNameZP.angleEpsLawSuspectRestart)
+
+  @pytest.mark.parametrize("fields,blocked", [({}, False), ({"lawSuspect": True}, True), ({"lawFault": True}, True)])
+  def test_no_new_engagement(self, fields, blocked):
+    from openpilot.selfdrive.selfdrived.events import ET
+    from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import EngagementEvents
+    events_sp = self.events(**fields)
+    assert EngagementEvents(Events(), events_sp).contains(ET.NO_ENTRY) is blocked
+    assert events_sp.contains(ET.NO_ENTRY) is blocked                    # MADS asks here
+
+  @pytest.mark.parametrize("name", [*LAW_EVENTS.values(), "angleEpsLawSuspectRestart"])
+  def test_nothing_ends_steering(self, name):
+    from openpilot.selfdrive.selfdrived.events import ET
+    ends = {ET.USER_DISABLE, ET.SOFT_DISABLE, ET.IMMEDIATE_DISABLE, ET.OVERRIDE_LATERAL, ET.OVERRIDE_LONGITUDINAL, ET.PRE_ENABLE}
+    assert not ends & set(EVENTS_ZP[getattr(EventNameZP, name)])
+
+  def test_what_the_driver_gets(self):
+    from openpilot.selfdrive.selfdrived.events import ET, Priority
+    sound = log.SelfdriveState.AudibleAlert
+    alert = {w: EVENTS_ZP[getattr(EventNameZP, e)][ET.WARNING] for w, e in LAW_EVENTS.items()}
+    urgent, held, calm = alert["takeControl"], alert["takeControlHeld"], alert["holding"]
+    assert urgent.alert_text_1 == "TAKE CONTROL" and urgent.alert_size == log.SelfdriveState.AlertSize.full and urgent.priority == Priority.HIGHEST
+    assert urgent.audible_alert == sound.warningImmediateSystem and urgent.creation_delay == 0.
+    assert (held.alert_text_1, held.alert_text_2, held.alert_size) == (urgent.alert_text_1, urgent.alert_text_2, urgent.alert_size)
+    assert held.audible_alert == sound.none and calm.audible_alert == sound.prompt and calm.alert_size == log.SelfdriveState.AlertSize.mid
+
+  def test_the_warning_is_only_there_while_openpilot_steers(self):
+    from opendbc.car.mazda.angle_v6 import LawWarning
+    assert [w.name.lower().replace("_", "") for w in LawWarning] == [n.lower() for n in custom.CarStateZP.AngleEps.LawWarning.schema.enumerants]
+    fb = SimpleNamespace(cause=0, reason=0, law_suspect=True, law_fault=False)
+    for steers in (True, False):
+      cs_sp = car_state_sp()
+      fill_angle_eps(cs_sp.zoompilot.angleEps, SimpleNamespace(angle_eps=True, angle_fb=fb, angle_law_warning=LawWarning.TAKE_CONTROL),
+                     SimpleNamespace(angle_sender=SimpleNamespace(cause=0, lat_active=steers)))
+      a = cs_sp.zoompilot.angleEps
+      assert a.lawSuspect and not a.lawFault and a.lawWarning == ("takeControl" if steers else "off")

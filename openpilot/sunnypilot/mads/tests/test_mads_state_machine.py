@@ -67,6 +67,42 @@ class TestMADSStateMachine(OpenpilotTestCase):
     self.events.clear()
     self.events_sp.clear()
 
+  def test_a_suspect_steering_law_ends_nothing_and_lets_nothing_in(self):
+    # the angle EPS V6 suspects its own law and goes on steering: MADS stays on while it is on, and does not come on again
+    for state in (State.enabled, State.overriding):
+      for warning in (EventNameZP.angleEpsLawSuspect, EventNameZP.angleEpsLawSuspectHeld, EventNameZP.angleEpsLawSuspectHolding):
+        self.clear_events()
+        self.events_sp.zp.add(warning)
+        self.events_sp.zp.add(EventNameZP.angleEpsLawSuspectRestart)
+        if state == State.overriding:
+          self.events_sp.add(make_event([ET.OVERRIDE_LATERAL]))
+        self.state_machine.state = state
+        assert self.state_machine.update() == (True, True) and self.state_machine.state == state
+    for state in (State.disabled, State.paused):
+      for blocked in (True, False):
+        self.clear_events()
+        self.events_sp.add(make_event([ET.ENABLE]))
+        if blocked:
+          self.events_sp.zp.add(EventNameZP.angleEpsLawSuspectRestart)
+        self.state_machine.state = state
+        assert self.state_machine.update()[1] is not blocked          # steering
+
+  def test_a_suspect_steering_law_keeps_cruise_out_too(self):
+    from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import EngagementEvents
+    for blocked in (True, False):
+      self.clear_events()
+      self.events_sp.add(make_event([]))
+      self.events.add(EventName.pcmEnable)
+      if blocked:
+        self.events_sp.zp.add(EventNameZP.angleEpsLawSuspectRestart)
+      machine = SelfdriveStateMachine()
+      assert machine.update(EngagementEvents(self.events, self.events_sp))[0] is not blocked
+      # and one that is on stays on
+      machine = SelfdriveStateMachine()
+      machine.state = log.SelfdriveState.OpenpilotState.enabled
+      self.events.clear()
+      assert machine.update(EngagementEvents(self.events, self.events_sp)) == (True, True)
+
   def test_immediate_disable(self):
     for state in ALL_STATES:
       for et in MAINTAIN_STATES[state]:

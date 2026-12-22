@@ -46,6 +46,12 @@ ANGLE_EPS_PERMANENT_EVENTS = {
   AngleEpsCause.calInvalid: EventNameZP.angleEpsCalInvalid,
   AngleEpsCause.protocol: EventNameZP.angleEpsProtocol,
 }
+LawWarning = custom.CarStateZP.AngleEps.LawWarning
+LAW_WARNING_EVENTS = {
+  LawWarning.takeControl: EventNameZP.angleEpsLawSuspect,
+  LawWarning.takeControlHeld: EventNameZP.angleEpsLawSuspectHeld,
+  LawWarning.holding: EventNameZP.angleEpsLawSuspectHolding,
+}
 
 
 
@@ -177,7 +183,9 @@ class CarSpecificEventsSP:
       driver has to update or reflash one side;
     - DRIVE ending on the sender's side again and again with lateral still on (panda refused, EPS not
       steering, target clamp): each retries by itself and raises no fault either;
-    - the EPS re-initialising its own state (stateFault): once per occurrence.
+    - the EPS re-initialising its own state (stateFault): once per occurrence;
+    - the EPS suspecting its own steering law while it goes on steering (V6): the driver has to take over. Nothing here ends
+      steering; once steering is off, by whatever, openpilot does not engage again until the car is restarted.
     A call gap (callGap) is logged in CarStateZP only. All of them are keyed on causes that the
     stock LKAS gate (a stop, its 3 s re-arm, a driver override) does not produce."""
     angle_eps = CS_SP.zoompilot.angleEps
@@ -186,6 +194,11 @@ class CarSpecificEventsSP:
 
     if feedback_cause in ANGLE_EPS_PERMANENT_EVENTS:
       events_sp.zp.add(ANGLE_EPS_PERMANENT_EVENTS[feedback_cause])
+
+    if angle_eps.lawWarning.raw in LAW_WARNING_EVENTS:
+      events_sp.zp.add(LAW_WARNING_EVENTS[angle_eps.lawWarning.raw])
+    if angle_eps.lawSuspect or angle_eps.lawFault:
+      events_sp.zp.add(EventNameZP.angleEpsLawSuspectRestart)
 
     # the sender's cause holds from a DRIVE ending until DRIVE resumes: a new one is an edge
     new_cause = cause != self.angle_cause_prev

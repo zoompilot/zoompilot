@@ -658,6 +658,10 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     raceReadReady @24;
     raceOff @25;
     raceLost @26;
+    angleEpsLawSuspect @27;
+    angleEpsLawSuspectHeld @28;
+    angleEpsLawSuspectHolding @29;
+    angleEpsLawSuspectRestart @30;
   }
 }
 
@@ -782,6 +786,21 @@ struct CarStateZP @0xc879af11c43cb400 {
     # The wheel-rate excursions above D02 section 10's stop line, 1.5 x rate_row(v) with no offset, with no hand on the wheel
     # (D11 H3); same window and excursion logic as wheelRateExcursions.
     wheelRateStopExcursionsHandsOff @46 :UInt32;
+    # EPS build 0x16: the EPS said that its own steering law is suspect while it goes on steering (0x6B3 page SPEED, LAW_SUSPECT;
+    # opendbc AngleFeedback.law_suspect). lawFault: it ended steering on its own tracking check (TRACK_FAULT). Both stay for the
+    # rest of the drive, and either refuses a new engagement and keeps steering off once it has ended by itself at a stop. lawWarning: what the driver gets while openpilot steers
+    # (angle_v6.LawWatch): takeControl with the sound, takeControlHeld without it while he holds against the law, holding the
+    # calm text because he already was when it came.
+    lawSuspect @47 :Bool;
+    lawFault @48 :Bool;
+    lawWarning @49 :LawWarning;
+
+    enum LawWarning {
+      off @0;
+      takeControl @1;
+      takeControlHeld @2;
+      holding @3;
+    }
 
     # opendbc angle.Cause, mapped by name (card_ext.py); a cause this schema does not name yet
     # (a later EPS revision) is logged as other; the EPS's own code is in epsReason either way

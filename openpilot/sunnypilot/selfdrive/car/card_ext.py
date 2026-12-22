@@ -83,6 +83,10 @@ def fill_angle_eps(angle_eps, car_state, controller) -> None:
     angle_eps.limitSetId = int(limit["set_id"]) & 0xFF
     angle_eps.limitEnvK = int(limit["env_k"]) & 0xFFFF
     angle_eps.limitFlags = int(limit["limit_flags"]) & 0xFF
+  # V6's word that its steering law is suspect (car_specific.update_angle_eps makes the alerts of it)
+  angle_eps.lawSuspect, angle_eps.lawFault = bool(getattr(fb, "law_suspect", False)), bool(getattr(fb, "law_fault", False))
+  if getattr(sender, "lat_active", False):
+    angle_eps.lawWarning = int(getattr(car_state, "angle_law_warning", 0))
   watch = getattr(car_state, "angle_watch", None)
   if watch is None or not getattr(watch, "enabled", False):
     return

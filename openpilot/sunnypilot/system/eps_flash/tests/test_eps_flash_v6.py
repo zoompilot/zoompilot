@@ -560,4 +560,8 @@ def test_no_v6_ships_while_it_has_placeholders():
   if R.V6_PLACEHOLDERS:
     assert not v6 and S.V6_RESULT_SHA256 is None
   else:
-    assert S.V6_RESULT_SHA256 in [p["result_sha256"] for p in v6]
+    ours = [p for p in v6 if p["result_sha256"] == S.V6_RESULT_SHA256]
+    assert len(ours) == 2                 # the patch, and its line in the releases file: without that the page does not know the running unit
+    # 0x6222 is what openpilot listed before it read LAW_SUSPECT (0x6B3 SPEED bit 21): an openpilot that would drive this EPS without the
+    # driver's warning must not know its calibration. The released ones know no build 0x16 at all
+    assert {p["cal_id"] for p in ours} <= set(A.CAL_IDS_V6) and 0x6222 not in A.CAL_IDS_V6
