@@ -589,7 +589,7 @@ def test_v6_and_only_v6_answers_v6s_part_number(car, monkeypatch, repair):
   assert V.part_number(c.img["v6"]) == S.V6_F188 == "KSD5+3210X+D+00" and V.part_number(c.img["new"]) == S.ANGLE_F188
   named_c, named_d = (checksums.fix(patched(c.img[n], [(V.PN_AT, letter)])) for n, letter in (("v6", b"C"), ("new", b"D")))
   pin(monkeypatch, P.sha256(named_c))          # even pinned
-  with pytest.raises(S.Abort, match=r"answers F188 KSD5\.3210X\.C\.00, V6 has KSD5\.3210X\.D\.00"):
+  with pytest.raises(S.Abort, match=r"answers F188 KSD5\+3210X\+C\+00, V6 has KSD5\+3210X\+D\+00"):
     S.image_guard(c.ctx(), named_c, c.img["stock"], repair=repair)
   with pytest.raises(S.Abort, match="which only V6 has"):
     S.image_guard(c.ctx(), named_d, c.img["stock"], repair=repair)
