@@ -236,6 +236,38 @@ def test_the_erase_limit_of_0x10000(car):
   assert not c.eps.tried
 
 
+def cut_v6(c):
+  c.cut_after_write("update", 0x10000)
+
+
+def cut_v53(c):
+  c.plain = True                          # the page's own update, from V5.2
+  c.cut_after_write("update", 0x50000)
+
+
+@pytest.mark.parametrize("start, cut, worn, finish", [
+  ("new", cut_v6, 0x10000, False), ("new", cut_v6, 0x40000, False), ("new", cut_v6, 0x30000, True),
+  ("old", cut_v53, 0x10000, True), ("old", cut_v53, 0x50000, False)])
+def test_finish_counts_the_blocks_of_the_release_it_writes(car, start, cut, worn, finish):
+  """The erase limit of a cut update is that of its own target's blocks (finish_target): V6's when V6 was being written."""
+  c = car(start)
+  cut(c)
+  assert c.page()[1] == ["finish", "restore_stock"]
+  c.d.store().set_cycles({worn: S.MAX_CYCLES})
+  assert ("finish" in c.page()[1]) is finish
+
+
+@pytest.mark.parametrize("newest", [False, True])
+def test_the_newest_release_is_not_what_a_cut_v6_update_finishes(car, monkeypatch, newest):
+  """The planted error: with the newest release for a target, which is V5.3's rule, 0x10000 at its limit would be erased once more."""
+  c = car()
+  cut_v6(c)
+  if newest:
+    monkeypatch.setattr(S, "finish_target", lambda j, patches, hardware=True: S.usable_patch(patches, S.STOCK_SHA256, hardware)[0][1]["result_sha256"])
+  c.d.store().set_cycles({0x10000: S.MAX_CYCLES})
+  assert ("finish" in c.page()[1]) is newest
+
+
 def test_a_whole_unit_at_the_limit_is_released(car):
   c = car("v6")
   c.eps.flash[:], c.eps.writ = c.img["stock"], True

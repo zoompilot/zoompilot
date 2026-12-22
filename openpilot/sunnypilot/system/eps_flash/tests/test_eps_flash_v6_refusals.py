@@ -13,6 +13,7 @@ import os
 
 import pytest
 
+from opendbc.car.mazda import angle as A
 from openpilot.sunnypilot.system.eps_flash import checksums, epsflashd, session as S, v6_refusals as V6R, vbf as V
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import Crash, patched
 from openpilot.sunnypilot.system.eps_flash.tests.v6_car import V6Car
@@ -601,3 +602,19 @@ def test_v6_last_and_only_among_equals():
   assert pick(half_done, {g[0]: 1}, last={"v6"}).sha == "v53"
   assert pick(half_done, {g[0]: 1, a[0]: 1}, last={"v6"}).sha == "v6"        # V5.3 needs one refused block more
   assert pick(v6, {g[0]: 1, a[0]: 1}, last={"v6"}) == ("v6", [], 0)          # held whole
+
+
+def test_v6_stays_behind_a_release_openpilot_no_longer_drives(monkeypatch):
+  """V5.3's kit puts releases that openpilot still drives first among those a block points to. V6 is one, and still comes after them all."""
+  crc = dict.fromkeys(V.MEM_TABLE, 0)
+  a, b, g = (0x10000, 0x20000), (0x40000, 0x50000), V.GUARD
+  gone, v53, v6 = {**crc, b: 11, g: 11}, {**crc, b: 11, g: 53}, {**crc, a: 6, b: 6, g: 6}
+  images = {"gone": (gone, 0x11), "later": ({**gone, g: 12}, 0x12), "v53": (v53, 0x15), "v6": (v6, 0x16)}      # one block, three releases
+  monkeypatch.setattr(S.R, "offered", lambda build, v6=False: build != 0x16 or v6)
+  assert not {0x11, 0x12} & {*A.BUILDS} and {0x15, 0x16} <= {*A.BUILDS, A.V6_BUILD}
+  got = {**crc, b: 11, g: 0xFF}
+  pick = lambda images, last: S.pick_image(got, images, [None, "v6"], {}, last=last).sha  # noqa: E731
+  assert pick(images, {"v6"}) == "v53"                                       # their rule holds among the others
+  two = {k: images[k] for k in ("gone", "later", "v6")}
+  assert pick(two, {"v6"}) == "gone"
+  assert pick(two, frozenset()) == "v6"                                      # the planted error: without `last` V6 comes first
