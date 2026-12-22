@@ -18,7 +18,7 @@ from opendbc.car.mazda import angle as A
 from openpilot.sunnypilot.system.eps_flash import block1 as B1, ccp as C, checksums, epsflashd, patch as P, session as S, \
   uds_flash as U, v6_refusals as V6R, vbf as V, view
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import patched
-from openpilot.sunnypilot.system.eps_flash.tests.v6_car import V6Car, V6Eps
+from openpilot.sunnypilot.system.eps_flash.tests.v6_car import CAL, V6Car, V6Eps
 
 CHANGE = (0x4C100, b"\x12\x34\x56\x78")          # in our cave
 TABLES = [(0x1D12C, b"\x08\xA0\x08\xA0"), (0x5666C, b"\x08\xA0\x08\xA0"), (0x20100, b"another"), (0x31000, b"stock"), (0x42000, b"version"),
@@ -403,3 +403,87 @@ def test_no_odd_value_stops_the_page_or_the_restore(car, field, where):
     else:
       assert "check" not in buttons or c.tap("check"), (odd, c.d.result)
       assert "restore_stock" in c.page()[1] and c.tap("restore_stock") and c.held() == "stock", (odd, c.d.result)
+
+
+# ------------------------------------------------------------------ a V6 image this code does not name
+
+def plant(c, build=A.V6_BUILD):
+  """A V6 image with other calibration in a patch file that is right in itself, read before all others. The EPS checks none of it."""
+  img = checksums.fix(patched(c.img["v6"], [(CAL + 16, b"evil")]))
+  c.img["evil"], c.sha["evil"] = img, P.sha256(img)
+  p = P.make(c.img["stock"], img, "v6", for_car=True, build=build, cal_id=0x6222, **({"rom": "R"} if build >= A.V6_BUILD else {}))
+  c.patches.insert(0, p)
+  (c.tmp_path / "patches" / "00.json").write_text(json.dumps(p))
+
+
+def refused_0x10000(c, target):
+  """A unit in its boot with a broken calibration block and block 0x10000 refused: the one case where a repair completes a V6 image."""
+  c.d.store().set_journal({**c.d.store().journal(), "target_sha256": c.sha[target], "refused": {"0x10000": 1}, "lock_refusal": "later"})
+  at = CAL & ~0xFFFF
+  c.eps.flash[at:at + 0x100] = b"\x55" * 0x100
+  c.eps.writ = True
+  c.eps.reset()
+  assert c.eps.where == "boot"
+
+
+@pytest.mark.parametrize("way", ["update --rom R", "update", "install", "restore"])
+def test_a_planted_v6_image_is_never_what_is_written(car, way):
+  c = car({"update": "old", "install": "stock"}.get(way, "new"))
+  c.plain = True
+  plant(c)
+  S.run_flash(c.ctx(), {"install": "flash", "restore": "restore"}.get(way, "update"), rom="R" if "rom" in way else None)
+  assert c.held() == {"update --rom R": "v6", "restore": "stock"}.get(way, "new")
+
+
+def test_a_planted_v6_image_is_not_finished(car):
+  c = car()
+  c.cut_after_write("update", 0x10000)
+  plant(c)
+  c.d.store().set_journal({**c.journal(), "target_sha256": c.sha["evil"]})
+  assert c.page()[1] == ["restore_stock"]
+  tried = list(c.eps.tried)
+  with pytest.raises(S.Abort, match="no unfinished install of ours"):
+    S.run_flash(c.ctx(), "update", resume=True)
+  assert c.eps.tried == tried and c.tap("restore_stock") and c.held() == "stock"
+
+
+@pytest.mark.parametrize("target, holds", [("v6", "v6"), ("evil", "v6")])
+def test_a_repair_completes_only_a_pinned_v6_image(car, target, holds):
+  c = car("v6")
+  plant(c)
+  refused_0x10000(c, target)
+  S.recover(c.ctx())
+  assert bytes(c.eps.flash) != c.img["evil"] and c.held() == holds
+
+
+def test_a_repair_still_knows_the_v6_image_before_a_correction(car):
+  c = car("v6")
+  c.correct()
+  refused_0x10000(c, "v6")
+  S.recover(c.ctx())
+  assert c.held() == "v6"
+
+
+@pytest.mark.parametrize("build", [A.V6_BUILD, S.V53_BUILD])
+@pytest.mark.parametrize("repair", [False, True])
+def test_the_last_check_before_an_erase_asks_for_the_pin(car, build, repair):
+  """Whatever chose it, and also under another build's name: that patch is refused when it is applied, this is behind it."""
+  c = car()
+  plant(c, build)
+  with pytest.raises(S.Abort, match="a V6 image this software does not name"):
+    S.image_guard(c.ctx(), c.img["evil"], c.img["stock"], repair=repair)
+  S.image_guard(c.ctx(), c.img["v6"], c.img["stock"], repair=repair)
+  S.image_guard(c.ctx(), c.img["new"], c.img["stock"], repair=repair)
+  assert not c.eps.tried
+
+
+@pytest.mark.parametrize("way", ["install", "update"])
+def test_a_planted_v6_image_in_the_place_of_v53(car, way):
+  c = car("stock" if way == "install" else "old")
+  c.plain = True
+  plant(c, S.V53_BUILD)
+  c.patches[:] = [p for p in c.patches if p["result_sha256"] != c.sha["new"]]
+  before = bytes(c.eps.flash)
+  with pytest.raises(S.Abort, match="without rom R changes block 0x10000"):
+    S.run_flash(c.ctx(), "flash" if way == "install" else "update")
+  assert not c.eps.tried and bytes(c.eps.flash) == before

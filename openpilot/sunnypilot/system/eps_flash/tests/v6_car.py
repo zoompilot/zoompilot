@@ -92,6 +92,7 @@ class V6Car(Car):
     self.patches.append(p)
     (self.tmp_path / "patches" / "16b.json").write_text(json.dumps(p))
     self.monkeypatch.setattr(S, "V6_RESULT_SHA256", self.sha["v6b"])
+    self.monkeypatch.setattr(S, "V6_EARLIER_SHA256", (self.sha["v6"],))
 
   def boot_comma(self):
     super().boot_comma()

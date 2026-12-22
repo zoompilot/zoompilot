@@ -87,6 +87,8 @@ HOLD_UPDATE = "v52_hold.json"             # and the page then offers no update o
 # The one V6 image for a car (the final raised image, D17a), pinned the same way: the only V6 image the kit ever writes.
 # PLACEHOLDER: None until that image exists, and with None no V6 update is possible.
 V6_RESULT_SHA256: str | None = None
+# V6 images that were pinned here before the present one, for a repair of a unit that holds one. A correction moves the old pin here.
+V6_EARLIER_SHA256: tuple[str, ...] = ()
 
 # The EPS's active assist set, read over CCP during the backup (reads only) and kept in the backup's metadata for support,
 # checked as V5.3's G item checks it (spec30 stage_v53): no config learn pending (0xFFF8A45A), the configuration word not
@@ -739,6 +741,11 @@ def _build(p: dict) -> int:
 
 def _v6(p: dict | None) -> bool:
   return p is not None and _build(p) >= A.V6_BUILD
+
+
+def v6_pinned(sha: str | None) -> bool:
+  """A V6 image this code names. The patch file's own checksum says only that the file is whole, not that it is ours."""
+  return sha is not None and sha in (V6_RESULT_SHA256, *V6_EARLIER_SHA256)
 
 
 def usable_patch(patches, stock_sha: str, hardware: bool, store: Store | None = None, held_sha: str | None = None,
@@ -1726,11 +1733,14 @@ COMMANDED = (("flash", V52_BUILD), ("update", V53_BUILD))      # what a command 
 
 def image_guard(ctx: Ctx, tgt: bytes, own_img: bytes, repair: bool = False) -> None:
   """Before any frame that can lead to an erase: what is wrong with the image about to be written, by its bytes, whatever its file is
-  called. An image with our code must say so in its F188 (openpilot tells an angle EPS by it); a V6 image passes block1.problems().
+  called. An image with our code must say so in its F188 (openpilot tells an angle EPS by it); a V6 image is a pinned one, on every
+  way here, and passes block1.problems(). V6 is told by its patch, or by block 0x10000, which only V6 changes.
   repair: the image was on this unit before, and no newer rule may leave the unit in its boot."""
   if tgt == own_img:
     return
   bad = B1.unnamed(tgt)
+  if (is_v6(ctx.patches, sha256(tgt)) or tgt[slice(*B1.BLOCK1)] != own_img[slice(*B1.BLOCK1)]) and not v6_pinned(sha256(tgt)):
+    bad.append(f"a V6 image this software does not name ({sha256(tgt)[:12]})")
   if is_v6(ctx.patches, sha256(tgt)) and not repair:
     bad += B1.problems(tgt, own_img)
   if bad:
@@ -2240,10 +2250,11 @@ def prior_sha(j: dict | None) -> str | None:
 
 
 def known_images(ctx: Ctx, own: dict, stock_img: bytes) -> dict[str, tuple[str, bytes, int]]:
-  """{sha256: (name, image, build)}: the unit's own dump (build -1), then every release for it, the newest first."""
+  """{sha256: (name, image, build)}: the unit's own dump (build -1), then every release for it, the newest first. Of V6 only what
+  this code pins: a repair writes what it finds here."""
   out = {own["code_sha256"]: ("own dump " + own["ts"], stock_img, -1)}
   for path, p in sorted(ctx.patches, key=lambda c: -_build(c[1])):
-    if p["stock_sha256"] == own["code_sha256"]:
+    if p["stock_sha256"] == own["code_sha256"] and (not _v6(p) or v6_pinned(p["result_sha256"])):
       try:
         out.setdefault(p["result_sha256"], (os.path.basename(path), P.apply(p, stock_img), _build(p)))
       except P.PatchError:
