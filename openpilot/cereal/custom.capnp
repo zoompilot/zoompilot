@@ -665,6 +665,8 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     angleEpsUnaskedTorque @31;
     angleEpsUnaskedTorqueRestart @32;
     angleEpsAngleModeOff @33;
+    angleEpsEnded @34;
+    angleEpsEndedRestart @35;
   }
 }
 

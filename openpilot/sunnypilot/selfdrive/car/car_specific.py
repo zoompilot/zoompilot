@@ -48,6 +48,10 @@ ANGLE_EPS_PERMANENT_EVENTS = {
   AngleEpsCause.angleModeOff: EventNameZP.angleEpsAngleModeOff,
 }
 LawWarning = custom.CarStateZP.AngleEps.LawWarning
+# From the EPS's own end of steering: longer than any healthy fall of its torque, and long enough to read. What is left after a healthy fall is
+# angleEpsUnaskedTorque's to tell. Only then does openpilot end lateral (mads.py): until then its STANDBY keeps the camera's frames off the EPS
+ANGLE_EPS_ENDED_FRAMES = 200
+
 LAW_WARNING_EVENTS = {
   LawWarning.takeControl: EventNameZP.angleEpsLawSuspect,
   LawWarning.takeControlHeld: EventNameZP.angleEpsLawSuspectHeld,
@@ -78,6 +82,7 @@ class CarSpecificEventsSP:
     self.angle_drop_frames: list[int] = []         # the sender's drops within the window
     self.angle_drop_pending: int | None = None     # last frame's drop edge, counted if lateral stayed on
     self.angle_drop_alert = False
+    self.angle_ended_frames = 0                    # since the EPS ended steering itself for the drive (lawFault)
     params = params or Params()
     # set by the stop that ended the last session; selfdrived starts fresh every session
     self.stock_cruise_failed = params.get_bool(FAILED_KEY)
@@ -139,6 +144,12 @@ class CarSpecificEventsSP:
         events.remove(EventName.steerTempUnavailableSilent)
         events.add(EventName.steerTempUnavailable)
       if self.CP.steerControlType == structs.CarParams.SteerControlType.angle:
+        if CS_SP.zoompilot.angleEps.lawFault:
+          # Over until the car is restarted, not "temporarily": angleEpsEnded says so, also with the driver's hand on the wheel,
+          # where upstream says nothing. steerFaultTemporary itself still ends latActive
+          for name in (EventName.steerTempUnavailable, EventName.steerTempUnavailableSilent):
+            if events.has(name):
+              events.remove(name)
         self.update_angle_eps(CS_SP, events_sp)
       if self.CP.openpilotLongitudinalControl and not radar_teardown(self.CP):
         # The car dropping out of cruise on its own is silent otherwise: pcmDisable only chimes. At
@@ -187,6 +198,7 @@ class CarSpecificEventsSP:
     - the EPS re-initialising its own state (stateFault): once per occurrence;
     - the EPS suspecting its own steering law while it goes on steering (V6): the driver has to take over. Nothing here ends
       steering; once steering is off, by whatever, openpilot does not engage again until the car is restarted.
+    - the EPS ending steering itself for the rest of the drive (V6, TRACK_FAULT): one alert while its torque runs out, then the restart line.
     - the EPS giving steering torque that nobody asked for, openpilot engaged or not: the driver has to hold the wheel and stop, and
       openpilot does not engage again until the car is restarted.
     A call gap (callGap) is logged in CarStateZP only. All of them are keyed on causes that the
@@ -200,7 +212,10 @@ class CarSpecificEventsSP:
 
     if angle_eps.lawWarning.raw in LAW_WARNING_EVENTS:
       events_sp.zp.add(LAW_WARNING_EVENTS[angle_eps.lawWarning.raw])
-    if angle_eps.lawSuspect or angle_eps.lawFault:
+    if angle_eps.lawFault:
+      self.angle_ended_frames += 1
+      events_sp.zp.add(EventNameZP.angleEpsEnded if self.angle_ended_frames <= ANGLE_EPS_ENDED_FRAMES else EventNameZP.angleEpsEndedRestart)
+    elif angle_eps.lawSuspect:
       events_sp.zp.add(EventNameZP.angleEpsLawSuspectRestart)
 
     if angle_eps.unaskedTorque:

@@ -626,7 +626,7 @@ class TestLawSuspectStack:
     for cs_sp in recs:
       zp = update(car_events, cs_sp).zp
       out.append(next((e for e in LAW_EVENTS.values() if zp.has(getattr(EventNameZP, e))), None))
-      assert zp.has(EventNameZP.angleEpsLawSuspectRestart) is (cs_sp.zoompilot.angleEps.lawSuspect or cs_sp.zoompilot.angleEps.lawFault)
+      assert zp.has(EventNameZP.angleEpsLawSuspectRestart) is (cs_sp.zoompilot.angleEps.lawSuspect and not cs_sp.zoompilot.angleEps.lawFault)
     return out
 
   def test_from_the_bit_to_the_end_of_the_drive(self, monkeypatch):
@@ -637,9 +637,16 @@ class TestLawSuspectStack:
     assert set(a[620:700]) == {None}                               # at a standstill openpilot does not steer, and says nothing
     assert set(a[720:]) == {"angleEpsLawSuspect"}                  # moving again without steering: the driver has to know
 
-  def test_the_epss_own_stop_is_told_too(self, monkeypatch):
-    a = self.alerts(stack_law(monkeypatch, fault_at=200))
-    assert set(a[:199]) == {None} and set(a[400:]) == {"angleEpsLawSuspect"}      # once openpilot's own fault alert has gone
+  @pytest.mark.parametrize("suspect_at", [None, 100])
+  def test_the_epss_own_stop_is_one_other_alert(self, monkeypatch, suspect_at):
+    recs = stack_law(monkeypatch, suspect_at=suspect_at, fault_at=200)
+    a, car_events = self.alerts(recs), mazda_events()
+    told = [[n for n in ("angleEpsEnded", "angleEpsEndedRestart") if zp.has(getattr(EventNameZP, n))]
+            for zp in (update(car_events, cs_sp).zp for cs_sp in recs)]
+    at = told.index(["angleEpsEnded"])
+    assert 199 <= at <= 206 and told[:at] == [[]] * at
+    assert told[at:] == [["angleEpsEnded"]] * 200 + [["angleEpsEndedRestart"]] * (len(told) - at - 200) and len(told) > at + 400
+    assert set(a[at:]) == {None} and set(a[112:at]) == {None if suspect_at is None else "angleEpsLawSuspect"}
 
   def test_a_healthy_drive_has_none(self, monkeypatch):
     assert set(self.alerts(stack_law(monkeypatch))) == {None}
@@ -703,6 +710,56 @@ class TestLawSuspect:
                      SimpleNamespace(angle_sender=SimpleNamespace(cause=0, lat_active=steers)))
       a = cs_sp.zoompilot.angleEps
       assert a.lawSuspect and not a.lawFault and a.lawWarning == ("takeControl" if steers else "off")
+
+
+class TestEpsEnded:
+  """The EPS ends steering itself (V6, TRACK_FAULT): one alert from the first frame, whatever the driver's hand does, then the restart line."""
+
+  @staticmethod
+  def frame(car_events, fault, upstream=None, unasked=False):
+    cs_sp, events = car_state_sp(), Events()
+    cs_sp.zoompilot.angleEps.lawFault = fault
+    cs_sp.zoompilot.angleEps.unaskedTorque = cs_sp.zoompilot.angleEps.unaskedTorqueSeen = unasked
+    if upstream is not None:
+      events.add(upstream)
+    return events, car_events.update(structs.CarState(), events, cs_sp)
+
+  # None: upstream's own gap, the driver pressing on the wheel as the fault comes
+  @pytest.mark.parametrize("upstream", [EventName.steerTempUnavailable, EventName.steerTempUnavailableSilent, None])
+  def test_whatever_upstream_says(self, upstream):
+    from openpilot.selfdrive.selfdrived.events import ET
+    from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import EngagementEvents
+    car_events = mazda_events()
+    for i in range(400):
+      events, events_sp = self.frame(car_events, True, upstream if i < 100 else None)
+      assert not events.names
+      assert events_sp.zp.has(EventNameZP.angleEpsEnded) is (i < 200) and events_sp.zp.has(EventNameZP.angleEpsEndedRestart) is (i >= 200)
+      assert events_sp.contains(ET.NO_ENTRY) and EngagementEvents(Events(), events_sp).contains(ET.NO_ENTRY)
+    # an EPS that never says it (V5.x): upstream's alert as ever
+    events, events_sp = self.frame(mazda_events(), False, upstream)
+    assert len(events.names) == (upstream is not None) and not events_sp.zp.has(EventNameZP.angleEpsEnded)
+
+  def test_a_permanent_fault_keeps_its_alert(self):
+    assert self.frame(mazda_events(), True, EventName.steerUnavailable)[0].has(EventName.steerUnavailable)
+
+  @pytest.mark.parametrize("stays", [False, True])
+  def test_what_is_on_the_screen(self, stays):
+    # through the real alert manager; stays: torque that is still there after a healthy fall
+    from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
+    from openpilot.selfdrive.selfdrived.events import ET
+    car_events, am, seen = mazda_events(), AlertManager(), []
+    for i in range(700):
+      events, events_sp = self.frame(car_events, i >= 100, EventName.steerTempUnavailable if 100 <= i < 203 else None, stays and 230 <= i < 500)
+      am.add_many(i, events.create_alerts([ET.PERMANENT], [None] * 6) + events_sp.create_alerts([ET.PERMANENT], [None] * 6))
+      am.process_alerts(i, set())
+      a = am.current_alert
+      seen.append((a.alert_text_1, a.alert_text_2, a.audible_alert))
+    sound = log.SelfdriveState.AudibleAlert
+    ended, fault = [("HOLD THE WHEEL", t, sound.warningImmediateSystem) for t in ("Steering is off until you restart the car", "Steering fault, stop the car")]
+    shown = [x for i, x in enumerate(seen) if i == 0 or x != seen[i - 1]]
+    assert seen[99][0] == "" and seen[100] == ended
+    assert shown[1:-1] == ([ended, fault] if stays else [ended])
+    assert shown[-1][1:] == ("Restart the car to use openpilot", sound.none) and shown[-1][0] in ("Steering Is Off", "Steering Fault")
 
 
 class TestUnaskedTorque:

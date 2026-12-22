@@ -362,6 +362,21 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.PERMANENT: NormalPermanentAlert("Steering Suspect", "Restart the car to use openpilot", priority=Priority.MID),
   },
 
+  # The EPS ended steering itself, for the rest of the drive (V6, TRACK_FAULT; car_specific ANGLE_EPS_ENDED_FRAMES). Its check can also end
+  # healthy steering in a hard S-bend, so no word of a fault. Permanent: shown in every state, and nothing in it ends cruise
+  EventNameZP.angleEpsEnded: {
+    ET.NO_ENTRY: NoEntryAlert("Restart the Car"),
+    ET.PERMANENT: Alert(
+      "HOLD THE WHEEL",
+      "Steering is off until you restart the car",
+      AlertStatus.critical, AlertSize.full,
+      Priority.HIGHEST, VisualAlert.steerRequired, log.SelfdriveState.AudibleAlert.warningImmediateSystem, .2),
+  },
+  EventNameZP.angleEpsEndedRestart: {
+    ET.NO_ENTRY: NoEntryAlert("Restart the Car"),
+    ET.PERMANENT: NormalPermanentAlert("Steering Is Off", "Restart the car to use openpilot", priority=Priority.MID),
+  },
+
   # The EPS gives steering torque that nobody asked for. Openpilot can end nothing here, engaged or not: hold it, and stop
   EventNameZP.angleEpsUnaskedTorque: {
     ET.PERMANENT: Alert(
@@ -425,7 +440,7 @@ class EventsZP(EventsBase):
 # (and steer MADS): a no-entry of theirs must not keep openpilot from engaging. For disable and no-entry types
 # only: onroadEvents carries upstream's events alone, so an override of ours would reach nothing that reads it.
 ENGAGEMENT_EVENTS_ZP = (EventNameZP.raceLost, EventNameZP.raceOff, EventNameZP.angleEpsLawSuspectRestart,
-                        EventNameZP.angleEpsUnaskedTorqueRestart)
+                        EventNameZP.angleEpsUnaskedTorqueRestart, EventNameZP.angleEpsEnded, EventNameZP.angleEpsEndedRestart)
 
 
 class EngagementEvents:

@@ -14,6 +14,8 @@ os.environ.setdefault("SCALE", "1")
 from openpilot.cereal import custom, log
 from openpilot.selfdrive.ui.sunnypilot.tests import helpers
 
+NAMES = ("angleEpsLawSuspect", "angleEpsUnaskedTorque", "angleEpsAngleModeOff", "angleEpsEnded")
+
 
 def test_the_law_suspect_alerts_fit(gui, params):
   from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
@@ -21,8 +23,8 @@ def test_the_law_suspect_alerts_fit(gui, params):
   from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import EVENTS_ZP
   from openpilot.system.ui.lib.application import FontWeight, gui_app
   from openpilot.system.ui.lib.text_measure import measure_text_cached
-  events = {n: v for n, v in custom.OnroadEventZP.EventName.schema.enumerants.items() if n.startswith(("angleEpsLawSuspect", "angleEpsUnaskedTorque", "angleEpsAngleModeOff"))}
-  assert len(events) == 7
+  events = {n: v for n, v in custom.OnroadEventZP.EventName.schema.enumerants.items() if n.startswith(NAMES)}
+  assert len(events) == 9
   for n, v in events.items():
     for kind, a in EVENTS_ZP[v].items():
       # NoEntryAlert puts its own text first on this screen; built here, on another one, it is second

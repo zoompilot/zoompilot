@@ -42,7 +42,7 @@ class Drive:
     self.panda.set_mads_params(True, mode == MadsSteeringModeOnBrake.DISENGAGE, mode == MadsSteeringModeOnBrake.PAUSE)
     self.t = 0
 
-  def step(self, n=1, suspect=False, cruise=False, main=True, brake=False, cancel=False):
+  def step(self, n=1, suspect=False, ended=None, cruise=False, main=True, brake=False, cancel=False):
     for _ in range(n):
       cs, prev, sd = structs.CarState(), self.sd.CS_prev, self.sd
       cs.vEgo, cs.brakePressed, cs.cruiseState.available, cs.cruiseState.enabled = 20., brake, main, cruise
@@ -58,6 +58,8 @@ class Drive:
         sd.events.add(EventName.pedalPressed)
       if suspect:
         sd.events_sp.zp.add(EventNameZP.angleEpsLawSuspectRestart)
+      if ended is not None:
+        sd.events_sp.zp.add(ended)
       sd.enabled, sd.active = sd.state_machine.update(EngagementEvents(sd.events, sd.events_sp))
       self.mads.update(cs)
       sd.CS_prev = cs
@@ -102,6 +104,17 @@ def test_the_foot_already_on_the_brake(mocker, cruise):
   # pressed for something else in the same frame in which the warning comes: the same
   d = engaged(mocker, MadsSteeringModeOnBrake.REMAIN_ACTIVE, cruise)
   assert d.step(20, suspect=True, brake=True) == (True, True)
+
+
+@pytest.mark.parametrize("cruise", [False, True])
+def test_the_eps_ended_it_itself(mocker, mode, cruise):
+  # lateral stays on while the EPS's torque runs out, so that openpilot's STANDBY goes on; then it is off for good, and cruise is left alone
+  d = engaged(mocker, mode, cruise)
+  assert d.step(200, ended=EventNameZP.angleEpsEnded, cruise=cruise) == (True, True)
+  assert not d.step(ended=EventNameZP.angleEpsEndedRestart, cruise=cruise)[0] and not d.mads.enabled
+  assert not d.step(100, ended=EventNameZP.angleEpsEndedRestart, cruise=cruise)[0] and d.sd.enabled is cruise
+  assert not (d.step(5, ended=EventNameZP.angleEpsEndedRestart, main=False), d.step(20, ended=EventNameZP.angleEpsEndedRestart))[1][0]
+  assert not d.step(20, ended=EventNameZP.angleEpsEndedRestart, cruise=True)[0] and not d.sd.enabled
 
 
 @pytest.mark.parametrize("cruise,press", itertools.product([False, True], ["cancel", "brake"]))

@@ -142,6 +142,9 @@ class ModularAssistiveDrivingSystem:
     if suspect and self.enabled and (cancel or brake):
       self.events_sp.add(EventNameSP.lkasDisable)
     self.steering_law_suspect = suspect
+    # the EPS ended it itself and its torque has run out: openpilot must not look as if it steered
+    if self.enabled and self.events_sp.zp.has(EventNameZP.angleEpsEndedRestart):
+      self.events_sp.add(EventNameSP.lkasDisable)
 
   def transition_paused_state(self):
     if self.state_machine.state != State.paused:
