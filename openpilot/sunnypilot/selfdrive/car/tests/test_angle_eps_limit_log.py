@@ -18,6 +18,7 @@ from openpilot.sunnypilot.selfdrive.car.card_ext import fill_angle_eps
 angle = pytest.importorskip("opendbc.car.mazda.angle", reason="opendbc without the angle EPS")
 if not hasattr(angle.Page, "LIMIT"):
   pytest.skip("opendbc without V6's LIMIT page", allow_module_level=True)
+from opendbc.car.mazda import angle_v6
 from opendbc.car.mazda.angle_v6 import LimitWatch
 
 FIELDS = ("passTimerMax", "hasLimit", "limitSetId", "limitEnvK", "limitFlags", "limitPages", "zonePages", "twinPages", "ratePages",
@@ -72,8 +73,9 @@ def test_limit_page_and_watch():
   assert a.hasLimit and (a.limitSetId, a.limitEnvK, a.limitFlags) == (5, 512, 0x45)
   assert (a.limitPages, a.zonePages, a.twinPages, a.ratePages, a.flagPagesHandsOff) == (1, 1, 0, 1, 1)
   assert a.hasSpeedCheck and a.epsSpeedDiff == pytest.approx(-1.) and a.epsSpeedDiffMax == pytest.approx(1.)
-  # R-S1 raised at 40 km/h (raw 80): its D07 row (C1, stock rows to 40 km/h, the stock slew)
-  assert (a.appliedLimit, a.appliedSlew) == (1379, 909)
+  # raised at 40 km/h (raw 80): the raised row's own value there, over stock's 1379 u and 909 counts/s
+  assert (a.appliedLimit, a.appliedSlew) == (angle_v6.applied_limit("R-S1", 80, True), angle_v6.applied_slew("R-S1", 80, True))
+  assert a.appliedLimit == angle_v6.RAISED_ROW[1][1] > 1379 and a.appliedSlew > 909
   page(fb, 30_000_000, angle.Page.TRIM, [0x12, 0x34, angle.MEAS_PASS << 1], 3)
   page(fb, 40_000_000, angle.Page.TRIM, [0x01, 0x00, angle.MEAS_PASS << 1], 4)
   # the largest and the latest from the first MEAS_PASS page on, though no other measurement page came

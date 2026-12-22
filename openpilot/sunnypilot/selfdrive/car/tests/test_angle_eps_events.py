@@ -564,8 +564,11 @@ class TestFaultWhilePressing:
 
   @pytest.mark.parametrize("hand", [False, True])
   def test_the_real_stack(self, monkeypatch, hand):
-    """The EPS ends steering itself (reason 15), its fault clears on the STANDBY: about a second without steering."""
+    """The EPS ends steering itself (reason 15), its fault clears on the STANDBY: about a second without steering. V5.2 and V5.3; V6 does not
+    come back (TestEpsEnded)."""
+    from opendbc.car.mazda import angle
     from opendbc.car.mazda.angle import Reason
+    monkeypatch.setattr(angle, "V6_TRACK_FAULT_IS_SUSPECT", False)
     stack, frames = angle_stack(monkeypatch)
 
     def fault(s, i):
@@ -680,7 +683,7 @@ def test_no_angle_trial_switches_left():
 LAW_EVENTS = {"takeControl": "angleEpsLawSuspect", "takeControlHeld": "angleEpsLawSuspectHeld", "holding": "angleEpsLawSuspectHolding"}
 
 
-def stack_law(monkeypatch, suspect_at=None, fault_at=None, frames=900, v=lambda i: 20.):
+def stack_law(monkeypatch, suspect_at=None, fault_at=None, frames=900, v=lambda i: 20., reason="TRACK_FAULT"):
   """The real car interface behind the simulated V6 EPS: carStateSP's angleEps, frame by frame."""
   law = pytest.importorskip("opendbc.car.mazda.tests.test_mazda_angle_law_suspect", reason="opendbc without LAW_SUSPECT")
   from opendbc.car.mazda import carcontroller
@@ -699,7 +702,7 @@ def stack_law(monkeypatch, suspect_at=None, fault_at=None, frames=900, v=lambda 
   def setup(s, i):
     s.suspect, s.state["v"] = suspect_at is not None and i >= suspect_at, v(i)
     if i == fault_at:
-      s.fault, s.reason = True, Reason.TRACK_FAULT              # its STANDBY clears it, as on the EPS
+      s.fault, s.reason = True, Reason[reason]                  # its STANDBY clears it, as on the EPS
   law.run([("idle", 50, False, lambda i: 0., None), ("engaged", frames, True, lambda i: 0., setup)], sim=sim, controlsd=True)
   monkeypatch.undo()
   return out[50:]
@@ -724,9 +727,11 @@ class TestLawSuspectStack:
     assert set(a[620:700]) == {None}                               # at a standstill openpilot does not steer, and says nothing
     assert set(a[720:]) == {"angleEpsLawSuspect"}                  # moving again without steering: the driver has to know
 
+  # reason 15, and on V6 reason 14 too: its output check, or the check of its angle limit (opendbc angle.V6_SLEW_IS_FINAL)
+  @pytest.mark.parametrize("reason", ["TRACK_FAULT", "SLEW"])
   @pytest.mark.parametrize("suspect_at", [None, 100])
-  def test_the_epss_own_stop_is_one_other_alert(self, monkeypatch, suspect_at):
-    recs = stack_law(monkeypatch, suspect_at=suspect_at, fault_at=200)
+  def test_the_epss_own_stop_is_one_other_alert(self, monkeypatch, suspect_at, reason):
+    recs = stack_law(monkeypatch, suspect_at=suspect_at, fault_at=200, reason=reason)
     a, car_events = self.alerts(recs), mazda_events()
     told = [[n for n in ("angleEpsEnded", "angleEpsEndedRestart") if zp.has(getattr(EventNameZP, n))]
             for zp in (update(car_events, cs_sp).zp for cs_sp in recs)]
@@ -734,6 +739,12 @@ class TestLawSuspectStack:
     assert 199 <= at <= 206 and told[:at] == [[]] * at
     assert told[at:] == [["angleEpsEnded"]] * 250 + [["angleEpsEndedRestart"]] * (len(told) - at - 250) and len(told) > at + 400
     assert set(a[at:]) == {None} and set(a[112:at]) == {None if suspect_at is None else "angleEpsLawSuspect"}
+
+  def test_planted_reason_14_that_is_forgotten(self, monkeypatch):
+    # without the rule: "temporarily unavailable" and steering again by itself
+    from opendbc.car.mazda import angle
+    monkeypatch.setattr(angle, "V6_SLEW_IS_FINAL", False)
+    assert not any(cs_sp.zoompilot.angleEps.lawFault for cs_sp in stack_law(monkeypatch, fault_at=200, reason="SLEW"))
 
   def test_a_healthy_drive_has_none(self, monkeypatch):
     assert set(self.alerts(stack_law(monkeypatch))) == {None}
