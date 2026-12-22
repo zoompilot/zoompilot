@@ -45,6 +45,7 @@ ANGLE_EPS_PERMANENT_EVENTS = {
   AngleEpsCause.calUnknown: EventNameZP.angleEpsCalUnknown,
   AngleEpsCause.calInvalid: EventNameZP.angleEpsCalInvalid,
   AngleEpsCause.protocol: EventNameZP.angleEpsProtocol,
+  AngleEpsCause.angleModeOff: EventNameZP.angleEpsAngleModeOff,
 }
 LawWarning = custom.CarStateZP.AngleEps.LawWarning
 LAW_WARNING_EVENTS = {

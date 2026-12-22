@@ -22,8 +22,8 @@ def test_the_law_suspect_alerts_fit(gui, params):
   from openpilot.system.ui.lib.application import FontWeight, gui_app
   from openpilot.system.ui.lib.text_measure import measure_text_cached
   room = 2160 - SIDEBAR_WIDTH - 2 * (UI_BORDER_SIZE + r.ALERT_MARGIN)
-  names = [n for n in custom.OnroadEventZP.EventName.schema.enumerants if n.startswith(("angleEpsLawSuspect", "angleEpsUnaskedTorque"))]
-  assert len(names) == 6
+  names = [n for n in custom.OnroadEventZP.EventName.schema.enumerants if n.startswith(("angleEpsLawSuspect", "angleEpsUnaskedTorque", "angleEpsAngleModeOff"))]
+  assert len(names) == 7
   for n in names:
     for a in EVENTS_ZP[custom.OnroadEventZP.EventName.schema.enumerants[n]].values():
       assert measure_text_cached(gui_app.font(FontWeight.BOLD), a.alert_text_1, r.ALERT_FONT_BIG).x <= room, (n, a.alert_text_1)

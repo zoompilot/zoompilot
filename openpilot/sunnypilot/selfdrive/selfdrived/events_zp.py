@@ -334,6 +334,11 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.PERMANENT: NormalPermanentAlert("EPS Firmware Not Recognized", EPS_UPDATE_TEXT, priority=Priority.MID),
   },
 
+  # V6 never steers by torque: its raised limit would work past its own checks (opendbc values.V6_EPS_FW)
+  EventNameZP.angleEpsAngleModeOff: {
+    ET.PERMANENT: NormalPermanentAlert("Steer by Angle Is Off", "Turn it on, or flash the stock EPS", priority=Priority.MID),
+  },
+
   # The EPS suspects its own steering law and goes on steering (V6, 0x6B3 LAW_SUSPECT). Warnings on purpose: openpilot keeps
   # sending its target, since letting go would take the torque away in the bend. It stays while openpilot is engaged, also
   # where steering has ended by itself and does not come back (AngleSender.law_off).

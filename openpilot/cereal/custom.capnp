@@ -664,6 +664,7 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     angleEpsLawSuspectRestart @30;
     angleEpsUnaskedTorque @31;
     angleEpsUnaskedTorqueRestart @32;
+    angleEpsAngleModeOff @33;
   }
 }
 
@@ -841,6 +842,8 @@ struct CarStateZP @0xc879af11c43cb400 {
       motorMode @26;
       service @27;
       setInvalid @28;
+      # EPS build 0x16 (V6) with "steer by angle" switched off: it never steers by torque
+      angleModeOff @29;
     }
   }
 

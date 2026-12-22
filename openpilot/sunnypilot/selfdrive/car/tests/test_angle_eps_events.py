@@ -305,13 +305,13 @@ class TestAtLimitTelemetryOnly:
 class TestPermanentCauses:
   @pytest.mark.parametrize("cause,event", [("buildOld", EventNameZP.angleEpsBuildOld), ("buildNew", EventNameZP.angleEpsBuildNew),
                                            ("calUnknown", EventNameZP.angleEpsCalUnknown), ("calInvalid", EventNameZP.angleEpsCalInvalid),
-                                           ("protocol", EventNameZP.angleEpsProtocol)])
+                                           ("protocol", EventNameZP.angleEpsProtocol), ("angleModeOff", EventNameZP.angleEpsAngleModeOff)])
   def test_raised_while_the_cause_holds(self, cause, event):
     frames = drive(mazda_events(), car_state_sp(), [("none", cause, 300)])
     assert all(f == {event} for f in frames)
 
   @pytest.mark.parametrize("event", [EventNameZP.angleEpsBuildOld, EventNameZP.angleEpsBuildNew, EventNameZP.angleEpsCalUnknown,
-                                     EventNameZP.angleEpsCalInvalid, EventNameZP.angleEpsProtocol])
+                                     EventNameZP.angleEpsCalInvalid, EventNameZP.angleEpsProtocol, EventNameZP.angleEpsAngleModeOff])
   def test_permanent_and_over_steer_unavailable(self, event):
     from openpilot.selfdrive.selfdrived.events import EVENTS, ET
     alert = EVENTS_ZP[event][ET.PERMANENT]
@@ -335,12 +335,16 @@ class TestPermanentCauses:
     fb = angle.AngleFeedback()
     fb.build_ok, fb.protocol_bad = True, True
     assert fb.cause == angle.Cause.PROTOCOL and fb.permanent_fault
+    fb = angle.AngleFeedback()
+    assert not fb.permanent_fault
+    fb.angle_mode_off = True                 # V6 with "steer by angle" off: from the first frame, before the EPS has said anything
+    assert fb.cause == angle.Cause.ANGLE_MODE_OFF and fb.permanent_fault
 
   def test_texts_are_distinct(self):
     from openpilot.selfdrive.selfdrived.events import ET
     texts = [(EVENTS_ZP[e][ET.PERMANENT].alert_text_1, EVENTS_ZP[e][ET.PERMANENT].alert_text_2) for e in
              (EventNameZP.angleEpsBuildOld, EventNameZP.angleEpsBuildNew, EventNameZP.angleEpsCalUnknown,
-              EventNameZP.angleEpsCalInvalid, EventNameZP.angleEpsProtocol)]
+              EventNameZP.angleEpsCalInvalid, EventNameZP.angleEpsProtocol, EventNameZP.angleEpsAngleModeOff)]
     assert len({t[0] for t in texts}) == len(texts)
 
   @pytest.mark.parametrize("cause", ["authLost", "motorMode", "service", "setInvalid"])
