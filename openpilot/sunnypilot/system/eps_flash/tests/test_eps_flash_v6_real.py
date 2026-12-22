@@ -178,6 +178,36 @@ def test_the_way_to_v6_is_cut(car, block, kind, comma):
   assert (got == "v52" or c.install_v52()) and c.is_all("v52")
 
 
+def rescue_journal() -> dict:
+  """What eps_rescue.sh writes for a new comma when the old one is lost with its journal: any part may be damaged, from V6's base."""
+  base, blocks = S.V6_BASE_SHA256, [f"0x{a:05X}" for a, _ in S.KIT_BLOCKS]
+  return {"direction": "update", "what": "rescue copy: a V6 flash was cut and its journal is lost", "phase": "aborted after erase", "source_sha256": base,
+          "target_sha256": S.V6_RESULT_SHA256, "prior_sha256": base, "before_v6_sha256": base, "target_f188": V.part_number(IMG["v6"]),
+          "open": blocks, "erased_blocks": blocks, "no_resume": True, "resume": False, "ts": "rescue"}
+
+
+@pytest.mark.parametrize("way", ["update", "restore_stock"])
+@pytest.mark.parametrize("kind", ["half", "erased"])
+@pytest.mark.parametrize("block", BLOCKS)
+def test_another_comma_with_the_rescue_copy(car, block, kind, way):
+  c = car("v52" if way == "update" else "v6")
+  c.eps.reset()
+  c.d._run("identify")
+  if way == "restore_stock":
+    c.page()
+  c.cut_at(kind, block, True)
+  c.run(way)
+  assert bytes(c.eps.flash) not in (IMG["v52"], IMG["stock"])
+  c.d.store().set_journal(rescue_journal())
+  for _ in range(4):
+    offers = c.page()[1]
+    if c.held() == "stock" and "install" in offers:
+      break
+    assert c.tap("check" if "check" in offers else "restore_stock") or c.recover(), c.d.result
+  assert bytes(c.eps.flash) == IMG["stock"], (c.page(), c.d.result)
+  assert c.install_v52() and c.is_all("v52")
+
+
 # ------------------------------------------------------------------ one stray byte
 
 PLACES = {"monitor's speeds": L.MON_AXIS[0] + 1, "monitor's table": L.MON_TABLE[0] + 1, "CRC-B": L.CRC_B_WORD[0], "letter": L.LETTER[0], "code 1": L.CODE_1[0],
