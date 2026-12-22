@@ -155,7 +155,7 @@ def test_our_code_is_only_where_stock_is_blank():
     for a, d in p["runs"]:
       a, n = int(a, 16), len(d) // 2
       assert any(lo <= a and a + n <= hi for lo, hi in B1.CAVE) or (n < 64 and a & ~3 in words), (p["name"], hex(a), n)
-  assert S.caves() == (B1.CAVE, B1.HOOKS) and len(B1.CAVE) == 3
+  assert S.caves() == (B1.CAVE, B1.HOOKS) and len(B1.CAVE) == 4
   assert not any(lo <= a < hi for lo, hi in B1.CAVE for a, _ in TABLES)
 
 
@@ -362,6 +362,31 @@ def test_our_code_with_stocks_part_number_is_refused(car, monkeypatch, plus, nam
     with pytest.raises(S.Abort, match="not an image for a car"):
       S.run_flash(c.ctx(), "update", rom="R")
     assert not c.eps.tried and V6R.BEFORE not in (c.journal() or {})
+
+
+@pytest.mark.parametrize("at", [0x479F0, 0x47CF8, 0x47FFF])
+@pytest.mark.parametrize("bit", [0x01, 0x80])
+def test_one_wrong_byte_in_the_fourth_place_is_found_after_writing(car, at, bit):
+  """The flasher asks the EPS's boot for a CRC-16 over each whole entry of its table after the last block, and compares it with the image's
+  (uds_flash.EpsFlasher.flash, post-verify); the same nine decide what a unit holds later. No list of our places has a part in it."""
+  c = car()
+  good, bad = c.img["v6"], bytearray(c.img["v6"])
+  bad[at] ^= bit
+  want, got = S.image_crcs(good), S.image_crcs(bytes(bad))
+  assert [e for e in V.MEM_TABLE if want[e] != got[e]] == [(0x40000, 0x50000)]
+
+
+def test_the_fourth_places_guard_may_not_change():
+  v53, v6 = {"build": 0x15, "result_sha256": S.V53_RESULT_SHA256}, {"build": A.V6_BUILD}
+  src = bytes(0x60000)
+  def why(*at):
+    b = bytearray(src)
+    for a in (0x1D12C, V.PN_AT, 0x4F00C, 0x5FF80, *at):     # one allowed byte in each block V6 writes
+      b[a] = 1
+    return S.v6_change_outside(v53, v6, src, bytes(b))
+  assert why() is None and why(0x479F0, 0x47FFF) is None
+  for a in (0x479DF, 0x479E0, 0x479EF, 0x48000):
+    assert why(a) == f"a V6 change outside its allowed bytes (0x{a:05X}): refusing"
 
 
 @pytest.mark.parametrize("lo", [lo for lo, _ in B1.CAVE])

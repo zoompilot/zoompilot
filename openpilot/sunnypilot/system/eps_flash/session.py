@@ -138,11 +138,12 @@ V5_BLOCKS = ((0x30000, 0x40000), (0x40000, 0x50000), (0x50000, 0x60000))      # 
 OTHER_BLOCK = (0x10000, 0x20000)          # what V6 writes too: only going to V6 and back erases it, or a damage of it in the boot
 KIT_BLOCKS = (OTHER_BLOCK, *V5_BLOCKS)
 # What an update to V6 may write (D17 K12), ends exclusive. V5.3 -> V6: the two ceiling table copies (the monitor's at
-# 0x1D12C, the application's at 0x5666C), the CRC-B word, the letter of its part number, the cave's three code regions, the calibration and the SUM-16
+# 0x1D12C, the application's at 0x5666C), the CRC-B word, the letter of its part number, the cave's four code regions, the calibration and the SUM-16
 # word; the 64 KB blocks that differ must be exactly V53_TO_V6_BLOCKS. PLACEHOLDER: whole cave regions and the test images'
 # blocks, to be replaced by the builder's diff report of V5.3 against the final image (release.V6_PLACEHOLDERS).
 V6_CAL_RANGES = ((0x4F00C, 0x50000), (0x57B00, 0x57B40), (0x5BF00, 0x5BF0C), (0x5FF80, 0x5FF82))
-V53_TO_V6_RANGES = (*B1.MAY_CHANGE, (V.PN_AT, V.PN_AT + 1), B1.APP_TABLE, (0x4BB00, 0x4F000), *V6_CAL_RANGES, (0x574C0, 0x57B00), (0x5B200, 0x5BF00))
+V53_TO_V6_RANGES = (*B1.MAY_CHANGE, (V.PN_AT, V.PN_AT + 1), B1.APP_TABLE, B1.V6_CODE_4, (0x4BB00, 0x4F000), *V6_CAL_RANGES,
+                    (0x574C0, 0x57B00), (0x5B200, 0x5BF00))
 V53_TO_V6_BLOCKS = (0x10000, 0x30000, 0x40000, 0x50000)
 # A corrected final image over an earlier one (another V6_RESULT_SHA256): V6-B9's calibration blocks and the SUM-16 word
 # only, V6_CAL_RANGES.
