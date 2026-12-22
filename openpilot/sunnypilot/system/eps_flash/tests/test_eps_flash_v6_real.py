@@ -178,6 +178,63 @@ def test_the_way_to_v6_is_cut(car, block, kind, comma):
   assert (got == "v52" or c.install_v52()) and c.is_all("v52")
 
 
+def end_of(c, tries=6) -> str | None:
+  """What the page alone can reach: Restore stock while it is there (after its Check), as the runbook says."""
+  for _ in range(tries):
+    got = c.recover()
+    if got in ("stock", "v52"):
+      break
+    offers = c.page()[1]
+    if not {"check", "restore_stock"} & set(offers):
+      break                         # after two refusals that changed nothing the page stops offering it
+    c.tap("check" if "check" in offers else "restore_stock")
+  return c.held()
+
+
+# How the unit answers the erases of block 0x10000: refused once or always and the block unchanged, or damaged by it and erased at the next try
+REFUSED = {"once": ["locked", "ok"], "always": ["locked"] * 20, "damaged, then good": ["half", "ok"]}
+
+
+@pytest.mark.parametrize("how", REFUSED)
+def test_block_10000_refuses_on_the_way_to_v6(car, how):
+  """0x50000 is erased before it: the unit stands in its boot, without power steering. V5.2 comes back whole from there, and without
+  another erase of 0x10000 where that block is unchanged. V6 is closed on the unit from then on."""
+  c = car("v52")
+  c.eps.erases = {0x10000: list(REFUSED[how])}
+  assert not c.start_v6()
+  assert c.eps.tried == [0x50000, 0x10000] and c.held() is None
+  assert c.recover() == "v52" and c.is_all("v52") and not c.locked
+  assert c.eps.tried.count(0x10000) == (2 if how.startswith("damaged") else 1)
+  assert not c.start_v6() and c.is_all("v52")
+
+
+@pytest.mark.parametrize("how", REFUSED)
+def test_block_10000_refuses_on_the_way_back(car, how):
+  """Stock and V5.2 both need that erase. Refused with the block unchanged, V6 is made whole again: power steering, no angle steering."""
+  c = car("v6")
+  c.page()
+  c.eps.erases = {0x10000: list(REFUSED[how])}
+  c.tap("restore_stock")
+  assert c.eps.tried[:2] == [0x50000, 0x10000]
+  got = c.recover()
+  if not how.startswith("damaged"):
+    assert got == "v6" and c.is_all("v6") and c.locked
+  if how == "always":
+    assert end_of(c) == "v6" and c.is_all("v6") and c.locked and c.eps.tried.count(0x10000) == 2
+    return
+  assert end_of(c) == "stock" and bytes(c.eps.flash) == IMG["stock"]
+  assert c.install_v52() and c.is_all("v52")
+
+
+@pytest.mark.parametrize("start,action", [("v52", "update"), ("v6", "restore_stock")])
+def test_block_10000_damaged_and_never_erased_again(car, start, action):
+  """The one end without a way out, in either order: its own erase damaged it, and it takes no other. The unit stays in its boot."""
+  c = car(start)
+  c.eps.erases = {0x10000: ["half"] * 40}
+  assert not (c.start_v6() if action == "update" else c.tap(action))
+  assert end_of(c) is None
+
+
 def rescue_journal() -> dict:
   """What eps_rescue.sh writes for a new comma when the old one is lost with its journal: any part may be damaged, from V6's base."""
   base, blocks = S.V6_BASE_SHA256, [f"0x{a:05X}" for a, _ in S.KIT_BLOCKS]
