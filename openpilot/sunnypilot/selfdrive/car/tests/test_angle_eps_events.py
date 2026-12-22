@@ -759,7 +759,7 @@ class TestEpsEnded:
     shown = [x for i, x in enumerate(seen) if i == 0 or x != seen[i - 1]]
     assert seen[99][0] == "" and seen[100] == ended
     assert shown[1:-1] == ([ended, fault] if stays else [ended])
-    assert shown[-1][1:] == ("Restart the car to use openpilot", sound.none) and shown[-1][0] in ("Steering Is Off", "Steering Fault")
+    assert shown[-1][1:] == ("Stop, then restart the car", sound.none) and shown[-1][0] in ("Steering Is Off", "Steering Fault")
 
 
 class TestUnaskedTorque:

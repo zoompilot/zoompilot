@@ -359,7 +359,7 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # for the rest of the drive (ENGAGEMENT_EVENTS_ZP refuses the entry)
   EventNameZP.angleEpsLawSuspectRestart: {
     ET.NO_ENTRY: NoEntryAlert("Restart the Car"),
-    ET.PERMANENT: NormalPermanentAlert("Steering Suspect", "Restart the car to use openpilot", priority=Priority.MID),
+    ET.PERMANENT: NormalPermanentAlert("Steering Suspect", "Stop, then restart the car", priority=Priority.MID),
   },
 
   # The EPS ended steering itself, for the rest of the drive (V6, TRACK_FAULT; car_specific ANGLE_EPS_ENDED_FRAMES). Its check can also end
@@ -374,7 +374,7 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
   EventNameZP.angleEpsEndedRestart: {
     ET.NO_ENTRY: NoEntryAlert("Restart the Car"),
-    ET.PERMANENT: NormalPermanentAlert("Steering Is Off", "Restart the car to use openpilot", priority=Priority.MID),
+    ET.PERMANENT: NormalPermanentAlert("Steering Is Off", "Stop, then restart the car", priority=Priority.MID),
   },
 
   # The EPS gives steering torque that nobody asked for. Openpilot can end nothing here, engaged or not: hold it, and stop
@@ -387,7 +387,7 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
   EventNameZP.angleEpsUnaskedTorqueRestart: {
     ET.NO_ENTRY: NoEntryAlert("Restart the Car"),
-    ET.PERMANENT: NormalPermanentAlert("Steering Fault", "Restart the car to use openpilot", priority=Priority.MID),
+    ET.PERMANENT: NormalPermanentAlert("Steering Fault", "Stop, then restart the car", priority=Priority.MID),
   },
 
   # Set Speed Assist switched, from the distance button or the UI (selfdrived_zp)
