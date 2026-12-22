@@ -3951,7 +3951,7 @@ class TestRefusedErase:
       pytest.skip("no stock image on disk (EPS_STOCK_IMAGE)")
     stock = open(path, "rb").read()
     patches = S.load_patches((os.path.join(os.path.dirname(S.__file__), "patches"),))
-    where, words = S.caves(patches)
+    where, words = S.caves()
     assert P.sha256(stock) == S.STOCK_SHA256 and P.sha256(stock[:0x30000]) == S.STOCK_REST_SHA256 and S.may_be_angle(stock, patches) is None
     assert {0x48C00, 0x490CC} <= set(words) and all(not stock[a:b].strip(b"\xff") for a, b in where) and len(where) >= 2
     assert len(patches) == 8

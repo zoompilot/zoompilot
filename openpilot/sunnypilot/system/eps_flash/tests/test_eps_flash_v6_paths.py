@@ -16,7 +16,7 @@ import pytest
 
 from opendbc.car.mazda import angle as A
 from openpilot.sunnypilot.system.eps_flash import block1 as B1, ccp as C, checksums, epsflashd, patch as P, session as S, \
-  uds_flash as U, v6_refusals as V6R, vbf as V
+  uds_flash as U, v6_refusals as V6R, vbf as V, view
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import patched
 from openpilot.sunnypilot.system.eps_flash.tests.v6_car import V6Car, V6Eps
 
@@ -197,6 +197,22 @@ def test_no_other_journal_finishes_v6(car, change):
   c.cut_after_write("update", 0x10000)
   c.d.store().set_journal({**c.journal(), **change})
   assert c.page()[1] == ["restore_stock"]
+
+
+def test_without_a_pinned_image_the_command_is_refused_at_once(car, monkeypatch):
+  """As the software ships until the final image exists: a clear sentence, and not one request to the EPS after the page's own read."""
+  c = car()
+  monkeypatch.setattr(S, "V6_RESULT_SHA256", None)
+  c.page()
+  before, sent = c.journal(), []
+  c.eps.on_request = sent.append
+  with pytest.raises(S.Abort, match="no released V6 image yet: nothing changed"):
+    S.run_flash(c.ctx(), "update", rom="R")
+  assert not sent
+  c.d._run("update")                      # cmd.py update --rom R, which prints this message; the page reads the part number after it
+  assert not c.d.result["ok"] and "no released V6 image yet: nothing changed" in c.d.result["msg"]
+  assert all(r[:1] == b"\x22" for r in sent) and c.journal() == before and c.held() == "new" and not c.locked
+  assert view.status(c.d.snapshot())[0] == "No V6 update"
 
 
 def test_v6_is_never_on_the_page(car):

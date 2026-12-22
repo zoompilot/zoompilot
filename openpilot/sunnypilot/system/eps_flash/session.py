@@ -1500,6 +1500,8 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
   st = ctx.status
   if direction not in ("flash", "restore", "update"):
     raise Abort(direction)
+  if rom is not None and V6_RESULT_SHA256 is None:
+    raise Abort("this software has no released V6 image yet: nothing changed", reason="v6")
   _check_gates(ctx, VOLTAGE_ERASE_MV)
   if build is not None and (direction, build) not in COMMANDED:
     raise Abort(f"no EPS image for build 0x{build:02X} with {direction}", reason="image")
