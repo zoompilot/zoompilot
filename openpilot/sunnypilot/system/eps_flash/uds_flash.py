@@ -54,8 +54,9 @@ TX_ID, RX_ID, FUNC_ID = 0x730, 0x738, 0x7DF
 BOOT_F188 = b'KJ01-3210X-A-00' + bytes(9)
 BOOT_F170 = bytes([0x05, 0x03, 0x00])
 APP_F111 = b'KSD5-3210X-A-' + bytes(11)
-# stock, and the angle image (one byte turns every F188 separator into '+')
-APP_PARTS = (b'KSD5-3210X-C-00' + bytes(9), b'KSD5+3210X+C+00' + bytes(9))
+# stock, the angle image (one byte turns every F188 separator into '+'), and V6 (another its letter: V6 never steers by torque, opendbc
+# values.V6_EPS_FW)
+APP_PARTS = (b'KSD5-3210X-C-00' + bytes(9), b'KSD5+3210X+C+00' + bytes(9), b'KSD5+3210X+D+00' + bytes(9))
 RECOVERY_FRAME = bytes([0x02, 0x10, 0x02, 0, 0, 0, 0, 0])
 
 

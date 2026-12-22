@@ -51,7 +51,7 @@ def v6_image(stock: bytes, cal=1, table=RAISED) -> bytes:
   """A V6 image: F188 '+', a dummy cave in 0x40000, a dummy calibration at 0x57B00 (cal: another one is a correction), both
   tables raised. Sealed."""
   b = bytearray(stock)
-  b[0x37ED7] = ord("+")
+  b[0x37ED7], b[0x37F17] = ord("+"), ord("D")
   b[0x4BB00:0x4BB10] = b"V6 cave, dummy.."
   b[0x57B00:0x57B10] = b"C60C" + bytes([cal]) + bytes(11)
   for span in (B1.APP_TABLE, B1.MON_TABLE):
@@ -392,10 +392,12 @@ class TestBlockOrder:
     assert data == [(0x10000, 0x20000), (0x30000, 0x40000), (0x40000, 0x50000), (0x50000, 0x60000)]
     assert V.plan(v6_image(stock), stock) == (erase, data)
 
-  def test_v53_to_v6_is_three_parts_with_0x10000_the_first(self, stock):
+  def test_v53_to_v6_is_all_four_with_0x10000_the_first(self, stock):
+    # 0x10000 before 0x30000: no V5 ever erased it, so if it is refused the others are still untouched. 0x50000 holds the start word:
+    # erased first and written last, no cut in between leaves an image that starts
     erase, data = V.plan(v53_image(stock), v6_image(stock))
-    assert erase == [(0x50000, 0x60000), (0x10000, 0x20000), (0x40000, 0x50000)]
-    assert data == [(0x10000, 0x20000), (0x40000, 0x50000), (0x50000, 0x60000)]
+    assert erase == [(0x50000, 0x60000), (0x10000, 0x20000), (0x30000, 0x40000), (0x40000, 0x50000)]
+    assert data == [(0x10000, 0x20000), (0x30000, 0x40000), (0x40000, 0x50000), (0x50000, 0x60000)]
 
   def test_every_block_v6_writes_is_a_kit_block(self, stock):
     assert set(V.plan(stock, v6_image(stock))[1]) <= set(S.KIT_BLOCKS)

@@ -88,7 +88,8 @@ class TestV6Ranges:
 
   @pytest.mark.parametrize("at,why", [(0x4F004, "outside its allowed bytes \\(0x4F004\\)"), (0x5666A, "outside its allowed bytes \\(0x5666A\\)"),
                                       (0x52000, "outside its allowed bytes \\(0x52000\\)"),
-                                      (0x30020, "in blocks 0x10000, 0x30000, 0x40000, 0x50000")])
+                                      (0x30020, "outside its allowed bytes \\(0x30020\\)"), (0x37F18, "outside its allowed bytes \\(0x37F18\\)"),
+                                      (0x20020, "in blocks 0x10000, 0x20000, 0x30000, 0x40000, 0x50000")])
   def test_v53_to_v6_outside_its_ranges_is_refused(self, tmp_path, stock, v6_test, monkeypatch, at, why):
     # the kit before D17 compared V6 with V6 only: from V5.3 any image went through
     pl = v6_patches(stock)
@@ -98,8 +99,10 @@ class TestV6Ranges:
     pl = v6_patches(stock)
     v53, v6 = v53_of(pl), v6_of(pl)
     src, tgt = P.apply(v53, stock), bytearray(P.apply(v6, stock))
-    tgt[0x40000:0x50000] = src[0x40000:0x50000]
-    assert "in blocks 0x10000, 0x50000, not those" in S.v6_change_outside(v53, v6, src, bytes(tgt))
+    for a, rest in ((0x40000, "0x10000, 0x30000, 0x50000"), (0x30000, "0x10000, 0x40000, 0x50000")):
+      t = bytearray(tgt)
+      t[a:a + 0x10000] = src[a:a + 0x10000]
+      assert f"in blocks {rest}, not those" in S.v6_change_outside(v53, v6, src, bytes(t))
 
   def test_no_other_pair_is_an_update(self, stock):
     pl = v6_patches(stock)
@@ -107,8 +110,9 @@ class TestV6Ranges:
 
   def test_the_ranges(self):
     assert S.V6_CAL_RANGES == ((0x4F00C, 0x50000), (0x57B00, 0x57B40), (0x5BF00, 0x5BF0C), (0x5FF80, 0x5FF82))
-    assert S.V53_TO_V6_RANGES[:3] == ((0x1D12C, 0x1D13E), (0x1FFE4, 0x1FFE8), (0x5666C, 0x5667E))
-    assert S.V53_TO_V6_RANGES[:2] == P.BLOCK1_MAY_CHANGE and S.V53_TO_V6_BLOCKS == (0x10000, 0x40000, 0x50000)
+    assert S.V53_TO_V6_RANGES[:3] == ((0x1D12C, 0x1D13E), (0x1FFE4, 0x1FFE8), (0x37F17, 0x37F18))
+    assert S.V53_TO_V6_RANGES[3] == (0x5666C, 0x5667E)
+    assert S.V53_TO_V6_RANGES[:2] == P.BLOCK1_MAY_CHANGE and S.V53_TO_V6_BLOCKS == (0x10000, 0x30000, 0x40000, 0x50000)
 
 
 REPORT = os.environ.get("EPS_V6_IMAGES_JSON")

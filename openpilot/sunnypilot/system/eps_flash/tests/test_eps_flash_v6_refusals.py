@@ -18,7 +18,7 @@ from openpilot.sunnypilot.system.eps_flash import checksums, epsflashd, session 
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import Crash, patched
 from openpilot.sunnypilot.system.eps_flash.tests.v6_car import V6Car
 
-V6_BLOCKS = (0x10000, 0x40000, 0x50000)
+V6_BLOCKS = (0x10000, 0x30000, 0x40000, 0x50000)
 ODD = {"another NRC": b"\x7F\x31\x31", "general reject": b"\x7F\x31\x10", "a driver error": b"\x71\x01\xFF\x00\x22"}
 
 
@@ -45,7 +45,7 @@ def ends_on(c, name, lock):
 
 def test_an_update_without_a_refusal(car):
   c = car()
-  assert c.start_v6() and c.held() == "v6" and not c.locked and c.eps.tried == [0x50000, 0x10000, 0x40000]
+  assert c.start_v6() and c.held() == "v6" and not c.locked and c.eps.tried == [0x50000, 0x10000, 0x30000, 0x40000]
   assert c.journal()[V6R.BEFORE] == c.sha["new"] and V6R.HOLD not in c.journal()
   assert remembered(c) == [] and V6R.ERASED not in c.journal()
 
@@ -53,22 +53,23 @@ def test_an_update_without_a_refusal(car):
 @pytest.mark.parametrize("how", ["locked", "half"])
 @pytest.mark.parametrize("block", V6_BLOCKS)
 def test_a_refusal_on_the_way_to_v6_ends_on_v53(car, block, how):
+  # but on stock once 0x40000 is damaged: by then V6 is in 0x10000 and 0x30000, V5.3 needs as many erases as stock, and stock goes first
   c = car()
   c.eps.erases = {block: [how, "ok"]}
   assert not c.start_v6()
-  ends_on(c, "new", False)
+  ends_on(c, "stock" if (block, how) == (0x40000, "half") else "new", False)
   assert c.eps.tried.count(block) == (1 if how == "locked" else 3 if block == 0x50000 else 2)
   assert remembered(c) == [f"0x{block:05X}"] and "0x10000" not in (c.journal().get("refused") or {})
 
 
 def test_a_refusal_during_the_finish(car):
-  # V6 already in 0x10000 and 0x40000, then 0x50000 refuses: both images need it, so V6 loses
+  # V6 already in the other three, then 0x50000 refuses: every image needs it, so V6 loses, and stock goes before V5.3
   c = car()
   c.cut_after_write("update", 0x40000)
   assert c.page()[1] == ["finish", "restore_stock"]
   c.eps.erases = {0x50000: ["locked", "ok"]}
   assert not c.tap("finish")
-  ends_on(c, "new", False)
+  ends_on(c, "stock", False)
 
 
 def test_v6_is_completed_only_when_every_other_image_needs_the_refused_block(car):
@@ -80,8 +81,9 @@ def test_v6_is_completed_only_when_every_other_image_needs_the_refused_block(car
   assert c.eps.tried.count(0x10000) == 2
 
 
-@pytest.mark.parametrize("block,ends", [(0x50000, "v6"), (0x10000, "v6"), (0x40000, "v6"), (0x30000, "new")])
+@pytest.mark.parametrize("block,ends", [(0x50000, "v6"), (0x10000, "v6"), (0x40000, "v6"), (0x30000, "v6")])
 def test_a_refusal_on_the_way_back(car, block, ends):
+  # V6 is the one image that does not need the refused block: completed, and angle mode stays locked until the restore
   c = car("v6")
   c.eps.erases = {block: ["locked"]}
   assert not c.tap("restore_stock")
@@ -105,10 +107,10 @@ def test_a_plain_cut_finishes_to_v6(car, block):
 
 
 def test_v53_is_a_candidate_in_another_kits_journal(car):
-  # journals of V5.3's kit do not carry BEFORE
-  c = car("v6")
+  # journals of V5.3's kit do not carry BEFORE. 0x30000 refused on the way to V6: V5.3 is still in it, stock and V6 are not
+  c = car()
   c.eps.erases = {0x30000: ["locked"]}
-  assert not c.tap("restore_stock")
+  assert not c.start_v6()
   j = c.journal()
   c.d.store().set_journal({k: v for k, v in j.items() if k != V6R.BEFORE})
   ends_on(c, "new", False)
@@ -222,7 +224,7 @@ def test_a_resume_never_starts_v6(car):
 
 # ------------------------------------------------------------------ line 2: the memory of block 0x10000
 
-@pytest.mark.parametrize("block,again", [(0x10000, False), (0x40000, True)])
+@pytest.mark.parametrize("block,again", [(0x10000, False), (0x30000, True)])
 def test_a_refusal_that_was_cleared(car, block, again):
   # half erased, then erased and written on the way back to V5.3: no mark is left. V5.3 installed anew has a good origin
   c = car()
@@ -443,7 +445,7 @@ def test_any_negative_answer_counts_on_v6s_way(car, start, block, answer):
   c.eps.odd = {block: answer}
   assert not (c.start_v6() if start == "new" else c.tap("restore_stock"))
   assert c.journal()["refused"] == {f"0x{block:05X}": 1} and c.page()[1] == ["restore_stock"]     # no "finish" toward V6
-  assert c.recover() == ("new" if start == "new" or block == 0x30000 else "v6")
+  assert c.recover() == ("new" if start == "new" else "v6")
 
 
 @pytest.mark.parametrize("answer", ODD.values(), ids=ODD)
@@ -566,9 +568,7 @@ def test_every_journal_after_a_refusal_says_refused(car, monkeypatch, start, blo
     c.eps.erases = {block: [how, "ok"]}
   c.page()
   c.d._run("update" if start == "new" else "restore_stock")
-  if not c.eps.refusals:
-    assert (start, block) == ("new", 0x30000)      # not in this flash
-    return
+  assert c.eps.refusals
   c.recover()
   after = [(j, standing) for j, standing in seen if standing]
   assert after

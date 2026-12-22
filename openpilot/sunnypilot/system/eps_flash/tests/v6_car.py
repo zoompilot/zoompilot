@@ -4,8 +4,8 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-test_eps_flash.py's Car with V6 over its "new" release, which stands for V5.3: another cave and calibration, the same block
-0x30000, and block 0x10000 changed.
+test_eps_flash.py's Car with V6 over its "new" release, which stands for V5.3: another cave and calibration, one byte of block
+0x30000 (its part number), and block 0x10000 changed.
 """
 import json
 import os
@@ -66,8 +66,8 @@ class V6Car(Car):
     # the images here are random but for the bytes that matter: V6's own rules for them are TestBlock1Guard's
     monkeypatch.setattr(B1, "problems", lambda img, stock: [])
     super().__init__(tmp_path, monkeypatch, "new" if start == "v6" else start)
-    v6 = checksums.fix(patched(self.img["new"], [(0x1D12C, b"\x12\x34"), (0x4C000, b"angle six"), (CAL + 16, b"rows")]))
-    assert v6[0x10000:0x20000] != self.img["new"][0x10000:0x20000] and v6[0x30000:0x40000] == self.img["new"][0x30000:0x40000]
+    v6 = checksums.fix(patched(self.img["new"], [(0x1D12C, b"\x12\x34"), (V.PN_AT, b"D"), (0x4C000, b"angle six"), (CAL + 16, b"rows")]))
+    assert v6[0x10000:0x20000] != self.img["new"][0x10000:0x20000] and V.part_number(v6) == S.V6_F188
     self.img["v6"] = v6
     p = P.make(self.img["stock"], v6, "v6", for_car=True, build=A.V6_BUILD, cal_id=0x6222, rom="R")
     self.patches.append(p)

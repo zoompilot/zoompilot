@@ -103,6 +103,7 @@ PATCH_DIRS = (os.path.join(os.path.dirname(os.path.abspath(__file__)), "patches"
 STOCK_SHA256 = "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c"   # KSD5-3210X-C-00 / KJ01-3210X-A-00
 STOCK_REST_SHA256 = "c4341c009b6a55b876bebbb9adceda5398d8de96283571bcb439afbba15def3b"   # its first 0x30000 bytes: all but the kit's three blocks
 STOCK_F188 = "KSD5-3210X-C-00"
+ANGLE_F188, V6_F188 = "KSD5+3210X+C+00", "KSD5+3210X+D+00"     # openpilot steers V6 by its own: opendbc values.V6_EPS_FW
 STOCK_NUMBER = r"KSD5-[0-9A-Z]{5}-[A-Z]-[0-9]{2}"
 BOOT_F188 = "KJ01-3210X-A-00"
 MAX_CYCLES = 90
@@ -137,12 +138,12 @@ V5_BLOCKS = ((0x30000, 0x40000), (0x40000, 0x50000), (0x50000, 0x60000))      # 
 OTHER_BLOCK = (0x10000, 0x20000)          # what V6 writes too: only going to V6 and back erases it, or a damage of it in the boot
 KIT_BLOCKS = (OTHER_BLOCK, *V5_BLOCKS)
 # What an update to V6 may write (D17 K12), ends exclusive. V5.3 -> V6: the two ceiling table copies (the monitor's at
-# 0x1D12C, the application's at 0x5666C), the CRC-B word, the cave's three code regions, the calibration and the SUM-16
+# 0x1D12C, the application's at 0x5666C), the CRC-B word, the letter of its part number, the cave's three code regions, the calibration and the SUM-16
 # word; the 64 KB blocks that differ must be exactly V53_TO_V6_BLOCKS. PLACEHOLDER: whole cave regions and the test images'
 # blocks, to be replaced by the builder's diff report of V5.3 against the final image (release.V6_PLACEHOLDERS).
 V6_CAL_RANGES = ((0x4F00C, 0x50000), (0x57B00, 0x57B40), (0x5BF00, 0x5BF0C), (0x5FF80, 0x5FF82))
-V53_TO_V6_RANGES = (*B1.MAY_CHANGE, B1.APP_TABLE, (0x4BB00, 0x4F000), *V6_CAL_RANGES, (0x574C0, 0x57B00), (0x5B200, 0x5BF00))
-V53_TO_V6_BLOCKS = (0x10000, 0x40000, 0x50000)
+V53_TO_V6_RANGES = (*B1.MAY_CHANGE, (V.PN_AT, V.PN_AT + 1), B1.APP_TABLE, (0x4BB00, 0x4F000), *V6_CAL_RANGES, (0x574C0, 0x57B00), (0x5B200, 0x5BF00))
+V53_TO_V6_BLOCKS = (0x10000, 0x30000, 0x40000, 0x50000)
 # A corrected final image over an earlier one (another V6_RESULT_SHA256): V6-B9's calibration blocks and the SUM-16 word
 # only, V6_CAL_RANGES.
 KIT_NAMES = {f"0x{a:05X}" for a, _ in KIT_BLOCKS}
@@ -1734,12 +1735,15 @@ COMMANDED = (("flash", V52_BUILD), ("update", V53_BUILD))      # what a command 
 def image_guard(ctx: Ctx, tgt: bytes, own_img: bytes, repair: bool = False) -> None:
   """Before any frame that can lead to an erase: what is wrong with the image about to be written, by its bytes, whatever its file is
   called. An image with our code must say so in its F188 (openpilot tells an angle EPS by it); a V6 image is a pinned one, on every
-  way here, and passes block1.problems(). V6 is told by its patch, or by block 0x10000, which only V6 changes.
+  way here, and passes block1.problems(). V6 is told by its patch, or by block 0x10000, which only V6 changes. It answers V6_F188 and no
+  other image does: under the angle image's number openpilot could steer it by torque.
   repair: the image was on this unit before, and no newer rule may leave the unit in its boot."""
   if tgt == own_img:
     return
-  bad = B1.unnamed(tgt)
-  if (is_v6(ctx.patches, sha256(tgt)) or tgt[slice(*B1.BLOCK1)] != own_img[slice(*B1.BLOCK1)]) and not v6_pinned(sha256(tgt)):
+  bad, v6 = B1.unnamed(tgt), is_v6(ctx.patches, sha256(tgt)) or tgt[slice(*B1.BLOCK1)] != own_img[slice(*B1.BLOCK1)]
+  if not bad and (V.part_number(tgt) == V6_F188) != v6:
+    bad.append(f"it answers F188 {V.part_number(tgt)}, " + (f"V6 has {V6_F188}" if v6 else "which only V6 has"))
+  if v6 and not v6_pinned(sha256(tgt)):
     bad.append(f"a V6 image this software does not name ({sha256(tgt)[:12]})")
   if is_v6(ctx.patches, sha256(tgt)) and not repair:
     bad += B1.problems(tgt, own_img)

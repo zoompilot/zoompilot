@@ -246,7 +246,7 @@ def cut_v53(c):
 
 
 @pytest.mark.parametrize("start, cut, worn, finish", [
-  ("new", cut_v6, 0x10000, False), ("new", cut_v6, 0x40000, False), ("new", cut_v6, 0x30000, True),
+  ("new", cut_v6, 0x10000, False), ("new", cut_v6, 0x40000, False), ("new", cut_v6, 0x30000, False),
   ("old", cut_v53, 0x10000, True), ("old", cut_v53, 0x50000, False)])
 def test_finish_counts_the_blocks_of_the_release_it_writes(car, start, cut, worn, finish):
   """The erase limit of a cut update is that of its own target's blocks (finish_target): V6's when V6 was being written."""
@@ -487,3 +487,17 @@ def test_a_planted_v6_image_in_the_place_of_v53(car, way):
   with pytest.raises(S.Abort, match="without rom R changes block 0x10000"):
     S.run_flash(c.ctx(), "flash" if way == "install" else "update")
   assert not c.eps.tried and bytes(c.eps.flash) == before
+
+
+@pytest.mark.parametrize("repair", [False, True])
+def test_v6_and_only_v6_answers_v6s_part_number(car, monkeypatch, repair):
+  """openpilot steers by torque what answers the angle image's number, with V6's raised limit: neither way round is written."""
+  c = car()
+  assert V.part_number(c.img["v6"]) == S.V6_F188 == "KSD5+3210X+D+00" and V.part_number(c.img["new"]) == S.ANGLE_F188
+  named_c, named_d = (checksums.fix(patched(c.img[n], [(V.PN_AT, letter)])) for n, letter in (("v6", b"C"), ("new", b"D")))
+  monkeypatch.setattr(S, "V6_RESULT_SHA256", P.sha256(named_c))          # even pinned
+  with pytest.raises(S.Abort, match="answers F188 KSD5.3210X.C.00, V6 has KSD5.3210X.D.00"):
+    S.image_guard(c.ctx(), named_c, c.img["stock"], repair=repair)
+  with pytest.raises(S.Abort, match="which only V6 has"):
+    S.image_guard(c.ctx(), named_d, c.img["stock"], repair=repair)
+  assert not c.eps.tried
