@@ -139,18 +139,17 @@ def test_a_read_stored_before_drives_were_counted_is_not_waited_for():
 
 
 def test_a_denso_pcm_is_not_waited_for(reports):
-  # by its part number, from its first drive: it checks every frame, there is no read to hold for
-  for pcm in (b"PX2H-188K2-H\x00", b"PX2D-188K2-H", b"PW8G-188K2-\x00\x00"):
+  # by its part number, from its first drive: it checks every frame, there is no read to hold for and none to look for
+  for pcm in (b"PX2H-188K2-H\x00", b"PX2D-188K2-H", b"PW8G-188K2-\x00\x00", b"SH32-188K2-B\x00"):
     link = Link(pcm=pcm)
     assert link.params.get(SEED_KEY) == EVERY << 16
-    assert link.step(telemetry(NEEDED, SEED, EVERY)) == (True, False)
+    for state in (NEEDED, SWEEP, NEEDED):   # the panda starts one at each stop and gives up on it, never asked for a frame
+      assert link.step(telemetry(state, SEED, EVERY)) == (False, False)
     assert link.read.state == "none"
-  # the stop's answer, where the panda found a check and not a read, is kept and reported with the radar's place
-  assert link.step(telemetry(DONE, MEASURED, EVERY, lo=7018, width=405, seen=1, sender_at=7600)) == (False, False)
-  kept = link.params.get(STORE_KEY)
-  assert (kept["kind"], kept["lo"]) == (EVERY, 7018)
-  assert (reports[-1][1]["kind"], reports[-1][1]["sender_at"]) == ("every", 7600)
-  assert Link(pcm=pcm, **{STORE_KEY: kept}).step(telemetry(NEEDED, SEED, EVERY)) == (True, False)
+    assert reports == [] and link.params.get(STORE_KEY) is None
+    # nor for what an older drive stored
+    kept = {"pcm": pcm.rstrip(b"\x00").decode(), "kind": EVERY, "phase": 0, "lo": 7018, "width": 405, "lag": 4, "seen": True, "drives": 1}
+    assert Link(pcm=pcm, **{STORE_KEY: kept}).step(telemetry(NEEDED, SEED, EVERY)) == (False, False)
 
 
 def test_a_pcm_found_to_check_every_frame_is_not_waited_for_again(reports):
@@ -158,9 +157,11 @@ def test_a_pcm_found_to_check_every_frame_is_not_waited_for_again(reports):
   link = Link(pcm=b"PX9Z-188K2-A")
   assert link.step(telemetry(NEEDED)) == (True, True)
   link.step(telemetry(DONE, MEASURED, TIMED, phase=7121, lo=6930, width=382, seen=1, runs=1))
-  link.step(telemetry(DONE, MEASURED, EVERY, lo=17065, width=188, seen=1, runs=2))
+  link.step(telemetry(DONE, MEASURED, EVERY, lo=17065, width=188, seen=1, runs=2, sender_at=7600))
+  # kept, and reported with the radar's place
   kept = link.params.get(STORE_KEY)
-  assert kept["kind"] == EVERY
+  assert (kept["kind"], kept["lo"]) == (EVERY, 17065)
+  assert (reports[-1][1]["kind"], reports[-1][1]["sender_at"]) == ("every", 7600)
   assert Link(pcm=b"PX9Z-188K2-A", **{STORE_KEY: kept}).step(telemetry(NEEDED, SEED, EVERY)) == (True, False)
 
 
@@ -170,6 +171,7 @@ def test_a_denso_that_loses_a_race_has_a_read_from_then_on(reports):
     link = Link(pcm=b"PX2H-188K2-H", **store)
     link.step(telemetry(NEEDED, SEED, EVERY))
     link.step(telemetry(NEEDED, ECHO, TIMED, phase=16070, moves=1))
+    assert link.step(telemetry(NEEDED, ECHO, TIMED, phase=16070, moves=1)) == (True, False)   # measured from here on, this drive too
     kept = link.params.get(STORE_KEY)
     assert (kept["kind"], kept["phase"], kept["drives"]) == (TIMED, 16070, 0)
     assert reports[-1][1]["result"] == "moved"
@@ -185,7 +187,7 @@ def test_a_denso_pcm_is_not_held_for_over_what_an_older_drive_stored(reports):
     stored = {"pcm": "PX2H-188K2-H", "kind": kind, "phase": phase, "lo": phase, "width": 400, "lag": 4, "seen": True, "drives": 1}
     link = Link(pcm=b"PX2H-188K2-H", **{STORE_KEY: stored})
     assert link.params.get(SEED_KEY) == EVERY << 16
-    assert link.step(telemetry(NEEDED, SEED, EVERY)) == (True, False)
+    assert link.step(telemetry(NEEDED, SEED, EVERY)) == (False, False)
   # but not once it has lost a race under Every: that read is kept, measured, and the part number is not asked again
   link = Link(pcm=b"PX2H-188K2-H")
   link.step(telemetry(NEEDED, SEED, EVERY))

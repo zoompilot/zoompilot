@@ -19,8 +19,8 @@ BASE_FIELDS = ("seq", "fires", "holds", "hold_hits", "hold_misses", "sender_star
 READ = struct.Struct("<II4BIIHBB")
 READ_FIELDS = ("read_moves", "read_phase", "cal_state", "cal_source", "cal_why", "cal_tries", "cal_lo", "cal_width",
                "cal_steps", "cal_lag", "cal_seen")
-RHYTHM = struct.Struct("<BBH")   # appended once more: a firmware that measures at every stop
-RHYTHM_FIELDS = ("cal_renew", "cal_runs", "cal_pad")
+RHYTHM = struct.Struct("<BBH")   # appended once more: a firmware that measures at every stop. read_over was padding: 0 on an older one
+RHYTHM_FIELDS = ("cal_renew", "cal_runs", "read_over")
 DRIVE = struct.Struct("<IIHHHHHHHH")   # and once more: what the drive did, since the panda took the race up
 DRIVE_FIELDS = ("echo_frames", "echo_stale", "hold_slips", "sender_early", "sender_jitter", "gap_max", "hold_cut",
                 "hold_lead", "hold_span_max", "hold_far")

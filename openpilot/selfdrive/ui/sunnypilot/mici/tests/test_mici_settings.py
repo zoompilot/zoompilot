@@ -1176,7 +1176,7 @@ class TestAlphaLongitudinalPanelMici:
     # an older body: alpha long, the race untested
     ({"platform": "MAZDA_CX5"}, {}, False, True, True, "active\n(untested)"),
     # a part the race fails on: alpha long by the teardown only
-    ({"pcm": b'SHBT-188K2-F'}, {}, False, True, False, None),
+    ({"pcm": b'DENY-188K2-A'}, {}, False, True, False, None),
     # a stock older EPS, and another brand: no longitudinal
     ({"long_capable": False}, {}, False, False, False, None),
     ({"brand": "toyota", "long_capable": False}, {}, False, False, False, None),
@@ -1186,6 +1186,7 @@ class TestAlphaLongitudinalPanelMici:
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici
     from openpilot.selfdrive.ui.ui_state import ui_state
 
+    monkeypatch.setattr("opendbc.car.mazda.values.RACE_DENIED_PCM_PREFIXES", (b'DENY-',))
     mazda_car(settings, **car)
     monkeypatch.setattr(ui_state, "is_release", False)
     toggles = AlphaLongitudinalTogglesMici()

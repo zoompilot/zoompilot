@@ -20,7 +20,9 @@ The PCM may place its read anew at power-up, so every drive measures. This is ca
   (CarControlSP.raceReadNeeded): a few seconds at the first stop, which is the parked start.
 - a PCM that checks every frame it finds has no read to wait for (READ_EVERY, panda race_cal.h): the Denso ones,
   by part number or as the panda found it out. The part number counts for more than a read an older drive stored
-  (firmware before Every kept each stop's check as one), until the car loses a race under it
+  (firmware before Every kept each stop's check as one), until the car loses a race under it. Until then a listed part
+  is not measured either: there is no read to find, and an answer that looks like one only puts holds on the bus (ten
+  PX2H and PW8G drives in the fleet by 2026-12-21)
 - a stored read the race then had to move is dropped, so the next drive waits again
 
 - a part every measurement in the fleet has put at one read starts a car's first drive from there (PART_READS): the
@@ -42,8 +44,10 @@ from openpilot.sunnypilot.zoomlink import outbox
 KIND_NAMES = {READ_BURST: "burst", READ_TIMED: "timed", READ_NONE: "none", READ_EVERY: "every"}
 # Denso PCMs: CRZ_INFO is unpacked every 5 ms and the radar's frame dropped as a repeat of ours (PW8G and PX2H
 # firmware, mazda_re reports/race_vs_pcm_PW8G.md). On the cars: PX2D with no hold, no echo lost over a full turn
-# of the radar; PX2H, the measurement's answer walking with the radar and no echo lost (zoomlink, 2026-12-17).
-EVERY_PCMS = ("PX2H-188K2", "PX2D-188K2", "PW8G-188K2")
+# of the radar; PX2H, the measurement's answer walking with the radar and no echo lost (zoomlink, 2026-12-17). SH32, two
+# race tests with no hold and no echo lost over a full turn each, and three drives with no hold, 56,465 echoes and none
+# lost (2026-12-21): it checks every 10 ms, and came out Every on some stops and timed on others.
+EVERY_PCMS = ("PX2H-188K2", "PX2D-188K2", "PW8G-188K2", "SH32-188K2")
 # Where each of these parts has read on every measurement of it in the fleet (zoomlink race_read reports, 2026-12-18:
 # PXFG-C 24 of 24 and PXFG-B 9 of 9 at 15.4-16.1 ms after 0xFD, PXM7-E 8 of 8, PX2K-B 2 of 2; PYKB-B 12 of 12 at
 # 5.6-6.1 ms), as the PCM's read slot there (opendbc MAZDA_RACE_READS_US: 4.016 and 14.016 ms before 0xFD). One car
@@ -65,7 +69,7 @@ SILENT_FRAMES = 500   # 5 s of card's frames without the panda's telemetry: noth
 # The drive's own answer to "did a radar frame get through": the panda's counts since it took the race up, reported
 # with the PCM every DRIVE_EVERY of card's frames raced, within DRIVE_SOON of an echo that was not ours, and with
 # every measurement. The last one of a drive is the drive's.
-DRIVE_REPORT = ("holds", "hold_hits", "hold_misses", "bus_errors", "read_moves") + DRIVE_FIELDS + GUARD_FIELDS + KEEP_FIELDS + GAP_FIELDS + \
+DRIVE_REPORT = ("holds", "hold_hits", "hold_misses", "bus_errors", "read_moves", "read_over") + DRIVE_FIELDS + GUARD_FIELDS + KEEP_FIELDS + GAP_FIELDS + \
                SHADOW_FIELDS
 DRIVE_EVERY = 30000   # 5 min
 DRIVE_SOON = 3000     # 30 s
@@ -188,7 +192,8 @@ class RaceRead:
       return
     state = tel["cal_state"]
     waited = self.needed
-    self.measure = state in (CAL_NEEDED, CAL_SWEEP)   # again at each stop: the panda asks, openpilot sends
+    # again at each stop: the panda asks, openpilot sends
+    self.measure = state in (CAL_NEEDED, CAL_SWEEP) and not self.listed
     self.resolved = self.resolved or state in (CAL_DONE, CAL_FAILED)
     self.needed = self.measure and not self.resolved and (tel["cal_source"] == SRC_NONE or not self.trusted)
     if self.moves is None:

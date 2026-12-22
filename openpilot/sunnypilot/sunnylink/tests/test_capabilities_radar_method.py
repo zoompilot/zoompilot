@@ -5,6 +5,7 @@ This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import json
+from unittest.mock import patch
 
 from openpilot.common.params import Params
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import mazda_cp
@@ -44,6 +45,7 @@ class TestRadarMethodRow(OpenpilotTestCase):
       assert field in CAR_CAPABILITY_FIELDS
       assert generate_capabilities(Params())[field] is False
 
+  @patch("opendbc.car.mazda.values.RACE_DENIED_PCM_PREFIXES", (b'DENY-',))
   def test_follows_the_car(self):
     # one of each kind of offer; the full matrix is opendbc's (TestLongOffer)
     #                                              stock cruise, alpha, radar method, longitudinal
@@ -52,7 +54,7 @@ class TestRadarMethodRow(OpenpilotTestCase):
       ({}, {"MazdaStockCruise": True}, (True, False, False, False)),
       ({}, {"MazdaAlphaLong": 2, "AlphaLongitudinalEnabled": True}, (False, True, True, True)),   # held on the alpha interface
       ({"platform": "MAZDA_CX5"}, {}, (False, True, True, False)),         # an older body: the race untested
-      ({"pcm": b'SHBT-188K2-F'}, {}, (False, True, False, False)),         # a part the race fails on
+      ({"pcm": b'DENY-188K2-A'}, {}, (False, True, False, False)),         # a part the race fails on
       ({"long_capable": False}, {}, (False, False, False, False)),         # a stock older EPS
       ({"brand": "toyota", "long_capable": False}, {}, (False, False, False, False)),
     ]:

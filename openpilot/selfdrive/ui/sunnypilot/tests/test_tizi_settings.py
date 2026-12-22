@@ -47,14 +47,15 @@ def test_moved_switches_appear_once(params):
   # an older body: alpha long, the race untested
   ({"platform": "MAZDA_CX5"}, {}, False, True, True, "not tested"),
   # a part the race fails on: alpha long by the teardown only
-  ({"pcm": b'SHBT-188K2-F'}, {}, False, True, False, None),
+  ({"pcm": b'DENY-188K2-A'}, {}, False, True, False, None),
   # a stock older EPS, and another brand: no longitudinal
   ({"long_capable": False}, {}, False, False, False, None),
   ({"brand": "toyota", "long_capable": False}, {}, False, False, False, None),
 ])
-def test_mazda_rows_follow_how_longitudinal_is_offered(params, mazda_car, car, settings, stock_cruise, alpha, radar, note):
+def test_mazda_rows_follow_how_longitudinal_is_offered(params, mazda_car, monkeypatch, car, settings, stock_cruise, alpha, radar, note):
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
 
+  monkeypatch.setattr("opendbc.car.mazda.values.RACE_DENIED_PCM_PREFIXES", (b'DENY-',))
   mazda_car(settings, **car)
   rows = AlphaLongitudinalToggles()
   rows.update_state()
