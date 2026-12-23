@@ -89,8 +89,8 @@ HOLD_UPDATE = "v52_hold.json"             # and the page then offers no update o
 V6_BASE_SHA256 = V52_RESULT_SHA256
 V6_BASE = "V5.2"
 # The one V6 image for a car (the final raised image, D17a), pinned the same way: the only V6 image the kit ever writes.
-# PLACEHOLDER: None until that image exists, and with None no V6 update is possible.
-V6_RESULT_SHA256: str | None = None
+# With None no V6 update is possible. Its patch: patches/angle_16_r1.json, its line in releases.json: "V6".
+V6_RESULT_SHA256: str | None = "19393dc82d1a317326345b8faa19387c25295dc0de23da93e0667cd013ee8c08"
 # V6 images that were pinned here before the present one, for a repair of a unit that holds one. A correction moves the old pin here.
 V6_EARLIER_SHA256: tuple[str, ...] = ()
 

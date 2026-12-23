@@ -29,7 +29,7 @@ V6_QUAL_SETS = (5,)
 # True while V6 values are placeholders: its CAL_ID and rows in opendbc (angle.CAL_IDS_V6, mazda_angle.h, angle_v6.V6_ROWS)
 # session.V6_RESULT_SHA256 and v6_layout.py's places. While it is True the kit writes no V6 image, whatever is
 # pinned (session.v6_pin), and a test keeps V6 unpinned and any V6 patch out of patches/.
-V6_PLACEHOLDERS = True
+V6_PLACEHOLDERS = False
 
 # made by the owner by hand: the image's sha256 (64 characters) and nothing else
 V6_TEST_FILE = "/data/eps_flash/v6_test"

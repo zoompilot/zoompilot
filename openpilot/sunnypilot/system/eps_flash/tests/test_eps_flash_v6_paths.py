@@ -17,7 +17,7 @@ import pytest
 
 from opendbc.car.mazda import angle as A
 from openpilot.sunnypilot.system.eps_flash import block1 as B1, ccp as C, checksums, epsflashd, patch as P, session as S, \
-  uds_flash as U, v6_refusals as V6R, vbf as V, view
+  uds_flash as U, v6_layout as L, v6_refusals as V6R, vbf as V, view
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import patched
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash_v6 import pin
 from openpilot.sunnypilot.system.eps_flash.tests.v6_car import CAL, V6Car, V6Eps
@@ -151,10 +151,12 @@ def test_our_code_is_only_where_stock_is_blank():
   """Every shipped patch: a run of 64 bytes or more lies in one of the windows, the rest are single words. V6's patch adds its tables
   and calibration, which are stock's own bytes and no sign of anything."""
   words = {*B1.HOOKS, 0x37ED4, 0x5BF00, 0x5FF80}
+  tables = (*L.BLOCK1_MAY_CHANGE, L.LETTER, (L.APP_AXIS[0], L.APP_TABLE[1]))
   for _, p in S.load_patches((os.path.join(os.path.dirname(S.__file__), "patches"),)):
     for a, d in p["runs"]:
       a, n = int(a, 16), len(d) // 2
-      assert any(lo <= a and a + n <= hi for lo, hi in B1.CAVE) or (n < 64 and a & ~3 in words), (p["name"], hex(a), n)
+      own = tables if p.get("rom") == "R" else ()
+      assert any(lo <= a and a + n <= hi for lo, hi in (*B1.CAVE, *own)) or (n < 64 and a & ~3 in words), (p["name"], hex(a), n)
   assert S.caves() == (B1.CAVE, B1.HOOKS) and len(B1.CAVE) == 4
   assert not any(lo <= a < hi for lo, hi in B1.CAVE for a, _ in TABLES)
 

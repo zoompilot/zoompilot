@@ -7,7 +7,7 @@ See the LICENSE.md file in the root directory for more details.
 Where V6 has its bytes: the one place of the kit that says so. block1.py, patch.py and session.py take everything from here, so a new
 build of V6 is a change of this file alone. From the builder's cave_regions.py and the set's torque table; ends exclusive.
 
-PLACEHOLDER with release.V6_PLACEHOLDERS: from the trial build k19, unchanged in k20 (28842cc1). To be compared once more with the final image.
+Compared with the final image (session.V6_RESULT_SHA256, 19393dc8): tests/test_eps_flash_v6_real.py, test_v6s_places_are_the_lists.
 """
 # The LKAS torque table exists twice: the application's and the monitor's. Each is nine speeds, then nine values, s16 big-endian
 APP_AXIS, MON_AXIS = (0x5665A, 0x5666C), (0x1D11A, 0x1D12C)

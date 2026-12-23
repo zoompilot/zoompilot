@@ -1895,7 +1895,7 @@ def test_the_page_names_releases_as_released():
                    "patch": {"result_sha256": "cedbe5c7e45751ba2728418f7c1aca81946921bae673f5edb8c6c5b306616df1"}}}
   assert view.status(st) == ("Angle firmware", "V5, update to V5.1")
   ours = {(r["build"], r["cal_id"]): r["name"] for r in S.load_releases()}
-  assert [view.release_name(None, *p) for p in ours if p[0] >= 0x10] == ["V3", "V4", "V5", "V5.1", "V5.2", "V5.3"]
+  assert [view.release_name(None, *p) for p in ours if p[0] >= 0x10] == ["V3", "V4", "V5", "V5.1", "V5.2", "V5.3", "V6"]
   assert view.release_name(None, 0x0A, 0xF272) is None          # before the numbering: "build 0A"
   assert [view.release_name(build=b) for b in range(0x10, 0x20)] == [None] * 16      # a build number alone names nothing
 
@@ -3176,15 +3176,18 @@ class TestRefusedErase:
     # every image a kit of ours could write into a journal: the releases ever pushed, none dropped and none replaced, and stock
     assert {b: x[:16] for b, x in shipped.items()} == {
       0x0A: "a2785ae31f5e344f", 0x0C: "c61a26eb52c19937", 0x10: "040128a6ae9e0d43", 0x11: "36e29edb8c8a40b8", 0x12: "24c06ac3a230df0d",
-      0x13: "cedbe5c7e45751ba", 0x14: "64d140e769d595c1", 0x15: "6b75894084ad94cf"}
+      0x13: "cedbe5c7e45751ba", 0x14: "64d140e769d595c1", 0x15: "6b75894084ad94cf", 0x16: "19393dc82d1a3173"}
     images = (*shipped.values(), S.STOCK_SHA256)
     for src in images:
       for tgt in images:
         for d in ("flash", "update", "restore", "repair_old"):
           j = {"direction": d, "phase": "erased", "source_sha256": src, "target_sha256": tgt, "erased_blocks": ["0x30000", "0x40000", "0x50000"]}
           assert S.ours(j, patches) and S.ours({**j, "refused": {"0x10000": 1}, "stuck": ["0x10000"], "locked": True}, patches)
+          if tgt == shipped[0x16]:                              # V6: only its own update is finished
+            assert S.finishable(j, patches) is (src != tgt and d == "update")
+            continue
           assert S.finishable(j, patches) is \
-            (src != tgt and (d == "flash" or (d == "update" and src not in (shipped[0x14], shipped[0x15]))))       # V5.2 is offered
+            (src != tgt and (d == "flash" or (d == "update" and src not in (shipped[0x14], shipped[0x15], shipped[0x16]))))       # V5.2 is offered
     assert S.ours({}, patches) and S.ours({"direction": "repair_old", "phase": "done", "locked": True}, patches)      # an older kit's
     j = {"direction": "flash", "source_sha256": S.STOCK_SHA256, "target_sha256": "cc" * 32}
     assert not S.ours(j, patches) and S.ours(j, [*patches, ("t", {"result_sha256": "cc" * 32, "test_only": True})])
@@ -4387,6 +4390,8 @@ class TestRefusedErase:
   def test_the_shipped_updates_leave_part_1_alone(self):
     pl = S.load_patches((os.path.join(os.path.dirname(S.__file__), "patches"),))
     shas = {p["build"]: p["result_sha256"] for _, p in pl if p["stock_sha256"] == S.STOCK_SHA256}
+    v6 = shas.pop(0x16)
+    assert S.update_blocks(pl, shas[0x14], v6) == {0x10000, 0x30000, 0x40000, 0x50000}           # V6's writes its part number there
     assert len(shas) == 8 and all(S.update_blocks(pl, h, shas[n]) == {0x40000, 0x50000} for h in shas.values() for n in (0x14, 0x15) if h != shas[n])
 
   @pytest.mark.parametrize("how", ["a folder", "no rights", "read only"])
@@ -4543,7 +4548,7 @@ class TestRefusedErase:
     where, words = S.caves()
     assert P.sha256(stock) == S.STOCK_SHA256 and P.sha256(stock[:0x30000]) == S.STOCK_REST_SHA256 and S.may_be_angle(stock, patches) is None
     assert {0x48C00, 0x490CC} <= set(words) and all(not stock[a:b].strip(b"\xff") for a, b in where) and len(where) >= 2
-    assert len(patches) == 8
+    assert len(patches) == 9
     for k, (_, p) in enumerate(patches):
       others, img = patches[:k] + patches[k + 1:], P.apply(p, stock)
       minus = patched(img, [(V.SEP_AT, b"-")])
