@@ -5,7 +5,8 @@ This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
 A V6 update reads the calibration set itself (session.raised_set): a stock backup that never read it is enough, and nothing but two
-valid, equal reads of a set V6 raises goes on. Every refusal here comes before the first programming session, not only before an erase.
+valid, equal reads of a set V6 raises goes on. A refusal waits for the full compare, which locks angle steering on firmware we do not
+know; nothing is erased.
 """
 import itertools
 import json
@@ -13,8 +14,8 @@ import os
 
 import pytest
 
-from openpilot.sunnypilot.system.eps_flash import ccp, release as R, session as S, view
-from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import assist_ram
+from openpilot.sunnypilot.system.eps_flash import ccp, checksums, release as R, session as S, vbf as V, view
+from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import assist_ram, patched
 from openpilot.sunnypilot.system.eps_flash.tests.v6_car import V6Car
 
 OLD = {}                                  # a backup from before the field
@@ -55,12 +56,19 @@ class SetCar(V6Car):
   def sent(self) -> list[int]:
     return [c[0] for c in self.eps.ccp.cros]
 
+  def told_off(self) -> bool:
+    return "Turn the car fully off before driving." in self.d.status.snapshot()["plain"]
+
   def refused(self, why: str):
     backups, journal = self.d.store().backups(), self.journal()
     assert not self.start_v6() and why in self.d.result["msg"], self.d.result
-    assert self.held() == "new" and not self.eps.tried and b"\x10\x02" not in self.asked and not self.locked
+    assert self.held() == "new" and not self.eps.tried and not self.locked
     assert self.d.store().backups() == backups and self.journal() == journal and not self.d.result["fatal"]
     assert not self.sent() or self.sent()[-1] == ccp.DISCONNECT
+
+
+def no_bus():
+  raise RuntimeError("no bus")
 
 
 @pytest.fixture
@@ -193,6 +201,44 @@ def test_the_end_of_the_session_is_not_answered(car):
   c = car()
   c.silent_to(ccp.DISCONNECT)
   c.refused("did not end cleanly")
+  assert c.d.result["reason"] == "session" and c.told_off()
+
+
+@pytest.mark.parametrize("how", ["read failed", "set 8", "stop"])
+def test_a_refusal_whose_session_did_not_end_says_so(car, how):
+  c = car()
+  c.silent_to(ccp.DISCONNECT, *([ccp.UPLOAD] if how == "read failed" else []))
+  if how == "set 8":
+    c.eps.ccp.ram.update(assist_ram(8))
+  elif how == "stop":
+    c.change_at(1, c.d.cancel_flag.set)
+  c.refused({"read failed": "read failed", "set 8": "set 8 is not", "stop": "stopped while reading"}[how])
+  assert "ignition off, wait 10 s" in c.d.result["msg"] and c.d.result["reason"] == "session" and c.told_off()
+
+
+def test_a_refusal_whose_session_ended_does_not(car):
+  c = car()
+  c.eps.ccp.ram.update(assist_ram(8))
+  c.refused("set 8 is not")
+  assert c.d.result["reason"] == "v6" and not c.told_off() and "ignition" not in c.d.result["msg"]
+
+
+@pytest.mark.parametrize("seen", ["set 5", "set 8", "not decoded", "no answer", "no end", "no bus"])
+def test_unknown_firmware_is_locked_whatever_the_set(car, seen):
+  """With "+" firmware that is no release of ours the compare comes before the set's refusal: it locks, and is the reason shown."""
+  c = car()
+  img = checksums.fix(patched(c.img["new"], [(0x4C000, b"some one else")]))
+  assert V.part_number(img) == V.part_number(c.img["new"]) and img not in c.img.values()
+  c.eps.flash[:] = img
+  if seen in ("set 8", "not decoded"):
+    c.eps.ccp.ram.update(assist_ram(8) if seen == "set 8" else assist_ram(mode=0))
+  elif seen == "no bus":
+    c.change_at(1, no_bus)
+  elif seen != "set 5":
+    c.silent_to(ccp.DISCONNECT, *([ccp.CONNECT] if seen == "no answer" else []))
+  assert not c.locked and not c.start_v6() and c.locked, c.d.result
+  assert not c.eps.tried and c.eps.flash == img and "neither stock nor a known release" in c.d.result["msg"]
+  assert c.told_off() is (seen in ("no answer", "no end"))
 
 
 @pytest.mark.parametrize("n", [1, 2])
@@ -200,17 +246,15 @@ def test_stop_during_the_read(car, n):
   c = car()
   c.change_at(n, c.d.cancel_flag.set)
   c.refused("stopped while reading the assist set")
+  assert b"\x10\x02" not in c.asked      # Stop ends at once
   c.d.cancel_flag.clear()
   assert c.start_v6()                     # and nothing is left of it
 
 
 def test_an_error_of_the_transport_still_ends_the_session(car):
   c = car()
-
-  def broken():
-    raise RuntimeError("no bus")
-  c.change_at(2, broken)
-  c.refused("no bus")
+  c.change_at(2, no_bus)
+  c.refused("read failed: no bus")
 
 
 @pytest.mark.parametrize("why", ["no application", "no file", "another image", "no backup", "no disk"])

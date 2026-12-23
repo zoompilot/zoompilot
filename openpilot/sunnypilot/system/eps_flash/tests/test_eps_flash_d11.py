@@ -71,14 +71,14 @@ class TestV6Ranges:
     pl = v6_patches(stock)
     ctx = ctx_with(tmp_path, store(tmp_path, stock, [5, 5]), pl)
     for frm in (v53_of(pl), v6_of(pl, "V6 early")):
-      S.plan_images(ctx, "update", frm["result_sha256"], rom="R")
+      S.plan_images(ctx, "update", frm["result_sha256"], rom="R", set_id=5)
 
   def refused(self, tmp_path, stock, monkeypatch, pl, frm, img, why):
     """img, sealed and pinned as the final V6 image, over frm."""
     bad = [c for c in pl if c[1] is not v6_of(pl)] + [("v6bad.json", P.make(stock, img, "V6", build=V6, cal_id=0x6222, rom="R"))]
     pin(monkeypatch, P.sha256(img))
     with pytest.raises(S.Abort, match=why):
-      S.plan_images(ctx_with(tmp_path, store(tmp_path, stock, [5, 5]), bad), "update", frm["result_sha256"], rom="R")
+      S.plan_images(ctx_with(tmp_path, store(tmp_path, stock, [5, 5]), bad), "update", frm["result_sha256"], rom="R", set_id=5)
 
   @pytest.mark.parametrize("at", [0x5A000, 0x57BE8, 0x57B9F, 0x4F00B, 0x5BFE3, 0x5BFF0, 0x5667D])
   def test_a_correction_outside_the_calibration_is_refused(self, tmp_path, stock, v6_test, monkeypatch, at):
@@ -177,17 +177,16 @@ class TestBuilderReport:
 class TestTestSwitch:
   def test_without_the_file_there_is_no_v6(self, tmp_path, stock, no_v6_test):
     pl = v6_patches(stock)
-    st = store(tmp_path, stock, [5, 5])
     assert R.v6_refusal(S.V6_RESULT_SHA256) and not R.offered(V6)
-    cand, why = S.usable_patch(pl, S.STOCK_SHA256, False, st, v53_of(pl)["result_sha256"], "R")
+    cand, why = S.usable_patch(pl, S.STOCK_SHA256, False, v53_of(pl)["result_sha256"], "R", set_id=5)
     assert cand is None and why.startswith("V6 is not offered here")
-    assert S.usable_patch(pl, S.STOCK_SHA256, False, st)[0][1]["name"] == "V5.2"
+    assert S.usable_patch(pl, S.STOCK_SHA256, False)[0][1]["name"] == "V5.2"
 
   def test_with_the_file_a_command_takes_v6_and_the_page_is_unchanged(self, tmp_path, stock, v6_test):
     pl = v6_patches(stock)
     st = store(tmp_path, stock, [5, 5])
     assert R.v6_refusal(S.V6_RESULT_SHA256) is None and not R.offered(V6) and R.V6_RELEASED is False
-    assert S.usable_patch(pl, S.STOCK_SHA256, False, st, v53_of(pl)["result_sha256"], "R")[0][1]["name"] == "V6"
+    assert S.usable_patch(pl, S.STOCK_SHA256, False, v53_of(pl)["result_sha256"], "R", set_id=5)[0][1]["name"] == "V6"
     o = S.offers(APP_STOCK, st, pl, hardware=False)
     assert o["flash"] and o["patch"]["name"] == "V5.2"
     for p in (v53_of(pl), v6_of(pl)):                                     # recognised and restorable, nothing offered
@@ -198,7 +197,6 @@ class TestTestSwitch:
   def test_an_empty_an_old_or_any_other_file_opens_nothing(self, tmp_path, stock, v6_test, said):
     """The owner's yes is for one image. A file that lies there from before, even one that was right for another image, is no yes."""
     pl, sha = v6_patches(stock), S.V6_RESULT_SHA256
-    st = store(tmp_path, stock, [5, 5])
     texts = {"earlier": P.sha256(v6_image(stock, 0)), "stock": S.STOCK_SHA256, "V5.3": S.V53_RESULT_SHA256, "shortened": sha[:12], "twice": f"{sha}\n{sha}",
              "with a name": f"{sha}  V6.bin", "upper case": sha.upper()}
     v6_test.unlink()
@@ -208,7 +206,7 @@ class TestTestSwitch:
       v6_test.write_bytes(bytes(range(256)))
     else:
       v6_test.write_text(texts.get(said, said))
-    pick = lambda: S.usable_patch(pl, S.STOCK_SHA256, False, st, v53_of(pl)["result_sha256"], "R")  # noqa: E731
+    pick = lambda: S.usable_patch(pl, S.STOCK_SHA256, False, v53_of(pl)["result_sha256"], "R", set_id=5)  # noqa: E731
     cand, why = pick()
     assert cand is None and why.startswith("V6 is not offered here") and "v6_test" in why
     if said == "a folder":
@@ -218,16 +216,15 @@ class TestTestSwitch:
 
   def test_the_next_image_needs_a_new_yes(self, tmp_path, stock, v6_test, monkeypatch):
     pl = v6_patches(stock)
-    st = store(tmp_path, stock, [5, 5])
     monkeypatch.setattr(S, "V6_RESULT_SHA256", v6_of(pl, "V6 early")["result_sha256"])       # another image pinned, the file as it was
-    cand, why = S.usable_patch(pl, S.STOCK_SHA256, False, st, v53_of(pl)["result_sha256"], "R")
+    cand, why = S.usable_patch(pl, S.STOCK_SHA256, False, v53_of(pl)["result_sha256"], "R", set_id=5)
     assert cand is None and "does not hold the sha256" in why
 
   def test_no_v6_on_any_way_while_it_has_placeholders(self, tmp_path, stock, v6_test, monkeypatch):
     """The pin and the owner's file are right, and still nothing: the choice, the repair, the guard before the erase and the released switch."""
     pl = v6_patches(stock)
     st, sha = store(tmp_path, stock, [5, 5]), S.V6_RESULT_SHA256
-    pick = lambda: S.usable_patch(pl, S.STOCK_SHA256, False, st, v53_of(pl)["result_sha256"], "R")  # noqa: E731
+    pick = lambda: S.usable_patch(pl, S.STOCK_SHA256, False, v53_of(pl)["result_sha256"], "R", set_id=5)  # noqa: E731
     own = {"code_sha256": S.STOCK_SHA256, "ts": "x"}
     assert pick()[0] and S.v6_pin() == sha and S.v6_pinned(sha) and sha in S.known_images(ctx_with(tmp_path, st, pl), own, stock)
     monkeypatch.setattr(R, "V6_PLACEHOLDERS", True)
