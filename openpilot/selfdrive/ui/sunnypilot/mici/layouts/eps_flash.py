@@ -4,10 +4,13 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-Developer > EPS firmware: back up, install and restore the Mazda EPS through epsflashd. The page only writes
-EpsFlashCommand and shows EpsFlashStatus; the session runs in epsflashd, never here. What the cards say and
-which buttons appear is eps_flash/view.py. The first card is laid out as the models page's download card (header,
-small line, bar, one detail line), so the install reads as the model download does. How openpilot steers the angle firmware is a Steering setting.
+Developer > EPS firmware on the comma 4: back up, install and restore the Mazda EPS through epsflashd. The page only writes
+EpsFlashCommand and shows EpsFlashStatus; the session runs in epsflashd, never here. What it says and which buttons appear
+is eps_flash/view.py. How openpilot steers the angle firmware is a Steering setting.
+
+Built from comma's own parts, so it reads as the software update does: the first thing on the page is one wide button that
+does the next step, or a card that says what to do first; the other actions are one swipe behind it. While something runs it
+is comma's updater screen: what happens, the time left, a bar and the percent, with nothing to scroll and no way to leave.
 
 While the page (or a dialog over it) is on the navigation stack it holds the device offroad and keeps the screen
 from timing out back to home (eps_flash_page.py, shared with the tizi page).
@@ -19,13 +22,14 @@ import raylib_nb as rl
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog
 # the models page's download card: one palette and one bar for both pages
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models import BAR_FILL, HEADER_COLOR, SUB_COLOR, TONE_COLORS, draw_bar
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models import BAR_FILL, BAR_H, HEADER_COLOR, SUB_COLOR, TONE_COLORS, draw_bar
 from openpilot.selfdrive.ui.sunnypilot.eps_flash_page import EpsFlashController
 from openpilot.sunnypilot.system.eps_flash import view
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
-from openpilot.system.ui.widgets.label import UnifiedLabel
+from openpilot.system.ui.widgets.button import SmallCircleIconButton
+from openpilot.system.ui.widgets.label import TextAlignmentVertical, UnifiedLabel
 from openpilot.system.ui.widgets.scroller import NavScroller
 
 STEP_FONT = 36          # the grey cards' size; a long label is cut, the font never shrinks
@@ -35,7 +39,7 @@ DIM = rl.Color(255, 255, 255, int(255 * 0.45))
 RED = rl.Color(255, 90, 90, 255)
 CARD_W, CARD_H = 476, 180
 HEADER_FONT, TEXT_FONT = 48, 32
-CARD_PAD_X = 16         # "power-cycle, then finish install" needs 441 px of the 444
+CARD_PAD_X = 16
 TEXT_W = CARD_W - 2 * CARD_PAD_X
 
 
@@ -54,8 +58,21 @@ def _label(text: str, header: bool = False, color: rl.Color = SUB_COLOR) -> Unif
                       font_weight=FontWeight.DISPLAY if header else FontWeight.ROMAN)
 
 
-def _warning_icon():
-  return gui_app.texture("icons_mici/setup/warning.png", 64, 64)
+ICONS = {view.UPDATE: ("settings/device/update.png", 64, 75), view.OK: ("settings/device/up_to_date.png", 64, 64),
+         view.WARN: ("setup/warning.png", 64, 58), view.BAD: ("setup/red_warning.png", 64, 58), "restore": ("setup/restore.png", 64, 64),
+         "stop": ("setup/cancel.png", 40, 40)}
+ACTION_ICONS = {"restore_stock": "restore", "check": view.WARN, "finish": view.BAD, "stop": "stop", "log": None}
+
+
+def icon(name: str | None):
+  if name is None:
+    return None
+  path, w, h = ICONS[name]
+  return gui_app.texture(f"icons_mici/{path}", w, h)
+
+
+def action_icon(a: str):
+  return icon(ACTION_ICONS.get(a, view.UPDATE))
 
 
 class GuideCard(Widget):
@@ -171,55 +188,134 @@ class LogPage(NavScroller):
     self._scroller.add_widgets(w)
 
 
+class WideButton(BigButton):
+  """comma's button at the width of its grey card, so that two versions fit and the next one shows only its edge."""
+
+  def __init__(self, *args, **kwargs):
+    super().__init__(*args, **kwargs)
+    self._rect.width = CARD_W
+
+  def _load_images(self):
+    self._txt_default_bg, self._txt_pressed_bg, self._txt_disabled_bg = (
+      gui_app.texture(f"icons_mici/buttons/button_rectangle{x}.png", CARD_W, CARD_H, keep_aspect_ratio=False) for x in ("", "_pressed", "_disabled"))
+
+
+class ProgressScreen(Widget):
+  """view.Progress as comma's updater page (system/ui/mici_updater.py ProgressPage), with a line and a bar under its title."""
+
+  X = 12
+  BAR_Y = 118
+
+  def __init__(self, on_stop: Callable[[], None]):
+    super().__init__()
+    self.shown: view.Progress | None = None
+    self._title = UnifiedLabel("", 64, text_color=HEADER_COLOR, font_weight=FontWeight.DISPLAY, line_height=0.8)
+    self._line = UnifiedLabel("", 36, text_color=SUB_COLOR, font_weight=FontWeight.ROMAN, wrap_text=False)
+    # a little smaller than comma's 132: the bar needs its own air
+    self._big = UnifiedLabel("", 112, text_color=SUB_COLOR, font_weight=FontWeight.ROMAN, alignment_vertical=TextAlignmentVertical.BOTTOM)
+    self.stop = self._child(SmallCircleIconButton(icon("stop")))
+    self.stop.set_click_callback(on_stop)
+    self.stop.set_enabled(lambda: self.enabled)
+
+  def show(self, p: "view.Progress | None", stoppable: bool):
+    self.shown = p
+    self.stop.set_visible(stoppable)
+    if p is not None:
+      for label, text in ((self._title, p.title), (self._line, p.line), (self._big, p.big)):
+        label.set_text(text)
+
+  def _render(self, rect: rl.Rectangle):
+    if self.shown is None:
+      return
+    x, w = rect.x + self.X, rect.width - 2 * self.X
+    self._title.render(rl.Rectangle(x, rect.y + 2, w, 64))
+    self._line.render(rl.Rectangle(x + 2, rect.y + 70, w, 44))
+    draw_bar(x + 2, rect.y + self.BAR_Y, w - 4, self.shown.bar)
+    top = self.BAR_Y + BAR_H
+    self._big.render(rl.Rectangle(x, rect.y + top, w, rect.height - top + 12))
+    size = self.stop.rect
+    self.stop.render(rl.Rectangle(rect.x + rect.width - size.width - 8, rect.y + rect.height - size.height - 2, size.width, size.height))
+
+
 class EpsFlashLayoutMici(NavScroller):
   def __init__(self, status_source: Callable[[], dict | None] | None = None,
                send: Callable[[dict], None] | None = None):
     super().__init__()
     # open while the page is on the navigation stack, a slider or the log page over it included
     self._ctl = EpsFlashController(lambda: gui_app.widget_in_stack(self), status_source, send, close=lambda: self.dismiss())
-    self._card = GuideCard()
-    self._note = GreyBigButton(*view.NOTE_BACKUP)
-    self._note.set_visible(lambda: view.note(self._ctl.status) is not None)
-    self._steps = StepsCard(lambda: view.steps(self._ctl.status))
-    self._steps.set_visible(lambda: view.steps(self._ctl.status) is not None)
-    self._buttons: dict[str, BigButton] = {}
+    self.said: view.Brief | view.Progress = view.brief(None)
     self._shown: dict[str, bool] = {}
+    # what to do first, where that is not something to tap here
+    self._card = GreyBigButton("-", "-")
+    self._card.set_visible(lambda: isinstance(self.said, view.Brief) and self.said.tap is None)
+    self._progress = self._child(ProgressScreen(lambda: self._on_action("stop")))
+    self._progress.set_enabled(lambda: self.enabled and not self.is_dismissing)
+    self._buttons: dict[str, BigButton] = {}
     for a in view.ACTIONS:
-      b = BigButton(view.TITLES[a])
+      if a == "stop":
+        continue                # the X on the progress screen
+      b = WideButton(view.TITLES[a], "", action_icon(a))
       b.set_click_callback(lambda a=a: self._on_action(a))
       b.set_visible(lambda a=a: a in self._shown)
       b.set_enabled(lambda a=a: self._shown.get(a, False))
       self._buttons[a] = b
-    # V6 is the one update with something to read first: on the way to its button
-    self._v6 = [TextBlock(*t) for t in view.V6_TEXT]
-    for t in self._v6:
-      t.set_visible(lambda: bool(view.v6_text(self._ctl.status)))
-    self._scroller.add_widgets([self._card, self._steps, *self._v6, *self._buttons.values(), self._note])
+    self._note = GreyBigButton(*view.NOTE_BACKUP)
+    self._note.set_visible(lambda: view.note(self._ctl.status))
+    self._scroller.add_widgets([self._card, *self._buttons.values(), self._note])
     self._apply()
 
   def show_event(self):
     super().show_event()
     self._ctl.open()
 
+  def _back_enabled(self) -> bool:
+    # leaving would end the offroad hold under an erase or a backup
+    return super()._back_enabled() and not self._ctl.at_work()
+
   def _on_action(self, a: str):
-    if a in view.SLIDER:
-      # the one confirmation of an erase: the red slider
-      st, asked = self._ctl.status, view.ask_parked(self._ctl.status)
-      gui_app.push_widget(BigConfirmationDialog(view.slider(a, st), _warning_icon(), lambda: self._ctl.command(a, parked=asked), red=True))
-    elif a == "log":
+    if a == "log":
       gui_app.push_widget(LogPage(self._ctl.status))
     else:
-      self._ctl.command(a)
+      self._ctl.act(a, self._ask)
+
+  def _ask(self, a: str, then: Callable[[], None]):
+    # the one confirmation, red where it may cost the steering
+    st = self._ctl.status
+    gui_app.push_widget(BigConfirmationDialog(view.slider(a, st), action_icon(a), then, red=view.risky(a, st)))
 
   def _apply(self):
     st = self._ctl.status
-    self._card.set_card(self._ctl.card())
+    was, self.said = self.said, self._ctl.progress() or view.brief(st, self._ctl.stale())
     self._shown = dict(view.buttons(st))
-    title = view.log_title(st)
-    if self._buttons["log"].text != title:
-      self._buttons["log"].set_text(title)
+    going = self.said if isinstance(self.said, view.Progress) else None
+    self._progress.show(going, "stop" in self._shown)
+    if going is not None:
+      return
+    tap = self.said.tap
+    first = self._card if tap is None else self._buttons[tap]
+    self._fill(first, self.said.title, self.said.text, icon(self.said.icon))
+    for a, b in self._buttons.items():
+      if b is not first and a in self._shown:
+        self._fill(b, view.TITLES[a], view.button_text(a, st), action_icon(a))
+    if not isinstance(was, view.Brief) or was.tap != tap:
+      self._scroller.scroll_panel.set_offset(0.0)       # something else comes first now: show it
+
+  @staticmethod
+  def _fill(b: BigButton, title: str, text: str, picture):
+    if (b.text, b.get_value()) != (title, text):
+      b.set_text(title)
+      b.set_value(text)
+    b.set_icon(picture)
 
   def _update_state(self):
     super()._update_state()
     if self._ctl.poll():
       self._apply()
+
+  def _render(self, rect: rl.Rectangle):
+    if self._ctl.at_work():
+      self._nav_bar.set_alpha(0.0)      # nothing to swipe away
+    if self._progress.shown is not None:
+      self._progress.render(rect)
+    else:
+      super()._render(rect)

@@ -46,7 +46,8 @@ from opendbc.car.structs import car
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
-from openpilot.sunnypilot.system.eps_flash import session as S
+from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
+from openpilot.sunnypilot.system.eps_flash import session as S, view
 from openpilot.sunnypilot.system.eps_flash.page import boot_clock, boot_id, eps_page_holds, PAGE
 from openpilot.sunnypilot.system.race_probe.car import GEAR, Car
 
@@ -61,6 +62,7 @@ KEY_REFUSAL_MAX_AGE_S = 12 * 3600.0
 ENGINE_ID, ENGINE_BUS = 0x202, 0
 MIN_FREE_MB = 32.0    # before an erase: the journal, the counts and the log take well under 1 MB
 COMMAND_MAX_AGE_S = 10.0    # a tap older than this is not run; params' writer can be seconds late (page.FRESH_S)
+ALERTS_EVERY_S = 5.0        # the home screen's alerts
 FLUSH_EVERY_S = 30.0        # what the disk refused is offered to it again
 SPEED_WAIT_S = 3.0    # for the speed frame asked for right before the EPS enters its boot
 DRIVE_FRESH_S = 3.0   # gear and speed (race_probe.car): the can socket keeps 1 batch in 10, a gear frame about 1/s
@@ -435,6 +437,8 @@ class Daemon:
     self.identity: dict | None = None
     self.parked = False
     self.flush_at = 0.0
+    self.alerts_at = 0.0
+    self.alerted: dict[str, str | None] = {}        # what each home screen alert says now
     self.disk_errors: dict[str, str] = {}
     self.last_cmd_id = None
     self.result: dict | None = None
@@ -694,7 +698,7 @@ class Daemon:
       log_path = f"{store.logs}/{time.strftime('%Y%m%d-%H%M%S')}_{action}.log"
       self.status = S.Status(log_path)
       self.status.set(state="running", action=action, log=log_path, op=action,
-                      op_started=time.time())  # noqa: TID251  (wall time, for the log page's date)
+                      op_at=time.monotonic(), op_started=time.time())  # noqa: TID251  (wall time, for the log page's date)
     ident = self.identity or {}
     # a unit in its boot, or one recovered through its start-up window: no stop once it runs
     self.status.set(from_boot=ident.get("where") == "boot" or (not ident and interrupted(store.journal())) or
@@ -830,10 +834,12 @@ class Daemon:
       self.worker = threading.Thread(target=self._run, args=(c,), daemon=True)
       self.worker.start()
 
+  def _offers(self, ident: dict | None, store: S.Store) -> dict:
+    return S.offers(ident, store, S.load_patches(self.patch_dirs), hardware=True, locked_out=self.params.get_bool(LOCK))
+
   def snapshot(self) -> dict:
     busy = self.worker is not None and self.worker.is_alive()
     store = self.store()
-    patches = S.load_patches(self.patch_dirs)
     d = self.status.snapshot()
     d["t"] = time.monotonic()
     d["error"] = self.error
@@ -862,7 +868,7 @@ class Daemon:
     ident = self.identity
     if ident is None and d["interrupted"]:
       ident = {"where": "boot", "f188": None, "assumed": True}
-    d["offers"] = S.offers(ident, store, patches, hardware=True, locked_out=self.params.get_bool(LOCK)) if not busy else {}
+    d["offers"] = self._offers(ident, store) if not busy else {}
     b = store.backups()
     d["backup"] = b[-1] if b else None
     d["backups"] = len(b)
@@ -871,6 +877,37 @@ class Daemon:
     d["lock"] = self.params.get_bool(LOCK)
     d["dumps_dir"] = store.dumps
     return d
+
+  def home_alerts(self, st: dict) -> dict[str, str | None]:
+    """What of this snapshot a driver has to hear without opening the page, as {offroad alert: its %1, None for not shown}: a unit that may sit in its
+    boot (no power steering), and an update for one that runs a release of ours. Stock is nobody's to change: no alert."""
+    ident, j = st["identity"] or {}, st["journal"]
+    where = ident.get("where")
+    boot = where == "boot" or (where != "app" and interrupted(j))
+    out: dict[str, str | None] = {"Offroad_EpsUnfinished": ("is" if where == "boot" else "may be") if boot else None, "Offroad_EpsUpdate": None}
+    if boot:
+      return out
+    if where != "app":
+      # not read since the comma started: what the last flash left there
+      sha = S.journal_image(j, (j or {}).get("target_f188"))
+      if sha in (None, S.STOCK_SHA256):
+        return out
+      ident = {"where": "app", "modified": True, "recognized": True, "result_sha256": sha}
+      st = {"identity": ident, "journal": j, "offers": self._offers(ident, self.store())}
+    if not (ident.get("modified") and S.trusted(ident)):
+      return out
+    if not st["offers"].get("check") and not view.risky("update", st):
+      out["Offroad_EpsUpdate"] = view.offered_name(st)
+    return out
+
+  def update_alerts(self, st: dict, now: float):
+    if now < self.alerts_at or st["busy"]:
+      return
+    self.alerts_at = now + ALERTS_EVERY_S
+    for key, extra in self.home_alerts(st).items():
+      if key not in self.alerted or self.alerted[key] != extra:
+        set_offroad_alert(key, extra is not None, extra)
+        self.alerted[key] = extra
 
   def step(self):
     self.update()
@@ -928,7 +965,8 @@ def tick(d: Daemon, publish: bool) -> None:
     d.error = f"{type(e).__name__}: {e}"
   if publish:
     try:
-      d.params.put(STATUS, d.snapshot())
+      st = d.snapshot()
+      d.params.put(STATUS, st)
     except Exception as e:
       cloudlog.exception("epsflashd snapshot")
       try:
@@ -936,6 +974,11 @@ def tick(d: Daemon, publish: bool) -> None:
                               and d.worker.is_alive()})
       except Exception:
         cloudlog.exception("epsflashd status")      # the page goes stale; a flash in the worker goes on
+      return
+    try:
+      d.update_alerts(st, time.monotonic())
+    except Exception:
+      cloudlog.exception("epsflashd alerts")
 
 
 def main():

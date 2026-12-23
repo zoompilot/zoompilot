@@ -4,10 +4,10 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-Developer > EPS Firmware on the tizi (comma 3X): the mici page (mici/layouts/eps_flash.py) on the big screen. Both
-show eps_flash/view.py's card, steps and buttons and share the poll, the commands and the offroad hold
-(eps_flash_page.py); only the drawing differs. The tizi has no slider, so an erase is confirmed in a dialog
-(view.confirm), and the last log opens as a text page.
+Developer > EPS Firmware on the comma 3X: the comma 4's page (mici/layouts/eps_flash.py) on the big screen. Both show what
+eps_flash/view.py decides and share the poll, the commands and the offroad hold (eps_flash_page.py); only the drawing
+differs. Here it is comma's settings list, with what to do next always open under the row, and comma's updater screens
+(system/ui/tici_updater.py) while something runs and after it ended.
 
 The page is a sub-panel of Developer, drawn inside the settings panel and not pushed on the navigation stack, so it
 is open between its show_event and hide_event. Settings passes hide_event down when it closes or changes panel. The
@@ -15,69 +15,38 @@ big UI draws only the top of the stack, so a dialog over settings stops the page
 on it. If a hide_event is ever missed, the hold still ends once the page has not been drawn for LOST_S with nothing
 over settings.
 
-It opens offroad only (the mici also opens it parked onroad): the hand-back to offroad sends the big UI's main
-layout home (MainLayout._set_mode_for_state), which would close the page and end the hold it just took.
+Opened parked with the engine running it takes the device offroad, as on the comma 4: MainLayout does not go home then
+(system/eps_flash/page.py offroad_page_holds).
 """
 import html
-import math
 import time
 from collections.abc import Callable
 
 import raylib_nb as rl
 
-from openpilot.selfdrive.ui.sunnypilot.eps_flash_page import EpsFlashController
+from openpilot.selfdrive.ui.sunnypilot.eps_flash_page import EpsFlashController, PageController
 from openpilot.sunnypilot.system.eps_flash import view
-from openpilot.system.ui.lib.application import FontWeight, gui_app
+from openpilot.system.ui.lib.application import FONT_SCALE, FontWeight, gui_app, MousePos
 from openpilot.system.ui.lib.multilang import tr
-from openpilot.system.ui.lib.text_measure import measure_text_cached
-from openpilot.system.ui.lib.wrap_text import wrap_text
+from openpilot.system.ui.tici_updater import (BODY_FONT_SIZE, BUTTON_HEIGHT as UPDATER_BUTTON_H, MARGIN, PROGRESS_BAR_HEIGHT, PROGRESS_BG_COLOR,
+                                               PROGRESS_COLOR, TITLE_FONT_SIZE)
 from openpilot.system.ui.widgets import DialogResult, Widget
 from openpilot.system.ui.widgets.button import Button, ButtonStyle
 from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
 from openpilot.system.ui.widgets.html_render import HtmlModal
+from openpilot.system.ui.widgets.label import gui_label, UnifiedLabel
+from openpilot.system.ui.widgets.list_view import ButtonAction, ITEM_PADDING, ListItem, text_item
 from openpilot.system.ui.widgets.network import NavButton
+from openpilot.system.ui.widgets.scroller_tici import Scroller
 
 LOST_S = 2.0            # not drawn this long with nothing over settings: a missed hide_event
 
-HEADER_FONT, TEXT_FONT = 75, 50
-HEADER_LINE, TEXT_LINE = 95, 64
-DETAIL_LINES = 3
-BAR_H = 16
-STEP_LINE = 64
-STEPS_PAD = 30
-BUTTON_H, BUTTON_W, BUTTON_GAP = 150, 720, 30
-BUTTON_FONT = 55
-
-# the mici download card's palette (sunnypilot/mici/layouts/models.py), at the big UI's sizes
-HEADER_COLOR = rl.Color(255, 255, 255, int(255 * 0.9))
 SUB_COLOR = rl.Color(255, 255, 255, int(255 * 0.9 * 0.65))
-TONE_COLORS = {"warn": rl.Color(255, 160, 40, 255), "error": rl.Color(255, 85, 70, 255)}
-BAR_TRACK = rl.Color(255, 255, 255, 40)
-BAR_FILL = rl.Color(255, 255, 255, 220)
-WHITE = rl.Color(255, 255, 255, 255)
-DIM = rl.Color(255, 255, 255, int(255 * 0.45))
-RED = rl.Color(255, 90, 90, 255)
-STEPS_BG = rl.Color(255, 255, 255, int(255 * 0.08))
 
 
 def cap(text: str) -> str:
   """view.py writes card titles and button names in lower case (the mici's style); the big UI capitalises them."""
   return text[:1].upper() + text[1:]
-
-
-def pulse(color: rl.Color, period: float = 2.5) -> rl.Color:
-  """color fading up to full white and back, the mici shimmer's pace: a line that is still under way."""
-  k = 0.5 - 0.5 * math.cos(2 * math.pi * rl.get_time() / period)
-  return rl.Color(color.r, color.g, color.b, round(color.a + (255 - color.a) * k))
-
-
-def detail_lines(font: rl.Font, c: view.Card, width: float) -> list[str]:
-  return wrap_text(font, c.detail, TEXT_FONT, width) if c.detail else []
-
-
-def note_text(st: dict | None) -> str:
-  n = view.note(st)
-  return f"{cap(n[0])}. {n[1]}" if n else ""
 
 
 def log_html(st: dict | None) -> str:
@@ -99,23 +68,11 @@ def log_html(st: dict | None) -> str:
   return "".join(out)
 
 
-def button_style(a: str, first: bool) -> ButtonStyle:
-  """An erase is red, the first other action the primary, the rest plain."""
-  if a in view.CONFIRM:
-    return ButtonStyle.DANGER
-  return ButtonStyle.PRIMARY if first and a not in ("stop", "log") else ButtonStyle.NORMAL
-
-
-def button_width(n: int, w: float) -> float:
-  return min(BUTTON_W, (w - BUTTON_GAP * (n - 1)) / n) if n else 0.0
-
-
 class SubPanelPage(Widget):
   """A Developer sub-panel that holds the device offroad while it is open (see the module docstring): the open
-  tracking the hold asks, the back button and the card. A page sets _ctl (an EpsFlashController, given _in_view)
-  and _card, and starts its _render with _begin."""
+  tracking the hold asks, and the back button. A page sets _ctl (given _in_view) and starts its _render with _begin."""
 
-  _ctl: EpsFlashController
+  _ctl: PageController
 
   def __init__(self, back_callback: Callable[[], None]):
     super().__init__()
@@ -124,9 +81,6 @@ class SubPanelPage(Widget):
     self._base: object = None
     self._back = NavButton(tr("Back"))
     self._back.set_click_callback(back_callback)
-    self._card = view.Card("")
-    self._head_font = gui_app.font(FontWeight.BOLD)
-    self._text_font = gui_app.font(FontWeight.NORMAL)
 
   # ---- open between show_event and hide_event; the controller's tick asks
   def show_event(self):
@@ -152,11 +106,8 @@ class SubPanelPage(Widget):
     return now - self._drawn <= LOST_S
 
   # ---- drawing
-  def _text(self, font: rl.Font, text: str, x: float, y: float, size: int, color: rl.Color):
-    rl.draw_text_ex(font, text, rl.Vector2(x, y), size, 0, color)
-
   def _begin(self, rect: rl.Rectangle) -> float:
-    """The start of a frame: the hold, the back button; returns where the card starts."""
+    """The start of a frame: the hold, the back button; returns where the page starts."""
     self._drawn = time.monotonic()
     if self._open and not self._ctl.holding:
       self._ctl.hold(True)        # drawn again after the fallback ended the hold
@@ -164,25 +115,74 @@ class SubPanelPage(Widget):
     self._back.render()
     return rect.y + self._back.rect.height + 60
 
-  def _draw_card(self, x: float, y: float, w: float) -> float:
-    c = self._card
-    self._text(self._head_font, cap(c.title), x, y, HEADER_FONT, TONE_COLORS.get(c.tone or "", HEADER_COLOR))
-    y += HEADER_LINE
-    if c.sub:
-      self._text(self._text_font, c.sub, x, y, TEXT_FONT, pulse(SUB_COLOR) if c.sub_tone == "busy" else SUB_COLOR)
-      y += TEXT_LINE
-    if c.bar is not None:
-      track = rl.Rectangle(x, y + 8, w, BAR_H)
-      rl.draw_rectangle_rounded(track, 1.0, 8, BAR_TRACK)
-      frac = min(max(c.bar, 0.0), 1.0)
-      if frac > 0:
-        fill = rl.Rectangle(x, track.y, max(BAR_H, w * frac), BAR_H)
-        rl.draw_rectangle_rounded(fill, 1.0, 8, TONE_COLORS.get(c.tone or "", BAR_FILL))
-      y += BAR_H + 30
-    for line in detail_lines(self._text_font, c, w)[:DETAIL_LINES]:
-      self._text(self._text_font, line, x, y, TEXT_FONT, SUB_COLOR)
-      y += TEXT_LINE
-    return y
+class OpenItem(ListItem):
+  """A row of comma's settings list whose description is always open: it is what to do next, and it changes by itself."""
+
+  def _handle_mouse_release(self, mouse_pos: MousePos):
+    pass
+
+  def _set_description_visible(self, visible: bool):
+    pass
+
+  def _update_state(self):
+    self.description_visible = bool(self.description)
+    super()._update_state()
+    self._rect.height = self.get_item_height(self._font, int(self._rect.width - ITEM_PADDING * 2))
+
+
+class JobScreen(Widget):
+  """Over everything while the EPS is being worked on, and after it until the driver has read how it ended: comma's updater
+  screens, with the one line that matters under the title."""
+
+  def __init__(self, page: "EpsFlashLayout"):
+    super().__init__()
+    self._page = page
+    self.set_rect(rl.Rectangle(0, 0, gui_app.width, gui_app.height))
+    self._line = UnifiedLabel("", BODY_FONT_SIZE, text_color=SUB_COLOR)
+    self._body = UnifiedLabel("", BODY_FONT_SIZE, line_height=1 / 0.9)
+    self._stop = self._child(Button(tr("Stop"), lambda: page.act("stop")))
+    self._back = self._child(Button(tr("Back"), page.leave_end))
+    self._go = self._child(Button("", self._on_go, button_style=ButtonStyle.PRIMARY))
+
+  def _on_go(self):
+    p = self._page.prompt
+    if p is not None and p.action is not None:
+      self._page.act(p.action)
+
+  def _update_state(self):
+    super()._update_state()
+    self._page.refresh()
+
+  def _render(self, rect: rl.Rectangle):
+    if self._page.going is not None:
+      self._draw_progress(rect, self._page.going)
+    elif self._page.prompt is not None:
+      self._draw_prompt(rect, self._page.prompt)
+
+  def _draw_progress(self, rect: rl.Rectangle, p: view.Progress):
+    x, w = rect.x + MARGIN + 100, rect.width - MARGIN * 2 - 200
+    gui_label(rl.Rectangle(x, rect.y + 330, w, 100), tr(cap(p.title)), 90, font_weight=FontWeight.SEMI_BOLD)
+    bar = rl.Rectangle(x, rect.y + 530, w, PROGRESS_BAR_HEIGHT)
+    rl.draw_rectangle_rounded(bar, 0.5, 10, PROGRESS_BG_COLOR)
+    if p.bar:
+      rl.draw_rectangle_rounded(rl.Rectangle(bar.x, bar.y, bar.width * min(p.bar, 1.0), bar.height), 0.5, 10, PROGRESS_COLOR)
+    self._line.set_text(p.text)
+    self._line.render(rl.Rectangle(x, rect.y + 650, w, 200))
+    if self._page.stoppable:
+      self._stop.render(rl.Rectangle(x, rect.y + rect.height - MARGIN - UPDATER_BUTTON_H, 400, UPDATER_BUTTON_H))
+
+  def _draw_prompt(self, rect: rl.Rectangle, p: view.Prompt):
+    x, w, y = rect.x + MARGIN + 50, rect.width - MARGIN * 2 - 100, rect.y + 250
+    gui_label(rl.Rectangle(x, y, w, TITLE_FONT_SIZE * FONT_SCALE), tr(p.title), TITLE_FONT_SIZE, font_weight=FontWeight.BOLD)
+    self._body.set_text(p.text)
+    self._body.render(rl.Rectangle(x, y + TITLE_FONT_SIZE * FONT_SCALE + 75, w, BODY_FONT_SIZE * FONT_SCALE * 4))
+    if not p.leave:
+      return
+    width, by = (rect.width - MARGIN * 3) // 2, rect.y + rect.height - MARGIN - UPDATER_BUTTON_H
+    self._back.render(rl.Rectangle(rect.x + MARGIN, by, width, UPDATER_BUTTON_H))
+    if p.action is not None:
+      self._go.set_text(p.label)
+      self._go.render(rl.Rectangle(rect.x + MARGIN * 2 + width, by, width, UPDATER_BUTTON_H))
 
 
 class EpsFlashLayout(SubPanelPage):
@@ -190,78 +190,83 @@ class EpsFlashLayout(SubPanelPage):
                send: Callable[[dict], None] | None = None):
     super().__init__(back_callback)
     self._ctl = EpsFlashController(self._in_view, status_source, send, close=back_callback)
-    self._buttons: dict[str, Button] = {}
-    for a in view.ACTIONS:
-      self._buttons[a] = Button(cap(view.TITLES[a]), lambda a=a: self._on_action(a), font_size=BUTTON_FONT)
-    self._shown: list[tuple[str, bool]] = []
-    self._card = self._ctl.card()
-    self.content_bottom = 0.0       # where the text ended in the last frame; the buttons start below it
-    self._step_bold = gui_app.font(FontWeight.SEMI_BOLD)
+    self.rows = view.rows(None)
+    self.going: view.Progress | None = None
+    self.prompt: view.Prompt | None = None
+    self.stoppable = False
+    self._job = JobScreen(self)
+
+    def row(title: str, label: Callable[[], str], value: Callable[[], str], on: Callable[[], bool], act: Callable[[], None],
+            text: Callable[[], str] | None = None):
+      button = ButtonAction(label, enabled=on)
+      button.set_value(value)
+      return OpenItem(title, description=text, callback=act, action_item=button)
+
+    self.firmware = row(tr("EPS Firmware"), lambda: tr(self.rows.label.upper()), lambda: tr(self.rows.available), lambda: self.rows.enabled,
+                        lambda: self.act(self.rows.action), lambda: tr(self.rows.text))
+    self.restore = row(tr("Restore Stock"), lambda: tr("RESTORE"), lambda: tr("backup saved"), lambda: bool(self.rows.restore),
+                       lambda: self.act("restore_stock"))
+    self.restore.set_visible(lambda: self.rows.restore is not None)
+    self.backup = text_item(tr("Backup"), lambda: ", ".join((tr("saved"), tr(view.NOTE_BACKUP[1]))))
+    self.backup.set_visible(lambda: view.note(self._ctl.status))
+    self.log = row(tr("Last Operation"), lambda: tr("LOG"), lambda: view.op_line(self._ctl.status), lambda: True, lambda: self.act("log"))
+    self.log.set_visible(lambda: bool((self._ctl.status or {}).get("log")))
+    self._list = Scroller([text_item(tr("Installed"), lambda: tr(self.rows.installed)), self.firmware, self.restore, self.backup, self.log],
+                          line_separator=True, spacing=0)
     self._apply()
 
   # ---- actions
-  def _on_action(self, a: str):
-    if a in view.CONFIRM:
-      asked = view.ask_parked(self._ctl.status)
-
-      def done(result, a=a, asked=asked):
-        # a dialog left up past the screen timeout outlives the page: nothing is sent from a closed page
-        if result == DialogResult.CONFIRM and self._open:
-          self._ctl.command(a, parked=asked)
-      dialog = ConfirmDialog(view.confirm(a, self._ctl.status), cap(view.TITLES[a]), callback=done)
-      dialog._confirm_button.set_button_style(ButtonStyle.DANGER)
-      gui_app.push_widget(dialog)
-    elif a == "log":
+  def act(self, a: str | None):
+    if a == "log":
       gui_app.push_widget(HtmlModal(text=log_html(self._ctl.status)))
-    else:
-      self._ctl.command(a)
+    elif a is not None:
+      self._ctl.act(a, self._ask)
 
-  def _apply(self):
+  def _ask(self, a: str, then: Callable[[], None]):
+    def done(result):
+      # a dialog left up past the screen timeout outlives the page: nothing is sent from a closed page
+      if result == DialogResult.CONFIRM and self._open:
+        then()
     st = self._ctl.status
-    self._card = self._ctl.card()
-    self._shown = view.buttons(st)
-    for k, (a, enabled) in enumerate(self._shown):
-      self._buttons[a].set_enabled(enabled)
-      self._buttons[a].set_button_style(button_style(a, k == 0))
-    self._buttons["log"].set_text(cap(view.log_title(st)))
+    dialog = ConfirmDialog(view.confirm(a, st), cap(view.TITLES[a]), callback=done)
+    if view.risky(a, st):
+      dialog._confirm_button.set_button_style(ButtonStyle.DANGER)
+    gui_app.push_widget(dialog)
 
-  def _update_state(self):
-    super()._update_state()
+  def leave_end(self):
+    self._ctl.leave()
+    self._apply()
+
+  # ---- the status
+  def refresh(self):
     if self._ctl.poll():
       self._apply()
 
-  # ---- drawing
-  def _draw_steps(self, rows: list[tuple[str, str, str]], x: float, y: float, w: float) -> float:
-    box = rl.Rectangle(x, y, w, STEPS_PAD * 2 + STEP_LINE * len(rows))
-    rl.draw_rectangle_rounded(box, 0.1, 10, STEPS_BG)
-    y += STEPS_PAD
-    for label, mark, state in rows:
-      bold = state in ("run", "fail")
-      font = self._step_bold if bold else self._text_font
-      color = RED if state == "fail" else WHITE if bold else DIM
-      self._text(font, label, x + STEPS_PAD, y, TEXT_FONT, color)
-      if mark:
-        mw = measure_text_cached(font, mark, TEXT_FONT).x
-        self._text(font, mark, x + w - STEPS_PAD - mw, y, TEXT_FONT, color)
-      y += STEP_LINE
-    return box.y + box.height
+  def _apply(self):
+    st = self._ctl.status
+    self.rows = view.rows(st, self._ctl.stale())
+    self.going = self._ctl.progress()
+    self.prompt = None if self.going is not None or self._ctl.stale() else view.prompt(st)
+    self.stoppable = ("stop", True) in view.buttons(st)
+    want, there = self._open and (self.going is not None or self.prompt is not None), gui_app.widget_in_stack(self._job)
+    if want and not there:
+      gui_app.push_widget(self._job)
+    elif there and not want:
+      self._drop_job()
+
+  def _drop_job(self):
+    """The job screen goes, and with it a dialog over it, whose question is over too."""
+    if gui_app.widget_in_stack(self._job) and self._base is not None:
+      gui_app.pop_widgets_to(self._base, instant=True)
+
+  def hide_event(self):
+    super().hide_event()
+    self._drop_job()
+
+  def _update_state(self):
+    super()._update_state()
+    self.refresh()
 
   def _render(self, rect: rl.Rectangle):
-    x, w = rect.x, rect.width
-    y = self._draw_card(x, self._begin(rect), w)
-
-    rows = view.steps(self._ctl.status)
-    if rows:
-      y = self._draw_steps(rows, x, y + 30, w)
-    note = note_text(self._ctl.status)
-    if note:
-      self._text(self._text_font, note, x, y + 30, TEXT_FONT, SUB_COLOR)
-      y += 30 + TEXT_LINE
-    self.content_bottom = y
-
-    # one row along the bottom, primary first; up to three share the width
-    bw = button_width(len(self._shown), w)
-    bx, by = x, rect.y + rect.height - BUTTON_H
-    for a, _ in self._shown:
-      self._buttons[a].render(rl.Rectangle(bx, by, bw, BUTTON_H))
-      bx += bw + BUTTON_GAP
+    y = self._begin(rect) - 20
+    self._list.render(rl.Rectangle(rect.x, y, rect.width, rect.y + rect.height - y))

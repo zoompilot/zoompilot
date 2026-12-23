@@ -4,9 +4,9 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-Developer > EPS Firmware on the tizi (comma 3X): every state the mici page draws (eps_flash_states.py) shows the same
-card and buttons here and fits the panel, an erase waits for its dialog, and the offroad hold lasts exactly as long
-as the sub-panel is open, dialogs over it included. Its own module: the big UI is chosen at import.
+Developer > EPS Firmware on the tizi (comma 3X): every state (eps_flash_states.py) renders its rows and its full screen with
+nothing cut, an erase waits for its dialog, and the offroad hold lasts exactly as long as the sub-panel is open, dialogs and
+the job screen over it included. Its own module: the big UI is chosen at import.
 """
 import os
 import time
@@ -45,60 +45,59 @@ def stack(gui):
     gui.pop_widget()
 
 
+def poll(layout, st=None):
+  if st is not None:
+    layout._ctl._status_source = lambda: st
+  layout._ctl.last = -1e9
+  render(layout)
+
+
 @pytest.mark.parametrize("name", list(STATES))
-def test_each_state_shows_the_mici_card_and_buttons_and_fits(gui, params, name):
+def test_each_state_renders_with_nothing_cut(stack, params, monkeypatch, name):
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings import eps_flash
   from openpilot.sunnypilot.system.eps_flash import view
-  st = STATES[name]
-  sent: list = []
+  st, sent = STATES[name], []
   layout = page(st, sent)
-  render(layout)
-  assert layout._card == view.card(st)
-  assert layout._shown == view.buttons(st)
-  for a, enabled in view.buttons(st):
-    assert layout._buttons[a].enabled == enabled
-  # the text never runs into the button row
-  assert layout.content_bottom <= PANEL_H - eps_flash.BUTTON_H - 20, (name, layout.content_bottom)
-  assert sent == []
+  layout.show_event()
+  drawn = helpers.Drawn(monkeypatch)
+  try:
+    poll(layout)
+    render(layout)                              # a row takes its height from its text on the frame before
+    r = view.rows(st)
+    want = ["Installed", r.installed, "EPS Firmware", r.available, r.label.upper(), r.text]
+    want += ["Restore Stock", "RESTORE"] if r.restore is not None else []
+    want += ["Last Operation", "LOG"] if st.get("log") else []
+    assert layout.rows == r and drawn.wrong(lambda: render(layout), want, (0, 0, PANEL_W, PANEL_H)) == []
+    assert layout.firmware.action_item.enabled == r.enabled and layout.restore.is_visible == (r.restore is not None)
+    assert layout.restore.action_item.enabled == bool(r.restore)
+    # everything on one screen: nothing to scroll to
+    assert sum(i.rect.height for i in layout._list._items if i.is_visible) <= PANEL_H - 160
+    going, prompt = view.progress(st), view.prompt(st)
+    over = stack.get_active_widget()
+    assert (over is layout._job) == (going is not None or prompt is not None)
+    if over is layout._job:
+      if going is not None:
+        want = [eps_flash.cap(going.title), going.text] + (["Stop"] if ("stop", True) in view.buttons(st) else [])
+      else:
+        want = [prompt.title, prompt.text] + (["Back"] if prompt.leave else []) + ([prompt.label] if prompt.leave and prompt.action else [])
+      helpers.render(over, 2160, 1080)
+      assert drawn.wrong(lambda: helpers.render(over, 2160, 1080), want, (0, 0, 2160, 1080)) == []
+    assert [c["cmd"] for c in sent] == ["identify"]
+  finally:
+    layout.hide_event()
+  assert stack.get_active_widget() is not layout._job, "it goes with the page"
 
 
-def test_every_card_text_fits_the_panel(gui, params):
+def test_every_dialog_fits(stack, params, monkeypatch):
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings import eps_flash
   from openpilot.sunnypilot.system.eps_flash import view
-  from openpilot.system.ui.lib.application import FontWeight, gui_app
-  from openpilot.system.ui.lib.text_measure import measure_text_cached
-  head, body, bold = gui_app.font(FontWeight.BOLD), gui_app.font(FontWeight.NORMAL), gui_app.font(FontWeight.SEMI_BOLD)
+  drawn = helpers.Drawn(monkeypatch)
   for name, st in STATES.items():
-    c = view.card(st)
-    assert measure_text_cached(head, eps_flash.cap(c.title), eps_flash.HEADER_FONT).x <= PANEL_W, (name, c.title)
-    assert measure_text_cached(body, c.sub, eps_flash.TEXT_FONT).x <= PANEL_W, (name, c.sub)
-    assert len(eps_flash.detail_lines(body, c, PANEL_W)) <= eps_flash.DETAIL_LINES, (name, c.detail)
-    for label, mark, _ in view.steps_all(st):
-      room = PANEL_W - 2 * eps_flash.STEPS_PAD - 40
-      assert measure_text_cached(bold, f"{label}{mark}", eps_flash.TEXT_FONT).x <= room, (name, label)
-    assert measure_text_cached(body, eps_flash.note_text(st), eps_flash.TEXT_FONT).x <= PANEL_W, name
-
-
-def test_every_button_label_fits_on_one_line(gui, params):
-  from openpilot.selfdrive.ui.sunnypilot.layouts.settings import eps_flash
-  from openpilot.sunnypilot.system.eps_flash import view
-  from openpilot.system.ui.lib.application import FontWeight, gui_app
-  from openpilot.system.ui.lib.text_measure import measure_text_cached
-  font = gui_app.font(FontWeight.MEDIUM)
-  for name, st in STATES.items():
-    shown = view.buttons({**st, "log": st.get("log") or "x"})      # the log button too, at its longest
-    bw = eps_flash.button_width(len(shown), PANEL_W)
-    for a, _ in shown:
-      label = eps_flash.cap(view.log_title(st) if a == "log" else view.TITLES[a])
-      assert measure_text_cached(font, label, eps_flash.BUTTON_FONT).x <= bw - 2 * 20, (name, label, bw)
-
-
-def test_three_buttons_share_the_row(gui, params):
-  st = STATES["unfinished"]
-  layout = page({**st, "log": "x"})
-  render(layout)
-  rects = [layout._buttons[a].rect for a, _ in layout._shown]
-  assert len(rects) == 3 and rects[-1].x + rects[-1].width <= PANEL_W + 1
+    for a in [a for a, on in view.buttons(st) if on and a in view.CONFIRM and (a != "stop" or st["action"] == "backup")]:
+      d = eps_flash.ConfirmDialog(view.confirm(a, st), eps_flash.cap(view.TITLES[a]))
+      helpers.render(d, 2160, 1080)
+      bad = drawn.wrong(lambda d=d: helpers.render(d, 2160, 1080), [view.confirm(a, st), eps_flash.cap(view.TITLES[a])], (0, 0, 2160, 1080))
+      assert bad == [], (name, a)
 
 
 def test_opening_reads_and_an_erase_waits_for_its_dialog(stack, params):
@@ -109,34 +108,74 @@ def test_opening_reads_and_an_erase_waits_for_its_dialog(stack, params):
   layout.show_event()
   try:
     assert [c["cmd"] for c in sent] == ["identify"]
-    layout._on_action("install")
+    layout.act("install")
     dialog = stack.get_active_widget()
-    assert isinstance(dialog, eps_flash.ConfirmDialog) and dialog._confirm_button._button_style == ButtonStyle.DANGER
+    assert isinstance(dialog, eps_flash.ConfirmDialog) and dialog._confirm_button._button_style == ButtonStyle.PRIMARY
     assert [c["cmd"] for c in sent] == ["identify"], "nothing until confirmed"
     dialog._cancel_button_callback()
     assert [c["cmd"] for c in sent] == ["identify"]
-    layout._on_action("install")
+    layout.act("install")
     stack.get_active_widget()._confirm_button_callback()
     assert [c["cmd"] for c in sent] == ["identify", "install"]
-    layout._on_action("backup")
+    layout.act("backup")
     assert [c["cmd"] for c in sent] == ["identify", "install", "backup"], "a backup erases nothing: no dialog"
     layout._ctl.status = STATES["unfinished_ask_parked"]
-    layout._on_action("restore_stock")
+    layout.act("restore_stock")
     layout._ctl.status = STATES["unfinished"]
     stack.get_active_widget()._confirm_button_callback()
     assert sent[-1]["parked"] is True and "parked" not in sent[1], "the answer to the question that was on the screen"
+    # red only where a part refused before
+    layout._ctl.status = STATES["angle_marked"]
+    layout.act("update")
+    assert stack.get_active_widget()._confirm_button._button_style == ButtonStyle.DANGER
   finally:
     layout.hide_event()
 
 
-@pytest.mark.parametrize("a", ["install", "update", "restore_stock", "finish"])
-def test_every_erase_has_a_dialog_and_a_red_button(a):
-  from openpilot.sunnypilot.system.eps_flash import view
-  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.eps_flash import button_style
-  from openpilot.system.ui.widgets.button import ButtonStyle
-  assert a in view.SLIDER and a in view.CONFIRM
-  assert button_style(a, first=True) == ButtonStyle.DANGER
-  assert set(view.CONFIRM) == set(view.SLIDER)
+def test_a_run_from_the_row_to_the_end(stack, params):
+  sent: list = []
+  layout = page(STATES["v6_offered"], sent)
+  layout.show_event()
+  try:
+    poll(layout)
+    assert stack.get_active_widget() is not layout._job
+    layout.act(layout.rows.action)
+    stack.get_active_widget()._confirm_button_callback()
+    assert (sent[-1]["cmd"], sent[-1]["rom"]) == ("update", "R")
+    poll(layout, STATES["v6_updating"])
+    assert stack.get_active_widget() is layout._job and layout.going is not None and layout._ctl._in_view()
+    layout._drawn -= 60                         # the job screen covers the page for minutes
+    layout._ctl.tick()
+    assert layout._ctl.holding
+    layout._ctl._status_source = lambda: STATES["v6_updated"]
+    layout._ctl.last = -1e9
+    helpers.render(layout._job, 2160, 1080)     # the job screen reads the status itself
+    assert layout.going is None and layout.prompt.title == "V6 Installed"
+    layout.leave_end()
+    assert stack.get_active_widget() is not layout._job and layout.rows.installed == "V6"
+    poll(layout)
+    assert layout.prompt is None, "read once"
+  finally:
+    layout.hide_event()
+
+
+def test_a_backup_asks_before_it_stops(stack, params):
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings import eps_flash
+  sent: list = []
+  layout = page(STATES["backing_up"], sent)
+  layout.show_event()
+  try:
+    poll(layout)
+    layout.act("stop")
+    dialog = stack.get_active_widget()
+    assert isinstance(dialog, eps_flash.ConfirmDialog) and [c["cmd"] for c in sent] == ["identify"]
+    dialog._confirm_button_callback()
+    assert [c["cmd"] for c in sent] == ["identify", "stop"] and stack.get_active_widget() is layout._job
+    layout.act("stop")
+    poll(layout, STATES["backed_up"])           # it ended under the question
+    assert stack.get_active_widget() not in (layout._job, dialog)
+  finally:
+    layout.hide_event()
 
 
 def test_the_log_is_text(stack, params):
@@ -146,7 +185,7 @@ def test_the_log_is_text(stack, params):
   assert "Backed up" in html and "Backup saved." in html and "eps_flash/logs" in html
   assert "<b>" not in eps_flash.log_html({"plain": ["<b>x</b>"]}), "status text is escaped"
   layout = page(st)
-  layout._on_action("log")
+  layout.act("log")
   assert isinstance(stack.get_active_widget(), eps_flash.HtmlModal)
 
 
@@ -165,7 +204,7 @@ def test_the_hold_lasts_while_open_dialogs_included(stack, params):
   assert layout._ctl.tick in stack._nav_stack_ticks
   _beat(params)
   # a dialog over settings: the big UI stops drawing the page, the hold stays
-  layout._on_action("install")
+  layout.act("install")
   layout._drawn -= 60
   layout._ctl.beat = 0.0
   layout._ctl.tick()
@@ -187,7 +226,7 @@ def test_the_frame_a_long_dialog_pops_keeps_the_hold(stack, params, monkeypatch)
   layout.show_event()
   try:
     render(layout)
-    layout._on_action("install")
+    layout.act("install")
     for _ in range(3):
       layout._drawn -= 60       # minutes reading the dialog; the page is not drawn under it
       layout._ctl.tick()
@@ -204,7 +243,7 @@ def test_a_dialog_left_after_the_page_closed_sends_nothing(stack, params):
   sent: list = []
   layout = page(STATES["stock_backed_up"], sent)
   layout.show_event()
-  layout._on_action("install")
+  layout.act("install")
   dialog = stack.get_active_widget()
   layout.hide_event()           # the screen timed out under the dialog: settings closed
   dialog._confirm_button_callback()
@@ -265,19 +304,6 @@ def test_the_developer_panel_opens_and_closes_the_page(stack, params, monkeypatc
   assert dev._eps_flash is None
 
 
-def test_the_page_opens_only_offroad(stack, params, monkeypatch):
-  # unlike the mici: the hand-back to offroad sends this UI home, which would close the page and drop its hold
-  from opendbc.car.structs import car
-  from openpilot.selfdrive.ui.sunnypilot.layouts.settings import developer
-  from openpilot.selfdrive.ui.ui_state import ui_state
-  monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand="mazda"))
-  monkeypatch.setattr(ui_state, "is_offroad", lambda: False)    # onroad, parked or not
-  dev = developer.DeveloperLayoutSP()
-  assert not dev.eps_flash_btn.action_item.enabled
-  dev._open_eps_flash()
-  assert dev._eps_flash is None
-
-
 def test_the_lock_alert_fits_the_drive_screen(gui, params):
   # one line each, never wrapped (AlertRenderer._draw_centered); the sidebar may be open
   from openpilot.selfdrive.selfdrived.events import ET
@@ -291,3 +317,32 @@ def test_the_lock_alert_fits_the_drive_screen(gui, params):
   room = 2160 - SIDEBAR_WIDTH - 2 * (UI_BORDER_SIZE + r.ALERT_MARGIN + r.ALERT_PADDING)
   assert measure_text_cached(gui_app.font(FontWeight.BOLD), a.alert_text_1, r.ALERT_FONT_BIG).x <= room
   assert measure_text_cached(gui_app.font(FontWeight.NORMAL), a.alert_text_2, r.ALERT_FONT_SMALL).x <= room
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+def test_onroad_the_page_opens_parked_and_says_so_otherwise(stack, params, monkeypatch, allowed):
+  from opendbc.car.structs import car
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings import developer
+  from openpilot.selfdrive.ui.ui_state import ui_state
+  monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand="mazda"))
+  monkeypatch.setattr(ui_state, "is_offroad", lambda: False)
+  monkeypatch.setattr(developer, "page_allowed", lambda: allowed)
+  under = stack.get_active_widget()
+  dev = developer.DeveloperLayoutSP()
+  assert dev.eps_flash_btn.action_item.enabled
+  dev.show_event()
+  dev._open_eps_flash()
+  assert (dev._eps_flash is not None) == allowed and (stack.get_active_widget() is under) == allowed
+  dev.hide_event()
+
+
+@pytest.mark.parametrize("holds", [False, True])
+def test_going_offroad_leaves_an_open_page_alone(gui, params, monkeypatch, holds):
+  from types import SimpleNamespace
+  from openpilot.selfdrive.ui.layouts import main
+  monkeypatch.setattr(main, "offroad_page_holds", lambda *_: holds)
+  for started in (False, True):
+    went = []
+    monkeypatch.setattr(main.ui_state, "started", started)
+    main.MainLayout._handle_onroad_transition(SimpleNamespace(_prev_onroad=not started, _set_mode_for_state=lambda went=went: went.append(1)))
+    assert bool(went) == (started or not holds), "going onroad always shows the road"

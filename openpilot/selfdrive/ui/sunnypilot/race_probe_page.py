@@ -4,13 +4,13 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-What the mici and the tizi Radar race test pages share: the entry's gate and the EPS firmware page's controller
-(eps_flash_page.py: the status poll, the commands, the offroad hold) on this page's params. The pages only draw;
+What the mici and the tizi Radar race test pages share: the entry's gate and the EPS firmware page's base
+(eps_flash_page.py PageController: the status poll, the offroad hold) on this page's params. The pages only draw;
 what they say is race_probe/view.py, and the run is raceprobed's, which ends it when the page's heartbeat stops.
 """
 import time
 
-from openpilot.selfdrive.ui.sunnypilot.eps_flash_page import EpsFlashController, _ids, is_mazda
+from openpilot.selfdrive.ui.sunnypilot.eps_flash_page import PageController, _ids, is_mazda
 from openpilot.cereal import log
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.system.race_probe import view
@@ -24,14 +24,10 @@ def offered() -> bool:
   return is_mazda() and bool(ui_state.CP.openpilotLongitudinalControl)
 
 
-class RaceProbeController(EpsFlashController):
+class RaceProbeController(PageController):
   COMMAND, STATUS, PAGE = "RaceProbeCommand", "RaceProbeStatus", "RaceProbePage"
   SCREEN_TIMEOUT_S = SCREEN_TIMEOUT_S
   view = view
-
-  def open(self):
-    self.opened = time.monotonic()
-    self.hold(True)
 
   def command(self, cmd: str):
     # raceprobed ignores a command left over from before it started

@@ -59,3 +59,20 @@ def test_a_downloaded_update_reads_ready_and_a_tap_downloads_again(gui, updater_
   with mock.patch("openpilot.selfdrive.ui.mici.layouts.settings.software.system_time_valid", return_value=True):
     btn._handle_mouse_release(None)
   assert signalled == [CheckUpdateButtonSP.DOWNLOAD_UPDATE]
+
+
+@pytest.mark.parametrize("needed", [False, True])
+def test_an_uninstall_says_first_that_it_deletes_the_eps_backup(gui, updater_params, monkeypatch, needed):
+  from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import EngagedConfirmationButton
+  from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, BigDialog
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts import software
+  monkeypatch.setattr(software, "needs_its_backup", lambda: needed)
+  pushed = []
+  monkeypatch.setattr(gui, "push_widget", pushed.append)
+  button = next(i for i in software.SoftwareLayoutSP()._scroller.items if isinstance(i, EngagedConfirmationButton))
+  button._click_callback()
+  assert [type(w) for w in pushed] == [BigConfirmationDialog] + ([BigDialog] if needed else []), "the slider is under the warning"
+  if needed:
+    drawn = helpers.Drawn(monkeypatch)
+    render(pushed[1])
+    assert drawn.wrong(lambda: render(pushed[1]), ["restore stock first", "uninstalling deletes\nyour EPS backup"], (0, 0, 536, 240)) == []

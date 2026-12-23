@@ -27,7 +27,7 @@ def look(c):
   c.d._run("identify")
   st = c.d.snapshot()
   there = ("update_v6", True) in view.buttons(st)
-  assert there == bool(st["offers"].get("v6")) == bool(view.v6_text(st))
+  assert there == bool(st["offers"].get("v6")) == (view.offered_name(st) == "V6")
   return there, st["offers"].get("v6_why"), view.status(st)[1]
 
 
@@ -128,7 +128,7 @@ def spoil(c, monkeypatch, why):
 
 
 @pytest.mark.parametrize("why,word", [("backup", "backup"), ("refused", "refused"), ("locks.json", "refused"), ("memory", "memory"), ("worn", "worn"),
-                                      ("set", "set"), ("no set", "set"), ("image", "image")])
+                                      ("set", "set"), ("image", "image")])
 def test_each_condition_alone_shows_its_reason_instead(car, monkeypatch, why, word):
   c = car()
   assert look(c)[0]
@@ -140,6 +140,13 @@ def test_each_condition_alone_shows_its_reason_instead(car, monkeypatch, why, wo
   # and the command itself still refuses: the button decides nothing
   before = bytes(c.eps.flash)
   assert not c.start_v6() and bytes(c.eps.flash) == before and not c.eps.tried
+
+
+def test_a_backup_without_the_set_leaves_it_to_the_update(car, monkeypatch):
+  c = car()
+  spoil(c, monkeypatch, "no set")
+  assert look(c)[:2] == (True, None)
+  assert c.start_v6() and c.held() == "v6"
 
 
 def test_a_v52_without_a_finished_install_on_record(car):

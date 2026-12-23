@@ -497,7 +497,7 @@ class TestRecovery:
   def test_a_stopped_install_that_left_no_answer_says_restore(self):
     st = {"state": "fatal", "action": "install", "journal": {"direction": "flash"}, "offers": {"recover": True},
           "identity": NONE}
-    assert view.status(st) == ("Stopped", "Ignition off and on, then restore stock.")
+    assert view.status(st) == ("Stopped", "Turn the ignition off, then on, and restore stock.")
 
   def test_the_daemon_runs_the_recovery_and_offers_no_stop(self, tmp_path, monkeypatch, stock):
     d, _ = daemon(tmp_path, monkeypatch)

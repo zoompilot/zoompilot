@@ -664,6 +664,8 @@ class Status:
     with self.lock:
       for s in self.d.get("steps") or []:
         if s["k"] == k:
+          if state == "run" and s["state"] != "run":
+            s["at"] = time.monotonic()        # the page's bar moves inside a step too (view.progress)
           s["state"], s["pct"] = state, pct
     if state in ("done", "fail"):
       label = next((s["label"] for s in self.d.get("steps") or [] if s["k"] == k), k)
@@ -961,6 +963,23 @@ def journal_image(j: dict | None, f188: str | None) -> str | None:
   return None
 
 
+def needs_its_backup(root: str = ROOT) -> bool:
+  """An EPS that this comma flashed does not hold its stock image, as far as the records say, and the only stock backup of it is
+  here: an uninstall would delete it (the software page asks first)."""
+  try:
+    units = [d for d in os.listdir(root) if os.path.isfile(os.path.join(root, d, "journal.json"))]
+  except OSError:
+    return False
+  for unit in units:
+    store = Store(root, unit)
+    j = store.journal() or {}
+    restored = j.get("phase") == "done" and j.get("direction") == "restore"
+    stock = not j or restored or journal_image(j, j.get("target_f188")) == STOCK_SHA256
+    if not stock and store.restore_entry() is not None:
+      return True
+  return False
+
+
 def trusted(identity: dict | None) -> bool:
   """A modified application the page may offer update or restore for: checked (verified) or recognized."""
   i = identity or {}
@@ -992,7 +1011,8 @@ def reason_of(e: BaseException | None) -> str | None:
 
 def worn(store: Store) -> set[int]:
   """The kit's blocks that have reached its erase limit (the part guarantees 100)."""
-  return {a for a, _ in KIT_BLOCKS if store.cycles().get(f"0x{a:05X}", 0) >= MAX_CYCLES}
+  cycles = store.cycles()
+  return {a for a, _ in KIT_BLOCKS if cycles.get(f"0x{a:05X}", 0) >= MAX_CYCLES}
 
 
 def _worn_out(ctx: Ctx, blocks) -> None:
@@ -1061,9 +1081,11 @@ def v6_problem(held: str, store: Store, patches: list, hardware: bool) -> str | 
     return "record"
   if worn(store) & update_blocks(patches, held, v6_pin()):
     return "worn"
-  if qualified_set(store)[0] is None:
+  # a set the backups do not speak against (none on record is fine): the update reads the unit's own (raised_set)
+  set_id = next((s for s in R.V6_QUAL_SETS if not _recorded_other(store, s)), None)
+  if set_id is None:
     return "set"
-  return None if usable_patch(patches, STOCK_SHA256, hardware, store, held, "R")[0] is not None else "image"
+  return None if usable_patch(patches, STOCK_SHA256, hardware, held, "R", set_id=set_id)[0] is not None else "image"
 
 
 def offers(identity: dict | None, store: Store, patches: list, hardware: bool, locked_out: bool = False) -> dict:

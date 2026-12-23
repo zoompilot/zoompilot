@@ -52,6 +52,16 @@
     "text": "Chestnut USB link is slow. Check the USB cable. The current speed is %1.",
     "severity": 0
   },
+  "Offroad_EpsUnfinished": {
+    "text": "Power steering %1 off. Do not drive. Finish the EPS update in Developer, EPS firmware.",
+    "severity": 1,
+    "_comment": "Append 'is' when the EPS was read in its boot, 'may be' when only the record of the flash says so."
+  },
+  "Offroad_EpsUpdate": {
+    "text": "EPS update available. %1 can be installed in Developer, EPS firmware.",
+    "severity": -1,
+    "_comment": "Append the release to the alert text."
+  },
   "Offroad_AcceleratorUnavailable": {
     "text": "Jetlink unavailable: %1",
     "severity": 0

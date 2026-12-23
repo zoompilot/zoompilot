@@ -73,7 +73,7 @@ class Page:
     return self.take()
 
   def card(self):
-    return self.layout._card.card
+    return view.card(self.seen)
 
 
 def test_it_sends_what_the_command_sends(gui, params, tmp_path, monkeypatch):
@@ -94,22 +94,10 @@ def test_other_buttons_name_no_rom(gui, params, tmp_path, monkeypatch):
     assert p.sent[-1]["cmd"] == a and "rom" not in p.sent[-1]
 
 
-def test_what_to_know_is_on_the_way_to_the_button(gui, params, tmp_path, monkeypatch):
-  p = Page(tmp_path, monkeypatch, STATES["v6_offered"])
-  p.look()
-  items = [w for w in p.layout._scroller.items if w.is_visible]
-  at = items.index(p.layout._buttons["update_v6"])
-  assert [items.index(w) for w in p.layout._v6] == [at - 2, at - 1]
-  assert all(w.rect.height <= 240 for w in p.layout._v6)
-  p = Page(tmp_path, monkeypatch, STATES["angle_firmware"])
-  p.look()
-  assert not any(w.is_visible for w in p.layout._v6)
-
-
 def test_a_double_tap_is_one_slider_and_one_command(gui, params, tmp_path, monkeypatch):
   from openpilot.selfdrive.ui.sunnypilot.mici.layouts import eps_flash
   sent = []
-  d = eps_flash.BigConfirmationDialog("x", eps_flash._warning_icon(), lambda: sent.append(1), red=True)
+  d = eps_flash.BigConfirmationDialog("x", eps_flash.icon(eps_flash.view.WARN), lambda: sent.append(1), red=True)
   ended = []
   monkeypatch.setattr(d, "dismiss", ended.append)
   d._on_confirm()

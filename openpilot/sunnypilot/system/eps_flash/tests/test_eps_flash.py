@@ -691,8 +691,8 @@ class TestView:
 
   def test_backup_shows_minutes_left_then_the_install_needs(self):
     st = {"identity": APP_STOCK, "busy": True, "state": "running", "action": "backup", "pct": 34, "eta_s": 1490}
-    assert view.status(st) == ("Backing up", "34%, 25 min left")
-    assert view.status({**st, "eta_s": None}) == ("Backing up", "34%")
+    assert view.progress(st) == ("backing up...", "34%", "25 min left, keep engine on", 0.34, "34%, 25 min left. Keep the engine on.")
+    assert view.progress({**st, "eta_s": None, "engine": False}) == ("backing up...", "34%", "keep ignition on", 0.34, "34%. Keep the ignition on.")
     done = {"identity": APP_STOCK, "state": "done", "action": "backup", "gates_backup": [], "backup": {"ts": "t"},
             "offers": {"backup": True, "flash": True}, "battery_v": 13.7,
             "gates_erase": ["engine running: switch the engine off"]}
@@ -725,9 +725,14 @@ class TestView:
     assert names(view.buttons(st)) == ["restore_stock"]
 
   def test_progress_is_one_number(self):
-    assert view.status({"busy": True, "action": "backup", "pct": 62}) == ("Backing up", "62%")
-    assert view.status({"busy": True, "action": "install", "pct": 62}) == ("Installing", "62%. Keep the ignition on.")
-    assert view.status({"busy": True, "action": "restore_stock", "pct": 5}) == ("Restoring", "5%. Keep the ignition on.")
+    assert view.progress({"busy": True, "action": "backup", "pct": 62}).big == "62%"
+    seq = [{"k": k, "label": l, "state": s, "pct": p} for k, l, s, p in
+           (("erase1", "Erase 1/2", "done", None), ("write1", "Write 1/2", "run", 50), ("write2", "Write 2/2", "todo", None))]
+    for a in ("install", "restore_stock"):
+      p = view.progress({"busy": True, "action": a, "pct": 62, "steps": seq})
+      # of the time it takes, not of the bytes
+      assert (p.title, p.big, p.line) == ("writing 1 of 2...", "28%", "25 s left, keep ignition on") and p.big in p.text
+    assert view.progress({"busy": True, "action": "identify"}) is None
 
   def test_stop_only_where_it_changes_nothing(self):
     assert names(view.buttons({"busy": True, "action": "backup"})) == ["stop"]
@@ -743,19 +748,13 @@ class TestView:
     st = {"action": "install", "identity": BOOT}
     assert view.status({**st, "state": "failed", "offers": {"restore": True}}) == ("Stopped", "Nothing changed. Try again.")
     assert view.status({**st, "state": "fatal", "offers": {"resume": True, "restore": True}}) == \
-      ("Stopped", "Ignition off and on, then finish install.")
-    assert view.status({**st, "state": "fatal", "offers": {"restore": True}}) == ("Stopped", "Ignition off and on, then restore stock.")
+      ("Stopped", "Turn the ignition off, then on, and finish the update.")
+    assert view.status({**st, "state": "fatal", "offers": {"restore": True}}) == ("Stopped", "Turn the ignition off, then on, and restore stock.")
 
-  def test_steps_window_follows_the_current_step(self):
+  def test_the_log_lists_every_step_with_its_mark(self):
     seq = [{"k": k, "label": l, "state": s, "pct": p} for k, l, s, p in
-           (("a", "Check backup", "done", None), ("b", "Build image", "done", None), ("c", "Write 1/3", "run", 40),
-            ("d", "Verify 1/3", "todo", None))]
-    st = {"busy": True, "action": "install", "steps": seq}
-    assert view.steps(st) == [("Build image", "ok", "done"), ("Write 1/3", "40%", "run"), ("Verify 1/3", "", "todo")]
-    seq[2]["state"] = "fail"
-    assert view.steps({"state": "fatal", "action": "install", "steps": seq})[1] == ("Write 1/3", "failed", "fail")
-    assert view.steps({"state": "done", "action": "install", "steps": seq}) is None
-    assert len(view.steps_all(st)) == 4
+           (("a", "Check backup", "done", None), ("c", "Write 1/3", "fail", 40), ("d", "Verify 1/3", "todo", None))]
+    assert view.steps_all({"steps": seq}) == [("Check backup", "ok", "done"), ("Write 1/3", "failed", "fail"), ("Verify 1/3", "", "todo")]
 
   def test_flash_steps_follow_the_flasher_order(self):
     labels = [label for _, label in S.flash_steps("flash")]
@@ -770,15 +769,11 @@ class TestView:
     started = time.mktime((2026, 12, 7, 10, 15, 0, 0, 0, -1))
     done = [{"label": "Erase 1/2", "state": "done"}, {"label": "Write 1/2", "state": "done"}]
     st = {"op": "update", "op_started": started, "steps": done, "action": "identify", "state": "done"}
-    assert view.log_title(st) == "update log" and view.log_title({}) == "last log"
-    assert view.log_title({"op": "restore_stock"}) == "restore log"
     assert view.log_card(st) == view.Card("updated", "update, Dec 7, 10:15", None, "All 2 steps ok.")
     failed = {**st, "steps": [done[0], {"label": "Write 1/2", "state": "fail"}]}
     assert view.log_card(failed) == view.Card("stopped", "update, Dec 7, 10:15", None, "Failed at: Write 1/2.", "warn")
     cut = {**st, "steps": [done[0], {"label": "Write 1/2", "state": "todo"}]}
     assert view.log_card(cut).title == "stopped"
-    for c in (view.log_card(x) for x in (st, failed, cut, {"op": "restore_stock"})):
-      assert len(c.title) <= view.CARD_HEADER_MAX and len(c.detail) <= 2 * view.CARD_DETAIL_MAX, c
 
   def test_every_text_fits_one_line(self):
     states = [{}, {"state": "fatal", "action": "install"}, {"state": "failed", "action": "backup"},
@@ -790,8 +785,9 @@ class TestView:
       assert len(title) <= view.LINE_MAX and len(line) <= view.TEXT_BUDGET and "\n" not in line
     for a, t in view.TITLES.items():
       assert len(t) <= view.LINE_MAX, a
-    for t in view.SLIDER.values():
-      assert len(t) <= view.LINE_MAX
+    for a in view.SLIDER:
+      # comma's slider is two short lines
+      assert all(len(x) <= 14 for x in view.slider(a, {}).split("\n")) and view.slider(a, {}).count("\n") <= 1, a
 
 
 class TestSteps:
@@ -1396,7 +1392,7 @@ class TestKeyRefusal:
     assert d.result["reason"] == "programming" and d.key_refused() is None
     assert view.status(d.snapshot())[0] == "EPS not ready"
     # nothing seen of a rest: how to get the EPS ready
-    assert view.card(d.snapshot()) == view.Card("eps not ready", "", None, "Press START once for ignition off. Wait 4 min.")
+    assert view.card(d.snapshot()) == ("EPS not ready", "Press START once for ignition off. Wait 4 min.")
 
   def test_a_refusal_logs_its_context_and_names_the_ignition_cycle(self, tmp_path, monkeypatch):
     d, _ = daemon(tmp_path, monkeypatch, rpm=800.0)
@@ -1881,10 +1877,10 @@ class TestUnknownRest:
     st = {"identity": v5, "gates_erase": [], "gates_backup": [], "engine": False,
           "offers": {"update": True, "update_to": 19}, "car": {**car, "rest": "unknown"}}
     c = view.card(st)
-    assert (c.title, c.detail) == ("update", "Parked 4 min? Tap update.") and c.sub == view.angle_line(st)
+    assert (c.title, c.detail) == ("update", "Parked 4 min? Tap update.")
     assert view.card({**st, "car": {**car, "rest": "wait"}}).title == "engine off"
     assert view.card(stock_ready(car={**car, "rest": "unknown"})) == \
-      view.Card("install", "step 4 of 5", None, "Parked 4 min? Tap install.")
+      ("install", "Parked 4 min? Tap install.")
 
 
 def test_the_page_names_releases_as_released():
@@ -1988,64 +1984,61 @@ def stock_ready(**kw):
 
 
 class TestGuide:
-  """The stock install path as the owner's five steps, on the download card."""
+  """The stock install path, step by step."""
 
   def test_step_1_back_up_with_the_engine_running(self):
     st = {"identity": APP_STOCK, **GATES_OK, "offers": {"backup": True}}
-    assert view.card(st) == view.Card("back up", "step 1 of 5", None, "Stay parked, engine on. About 10 min.")
+    assert view.card(st) == ("back up", "Stay parked, engine on. About 10 min.")
     off = {**st, "gates_backup": ["engine off: start the engine (or a charger)"]}
-    assert view.card(off) == view.Card("start engine", "step 1 of 5", None, "Start the engine and stay parked.")
+    assert view.card(off) == ("start engine", "Start the engine and stay parked.")
     low = {**st, "gates_backup": ["battery 11.80 V, need 12.0 V (engine running or a charger)"]}
-    assert view.card(low).tone == "warn"
+    assert view.card(low) == ("start engine", "Start the engine and stay parked.")
     run = {"identity": APP_STOCK, "busy": True, "state": "running", "action": "backup", "pct": 62, "eta_s": 780}
-    assert view.card(run) == view.Card("backing up", "step 1 of 5", 0.62, "62% | 13 min left", "busy")
+    assert view.progress(run).line == "13 min left, keep engine on"
 
   def test_step_2_car_off_counts_down(self):
     wait = {"rested": False, "engine_off_s": 37.0, "rest_s": 240.0}
     assert view.card(stock_ready(car={**wait, "ignition": False})) == \
-      view.Card("engine off", "step 2 of 5", 37 / 240, "3:23 left. Keep the engine off.", "busy")
+      ("engine off", "3:23 left. Keep the engine off.")
     # on now (the backup's engine, or on too soon): switch it off first
     assert view.card(stock_ready(car={**wait, "ignition": True})).detail == "Press START once for ignition off. Wait 4 min."
     low = stock_ready(car={**wait, "ignition": False}, battery_v=11.6)
     assert view.card(low).detail == "3:23 left. Charge the battery."
     assert view.card(stock_ready(engine=True, car={"rested": False, "engine_off_s": None})) == \
-      view.Card("engine off", "step 2 of 5", None, "Switch the engine off. Wait 4 min.")
+      ("engine off", "Switch the engine off. Wait 4 min.")
 
   def test_step_3_ignition_on_without_the_engine(self):
     st = stock_ready(car={"ignition": False, "rested": False, "engine_off_s": 241.0, "rest_s": 240.0})
-    assert view.card(st) == view.Card("ignition on", "step 3 of 5", None, "Press START twice, no brake.")
+    assert view.card(st) == ("ignition on", "Press START twice, no brake.")
     early = stock_ready(car={"ignition": True, "rested": False, "engine_off_s": 241.0, "rest_s": 240.0})
     assert view.card(early).title == "engine off"
     assert view.card(stock_ready()).title == "install"
 
   def test_step_4_install_then_step_5(self):
-    assert view.card(stock_ready()) == view.Card("install", "step 4 of 5", None, "Tap install. About 1 min.")
+    assert view.card(stock_ready()) == ("install", "About 70 seconds. Stay parked and keep the ignition on.")
     low = stock_ready(gates_erase=["battery 11.42 V, need 11.5 V (charger on)"], battery_v=11.42)
-    assert view.card(low) == view.Card("install", "step 4 of 5", None, "Battery 11.4 V, needs 11.5 V. Charge the battery.",
-                                       "warn")
+    assert view.card(low) == ("install", "Battery 11.4 V, needs 11.5 V. Charge the battery.")
     run = {"busy": True, "state": "running", "action": "install", "pct": 40}
-    assert view.card(run) == view.Card("installing", "step 4 of 5", 0.4, "40% | keep the ignition on", "busy")
-    assert view.card({"state": "done", "action": "install"}) == view.Card("installed", "step 5 of 5", None, "Ignition off and on to clear the dash.")
+    assert view.progress(run).line == "keep ignition on"
+    assert view.card({"state": "done", "action": "install"}) == ("installed", "Ignition off and on to clear the dash.")
 
   def test_other_states_are_the_status_on_the_same_card(self):
     st = {"identity": BOOT, **GATES_OK, "journal": {"direction": "flash"}, "offers": {"resume": True}}
-    assert view.card(st) == view.Card("flash unfinished", "", None, "No steering assist until it is finished.")
-    assert view.card({"state": "failed", "action": "install"}).tone == "warn"
-    assert view.card(None, is_stale=True) == view.Card("flasher not running", "", None, "Restart the comma.", "error")
+    assert view.card(st) == ("flash unfinished", "No steering assist until it is finished.")
+    assert view.card({"state": "failed", "action": "install"}).title == "EPS firmware"
+    assert view.card(None, is_stale=True) == ("flasher not running", "Restart the comma.")
 
   def test_the_backup_note_until_the_install(self):
-    assert view.note(stock_ready()) == view.NOTE_BACKUP
-    assert view.note({"identity": APP_M1, "backup": {"ts": "t"}}) is None
+    assert view.note(stock_ready())
+    assert not view.note({"identity": APP_M1, "backup": {"ts": "t"}})
 
-  def test_every_card_text_is_short(self):
+  def test_every_step_has_its_short_form(self):
     cards = [view.card(stock_ready(**kw)) for kw in (
       {}, {"car": {"rested": False}}, {"car": {"engine_ran": True}}, {"car": {"ignition": False, "off_s": 3.0, "bus": "awake"}},
       {"car": {"ignition": False, "off_s": 130.0}}, {"gates_erase": ["onroad: going offroad", "ignition off"]})]
-    cards += [view.card({"busy": True, "state": "running", "action": a, "pct": 99, "eta_s": 3000})
-              for a in ("backup", "install")]
     for c in cards:
-      # the detail wraps under the step line (the mici test measures it)
-      assert len(c.title) <= view.CARD_HEADER_MAX and len(c.detail) <= 2 * view.CARD_DETAIL_MAX, c
+      # how it is drawn is measured with the UI's own fonts (test_mici_eps_flash.py)
+      assert c.title and c.detail and c.detail.brief is not None, c
 
 
 def test_bus_frames_come_from_the_panda_count_not_the_can_batch(tmp_path, monkeypatch):
@@ -2627,7 +2620,7 @@ class TestRefusedErase:
     assert action in buttons and part in warned and "could leave the car without power steering" in warned and "send us the log" in warned
     assert line == ("Part 1 refused: tap update. A restore could leave the car without power steering."
                     if block == 0x30000 and "update" in buttons else f"{part} refused an erase. Trying again could leave the car without power steering.")
-    assert view.slider(action, c.d.snapshot()) == "may stop power\nsteering: slide"
+    assert view.slider(action, c.d.snapshot()) == "risk losing\nsteering"
     if again == "ok":
       assert c.tap(action) and c.held() == ("stock" if action == "restore_stock" else "new") and not c.journal()["refused"]
       return
@@ -3991,7 +3984,7 @@ class TestRefusedErase:
     assert c.page()[0] == ("Angle firmware", view.NEWER_OPEN)
     c.d.store().set_journal({**c.journal(), "refused": {"0x40000": 1}, "locked": True})
     title, line = c.page()[0]
-    assert title == "Newer flash open" and line == view._warning("Part 2", False) and "steering: slide" in view.slider("update", c.d.snapshot())
+    assert title == "Newer flash open" and line == view._warning("Part 2", False) and view.risky("update", c.d.snapshot())
 
   # ---- the angle lock is one param of the comma, EpsFlashLock, that this kit and a newer one share
 
@@ -4199,7 +4192,7 @@ class TestRefusedErase:
       self.back_up(c, monkeypatch)
       c.page()
       st = c.d.snapshot()
-      assert view.card(st) == view.Card("unknown firmware", "", None, view.REASONS[why][1])
+      assert view.card(st) == ("unknown firmware", view.REASONS[why][1])
       assert view.card({**st, "action": "backup", "state": "done"}).detail == view.REASONS[why][1]
     c.eps.flash[:] = c.img["stock"]
     self.back_up(c, monkeypatch)
@@ -4309,7 +4302,7 @@ class TestRefusedErase:
     assert all("openpilot will not steer until" in t and "stock" in t for t in view.RUNS.values())
     c.eps.flash[:] = c.img["stock"]
     card = show()
-    assert card == view.Card(*(("check needed", "", None, view.UNLOCK_CHECK) if dump else ("back up", "", None, view.UNLOCK_BACKUP)))
+    assert card == (("check needed", view.UNLOCK_CHECK) if dump else ("back up", view.UNLOCK_BACKUP))
     assert "let openpilot steer again" in card.detail and c.page()[1] == (["check"] if dump else ["backup"])
     if not dump:
       st = {**c.d.snapshot(), "gates_backup": ["ignition off"]}

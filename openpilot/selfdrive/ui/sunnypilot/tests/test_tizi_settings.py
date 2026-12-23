@@ -528,3 +528,27 @@ def test_steer_by_angle_locks_while_engaged_and_cycles_onroad(params, monkeypatc
   item.toggle._callback(False)
   assert not params.get_bool("MazdaEpsAngleMode")
   assert params.get_bool("OnroadCycleRequested") == started
+
+
+@pytest.mark.parametrize("needed", [False, True])
+def test_an_uninstall_says_first_that_it_deletes_the_eps_backup(gui, params, monkeypatch, needed):
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings import software
+  from openpilot.selfdrive.ui.sunnypilot.tests import helpers
+  from openpilot.system.ui.widgets import DialogResult
+  monkeypatch.setattr(software, "needs_its_backup", lambda: needed)
+  pushed, asked = [], []
+  monkeypatch.setattr(gui, "push_widget", lambda w: pushed.append(w))
+  real = software.ConfirmDialog
+  monkeypatch.setattr(software, "ConfirmDialog", lambda text, *a, **kw: (asked.append(text), real(text, *a, **kw))[1])
+  software.SoftwareLayoutSP._on_uninstall(software.SoftwareLayoutSP.__new__(software.SoftwareLayoutSP))
+  assert len(pushed) == 1 and bool(asked) == needed
+  if needed:
+    assert "Restore the stock EPS firmware first" in asked[0]
+    drawn = helpers.Drawn(monkeypatch)
+    helpers.render(pushed[0], 2160, 1080)
+    assert drawn.wrong(lambda: helpers.render(pushed[0], 2160, 1080), asked, (0, 0, 2160, 1080)) == []
+    pushed[0]._callback(DialogResult.CANCEL)
+    assert not params.get_bool("DoUninstall")
+    pushed[0]._callback(DialogResult.CONFIRM)
+    assert params.get_bool("DoUninstall")
+    params.remove("DoUninstall")

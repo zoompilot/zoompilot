@@ -9,6 +9,7 @@ import subprocess
 from openpilot.selfdrive.ui.layouts.settings.software import SoftwareLayout
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.common.hardware import HARDWARE
+from openpilot.sunnypilot.system.eps_flash.session import needs_its_backup
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.system.ui.widgets import DialogResult
@@ -49,6 +50,19 @@ class SoftwareLayoutSP(SoftwareLayout):
   def _on_disable_updates_toggled(self, enabled):
     dialog = ConfirmDialog(tr("System reboot required for changes to take effect. Reboot now?"), tr("Reboot"), callback=self._handle_reboot)
     gui_app.push_widget(dialog)
+
+  def _on_uninstall(self):
+    # zoompilot: an uninstall wipes the comma, and with it the only stock backup of an EPS that runs our firmware
+    if not needs_its_backup():
+      super()._on_uninstall()
+      return
+
+    def confirmed(result):
+      if result == DialogResult.CONFIRM:
+        ui_state.params.put_bool("DoUninstall", True, block=True)
+    gui_app.push_widget(ConfirmDialog(tr("Restore the stock EPS firmware first, in Developer, EPS Firmware. Uninstalling deletes your EPS backup, "
+                                         + "and the EPS cannot go back to stock without it. Uninstall anyway?"),
+                                      tr("Uninstall"), callback=confirmed))
 
   def _on_select_branch(self):
     current_git_branch = ui_state.params.get("GitBranch") or ""

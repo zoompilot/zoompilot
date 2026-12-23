@@ -5,9 +5,8 @@ This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 
-# Developer > EPS firmware: every page state renders, shows the view model's cards and only its buttons, and a
-# button only writes EpsFlashCommand (erasing actions after a confirmation page). Set EPS_FLASH_SHOTS=<dir> to
-# save one screenshot per state there (never into the tree: no new tracked PNGs).
+# Developer > EPS firmware: every page state renders with nothing cut, shows what the view model says first and only its buttons,
+# and a button only writes EpsFlashCommand (erasing actions after a confirmation page).
 
 import os
 
@@ -24,28 +23,149 @@ def render(widget):
   helpers.render(widget, 536, 240)
 
 
-@pytest.mark.parametrize("name", list(STATES))
-def test_each_state_renders_its_cards_and_buttons(gui, params, name):
+def page(st, sent=None):
   from openpilot.selfdrive.ui.sunnypilot.mici.layouts.eps_flash import EpsFlashLayoutMici
-  from openpilot.sunnypilot.system.eps_flash import view
-  st = STATES[name]
-  sent = []
-  layout = EpsFlashLayoutMici(status_source=lambda: st, send=sent.append)
+  layout = EpsFlashLayoutMici(status_source=lambda: st, send=(sent if sent is not None else []).append)
+  layout._ctl.last = -1e9
+  return layout
+
+
+def poll(layout):
   layout._ctl.last = -1e9
   render(layout)
-  want = view.buttons(st)
-  assert [a for a, b in layout._buttons.items() if b.is_visible] == sorted((a for a, _ in want), key=list(view.ACTIONS).index)
-  for a, enabled in want:
-    assert layout._buttons[a].enabled == enabled
-  assert layout._card.card == view.card(st)
-  assert layout._note.is_visible == (view.note(st) is not None)
-  assert layout._steps.is_visible == (view.steps(st) is not None)
-  assert sent == []
-  shots = os.environ.get("EPS_FLASH_SHOTS")
-  if shots:
-    import pyray as rl
-    os.makedirs(shots, exist_ok=True)
-    rl.take_screenshot(os.path.join(shots, f"eps_flash_{name}.png"))
+
+
+@pytest.mark.parametrize("name", list(STATES))
+def test_each_state_shows_the_first_thing_first_and_nothing_is_cut(gui, params, monkeypatch, name):
+  import raylib_nb as rl
+  from openpilot.sunnypilot.system.eps_flash import view
+  st, sent = STATES[name], []
+  layout = page(st, sent)
+  said, want = view.brief(st), dict(view.buttons(st))
+  drawn, screen = helpers.Drawn(monkeypatch), (0, 0, 536, 240)
+  render(layout)
+  assert layout.said == said and sent == []
+  if isinstance(said, view.Progress):
+    # one screen, with the stop button where stopping is safe and nothing to scroll to
+    assert drawn.wrong(lambda: render(layout), [said.title, said.line, said.big], screen) == []
+    assert layout._progress.stop.is_visible == want.get("stop", False)
+    return
+  assert {a: b.enabled for a, b in layout._buttons.items() if b.is_visible} == want
+  assert layout._note.is_visible == view.note(st)
+  shown = [w for w in layout._scroller.items if w.is_visible]
+  first = shown[0]
+  assert first is (layout._card if said.tap is None else layout._buttons[said.tap]) and (said.tap is None or want[said.tap])
+  assert (first.text, first.get_value()) == (said.title, said.text)
+  assert drawn.wrong(lambda: render(layout), [said.title, said.text], screen) == []
+  for w in shown[1:]:
+    # as a swipe brings it on the screen
+    def draw(w=w):
+      w.render(rl.Rectangle(20, 30, w.rect.width, w.rect.height))
+    draw()                                      # a label measures itself on its first frame
+    assert drawn.wrong(draw, [w.text, w.get_value()], screen) == [], w.text
+
+
+def test_a_run_ends_on_what_to_do_next(gui, params):
+  seen = [STATES["v6_offered"]]
+  layout = page(None)
+  layout._ctl._status_source = lambda: seen[0]
+  poll(layout)
+  layout._scroller.scroll_panel.set_offset(-300.0)
+  seen[0] = STATES["v6_updating"]
+  poll(layout)
+  assert layout._progress.shown is not None and not layout._back_enabled()
+  seen[0] = STATES["v6_updated"]
+  poll(layout)
+  assert layout._progress.shown is None and layout._back_enabled() and layout._scroller.scroll_panel.get_offset() == 0
+
+
+def test_the_bar_never_goes_back(gui, params):
+  st = {**STATES["v6_updating"], "op_started": 1.0}
+  layout = page(st)
+  poll(layout)
+  far = layout.said.bar
+  layout._ctl._status_source = lambda: {**st, "steps": [{**s, "state": "todo"} for s in st["steps"]]}
+  poll(layout)
+  assert layout.said.bar == far > 0
+  layout._ctl._status_source = lambda: {**st, "op_started": 2.0, "steps": [{**s, "state": "todo"} for s in st["steps"]]}
+  poll(layout)
+  assert layout.said.bar < far, "another operation starts from nothing"
+
+
+def test_a_backup_asks_before_it_stops_and_an_install_does_not(gui, params, monkeypatch):
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts import eps_flash
+  from openpilot.system.ui.lib.application import gui_app
+  pushed, sent = [], []
+  monkeypatch.setattr(gui_app, "push_widget", pushed.append)
+  layout = page(STATES["backing_up"], sent)
+  poll(layout)
+  layout._on_action("stop")
+  assert sent == [] and isinstance(pushed[0], eps_flash.BigConfirmationDialog)
+  pushed[0]._confirm_callback()
+  assert [c["cmd"] for c in sent] == ["stop"]
+  layout._ctl.status = STATES["backed_up"]          # it ended while the slider was up
+  pushed[0]._confirm_callback()
+  assert len(sent) == 1
+  layout = page(STATES["installing_check"], sent := [])
+  poll(layout)
+  layout._on_action("stop")
+  assert [c["cmd"] for c in sent] == ["stop"] and len(pushed) == 1
+
+
+def test_an_ignition_cycle_puts_the_end_of_an_update_behind(gui, params):
+  st = STATES["v6_updated"]
+  now = [{**st, "car": {**(st.get("car") or {}), "ignition": True}}]
+  layout = page(None)
+  layout._ctl._status_source = lambda: now[0]
+  poll(layout)
+  assert layout.said.title == "V6 installed" and "off, then on" in layout.said.text
+  now[0] = {**now[0], "car": {**now[0]["car"], "ignition": False}}
+  poll(layout)
+  assert layout.said.title == "V6 installed"
+  now[0] = {**now[0], "car": {**now[0]["car"], "ignition": True}}
+  poll(layout)
+  assert layout.said.title == "up to date"
+
+
+def test_out_of_park_the_entry_says_so(gui, params, monkeypatch):
+  from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts import developer
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts.eps_flash import EpsFlashLayoutMici
+  from openpilot.system.ui.lib.application import gui_app
+  pushed = []
+  monkeypatch.setattr(gui_app, "push_widget", pushed.append)
+  assert developer.DeveloperLayoutMiciSP()._eps_flash_btn.enabled
+  for allowed, want in ((False, BigDialog), (True, EpsFlashLayoutMici)):
+    monkeypatch.setattr(developer, "page_allowed", lambda allowed=allowed: allowed)
+    developer.open_eps_flash()
+    assert isinstance(pushed[-1], want)
+  drawn = helpers.Drawn(monkeypatch)
+  render(pushed[0])
+  assert drawn.wrong(lambda: render(pushed[0]), list(developer.PARK_FIRST), (0, 0, 536, 240)) == []
+
+
+def test_the_home_alerts_fit_and_open_the_page(gui, params, monkeypatch):
+  from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts import offroad_alerts
+  opened = []
+  monkeypatch.setattr(offroad_alerts, "open_eps_flash", lambda: opened.append(1))
+  layout = offroad_alerts.MiciOffroadAlertsSP()
+  for key, extra in (("Offroad_EpsUnfinished", "may be"), ("Offroad_EpsUpdate", "V6")):
+    set_offroad_alert(key, True, extra)
+  layout._refresh({a.key: params.get(a.key) for a in layout.sorted_alerts} | {"UpdateAvailable": False, "UpdaterNewDescription": None})
+  items = {i.alert_data.key: i for i in layout.alert_items}
+  drawn = helpers.Drawn(monkeypatch)
+  import raylib_nb as rl
+  for key, says in (("Offroad_EpsUnfinished", "Power steering may be off"), ("Offroad_EpsUpdate", "V6 can be installed")):
+    w = items[key]
+    assert says in w.alert_data.text and w.is_visible
+
+    def draw(w=w):
+      w.render(rl.Rectangle(0, 0, w.rect.width, w.rect.height))
+    draw()
+    assert drawn.wrong(draw, w.alert_data.text.split(". ", 1), (0, 0, w.rect.width, w.rect.height)) == []
+    w._click_callback()
+  assert len(opened) == 2
 
 
 @pytest.mark.parametrize("name", ["backup_compare_failed", "backed_up"])
@@ -148,7 +268,7 @@ def test_the_page_holds_offroad_and_the_screen_while_on_the_stack(gui, params):
       time.sleep(0.01)
     assert eps_page_holds(params.get("EpsFlashPage"), time.monotonic())
     # a slider over the page keeps the hold: the page is still on the stack
-    gui_app.push_widget(eps_flash.BigConfirmationDialog("slide", eps_flash._warning_icon(), lambda: None, red=True))
+    gui_app.push_widget(eps_flash.BigConfirmationDialog("slide", eps_flash.icon(eps_flash.view.WARN), lambda: None, red=True))
     layout._ctl.tick()
     assert layout._ctl.holding and device.interactive_timeout == SCREEN_TIMEOUT_S
     gui_app.pop_widget()
@@ -177,7 +297,7 @@ def test_a_dead_flasher_is_named(gui, params, st, want):
   layout._ctl.opened -= 60
   layout._ctl.last = -1e9
   render(layout)
-  assert (layout._card.card.title, layout._card.card.detail) == (want[0].lower(), want[1])
+  assert layout.said.title == want[0].lower() and layout._card.is_visible and not any(b.is_visible for b in layout._buttons.values())
 
 
 def test_the_entry_opens_offroad_or_parked(gui, params):
@@ -224,24 +344,6 @@ def test_a_running_job_restarts_the_screen_timeout(gui, params):
   layout._ctl.tick()
 
 
-def test_every_card_text_fits_the_card(gui, params):
-  # the owner's rule: every text fits on the mici, nothing scrolls or is cut. The header and the step line are one
-  # line each; the detail is a sentence that wraps into what is left of the card (detail_lines)
-  from openpilot.selfdrive.ui.sunnypilot.mici.layouts import eps_flash
-  from openpilot.sunnypilot.system.eps_flash import view
-  from openpilot.system.ui.lib.application import FontWeight, gui_app
-  from openpilot.system.ui.lib.text_measure import measure_text_cached
-  from openpilot.system.ui.lib.wrap_text import wrap_text
-  room = eps_flash.CARD_W - 2 * eps_flash.GuideCard.PAD_X
-  head, body = gui_app.font(FontWeight.DISPLAY), gui_app.font(FontWeight.ROMAN)
-  for name, st in STATES.items():
-    c = view.card(st)
-    assert measure_text_cached(head, c.title, eps_flash.HEADER_FONT).x <= room, (name, c.title)
-    assert measure_text_cached(body, c.sub, eps_flash.TEXT_FONT).x <= room, (name, c.sub)
-    lines = wrap_text(body, c.detail, eps_flash.TEXT_FONT, room) if c.detail else []
-    assert len(lines) <= eps_flash.detail_lines(c), (name, lines)
-
-
 def test_the_lock_alert_fits_the_drive_screen(gui, params):
   from openpilot.selfdrive.selfdrived.events import ET
   from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
@@ -257,35 +359,22 @@ def test_the_lock_alert_fits_the_drive_screen(gui, params):
 def test_the_owners_screen_reads_as_sentences(gui, params):
   from openpilot.sunnypilot.system.eps_flash import view
   assert view.card(STATES["angle_update_low_unrested"]) == \
-    view.Card("low battery", "V5, update to V5.1", None, "Battery 11.4 V, needs 11.5 V. Charge the battery.", "warn")
+    ("low battery", "Battery 11.4 V, needs 11.5 V. Charge the battery.")
   # never held: the update is offered at once, the card advises the rest that gets the EPS ready
   assert view.card(STATES["angle_update_unrested"]) == \
-    view.Card("engine off", "V5, update to V5.1", None, "Press START once for ignition off. Wait 4 min.")
+    ("engine off", "Press START once for ignition off. Wait 4 min.")
   assert ("update", True) in view.buttons(STATES["angle_update_unrested"])
   assert view.card(STATES["angle_update_car_off"]) == \
-    view.Card("engine off", "V5, update to V5.1", 37 / 240, "3:23 left. Keep the engine off.", "busy")
+    ("engine off", "3:23 left. Keep the engine off.")
   assert view.card(STATES["angle_update_car_off_low"]).detail == "3:23 left. Charge the battery."
   ready = {**STATES["angle_update_unrested"], "car": {**STATES["angle_update_unrested"]["car"], "rested": True}}
-  assert view.card(ready) == view.Card("angle firmware", "V5, update to V5.1", None, "Tap update. About 1 min.")
+  assert view.card(ready) == ("angle firmware", "About 90 seconds. Stay parked and keep the ignition on.")
   refused = {**STATES["angle_update_unrested"], "state": "failed", "action": "update",
              "result": {"reason": "programming", "hint": "cycle"}}
-  assert view.card(refused).title == "eps not ready"
+  assert view.card(refused).title == "EPS not ready"
   off = {**refused, "car": {**refused["car"], "ignition": False, "engine_off_s": 60.0, "rest_s": 240.0}}
-  assert view.card(off) == view.Card("eps not ready", "", 0.25, "3:00 left. Keep the engine off.", "busy")
+  assert view.card(off) == ("EPS not ready", "3:00 left. Keep the engine off.")
   due = {**off, "car": {**off["car"], "engine_off_s": 250.0}}
-  assert view.card(due) == view.Card("eps not ready", "", None, "Press START twice, no brake.")
+  assert view.card(due) == ("EPS not ready", "Press START twice, no brake.")
   back = {**refused, "car": {**refused["car"], "rested": True}}
-  assert view.card(back) == view.Card("eps not ready", "", None, "Ready now: try again.")
-
-
-def test_the_card_labels_get_room_to_draw(gui, params):
-  # the labels start empty, and a label sizes itself from its text when made: without a rect at render they
-  # stayed 0 px tall and the card showed only its bar (seen in the app 2026-12-15, every test still green)
-  from openpilot.selfdrive.ui.sunnypilot.mici.layouts.eps_flash import EpsFlashLayoutMici
-  layout = EpsFlashLayoutMici(status_source=lambda: STATES["guide_install"], send=lambda _: None)
-  layout._ctl.last = -1e9
-  render(layout)
-  render(layout)
-  card = layout._card
-  for label in (card.header, card.sub, card.detail):
-    assert label.rect.height > 0 and label.rect.width > 0, label.text
+  assert view.card(back) == ("EPS not ready", "Ready now: try again.")

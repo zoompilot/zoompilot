@@ -1,3 +1,4 @@
+import time
 import raylib_nb as rl
 from enum import IntEnum
 import openpilot.cereal.messaging as messaging
@@ -14,6 +15,8 @@ from openpilot.selfdrive.ui.body.layouts.onroad import BodyLayout
 if gui_app.sunnypilot_ui():
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.settings import SettingsLayoutSP as SettingsLayout
   from openpilot.selfdrive.ui.sunnypilot.layouts.home import HomeLayoutSP as HomeLayout
+
+from openpilot.sunnypilot.system.eps_flash.page import offroad_page_holds
 
 
 class MainState(IntEnum):
@@ -82,7 +85,9 @@ class MainLayout(Widget):
     if ui_state.started != self._prev_onroad:
       self._prev_onroad = ui_state.started
 
-      self._set_mode_for_state()
+      # zoompilot: the EPS page takes a parked car offroad itself; going home would close it
+      if ui_state.started or not offroad_page_holds(ui_state.params, time.monotonic()):
+        self._set_mode_for_state()
 
   def _set_mode_for_state(self):
     # Don't go onroad if body, home is onroad

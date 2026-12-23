@@ -360,6 +360,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // Accelerators: what runs the large model. See sunnypilot/jetlink_adapter/.
     {"AcceleratorProgress", {CLEAR_ON_MANAGER_START, JSON}},
     {"Offroad_AcceleratorUnavailable", {CLEAR_ON_MANAGER_START, JSON}},
+    {"Offroad_EpsUnfinished", {CLEAR_ON_MANAGER_START, JSON}},
+    {"Offroad_EpsUpdate", {CLEAR_ON_MANAGER_START, JSON}},
     // a comma that has seen a chestnut downloads its big model through the model manager (models/manager.py)
     {"ChestnutSeen", {PERSISTENT, BOOL}},
     {"Offroad_ChestnutModelDownloading", {CLEAR_ON_MANAGER_START, JSON}},
