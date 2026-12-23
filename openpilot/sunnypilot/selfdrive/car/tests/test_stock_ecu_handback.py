@@ -155,7 +155,7 @@ def _server(request_id=1):
 
 def _step(server, state=StockEcuState.STARTING, enabled=False):
   cc_sp = structs.CarControlSP()
-  server.update(enabled, state, cc_sp)
+  server.update(enabled, state, cc_sp, cruise_clear=True)
   return cc_sp
 
 

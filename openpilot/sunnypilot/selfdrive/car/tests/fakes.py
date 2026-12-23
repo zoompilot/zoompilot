@@ -19,7 +19,7 @@ class FakeControls(dict):
                      selfdriveStateSP=SimpleNamespace(mads=structs.ModularAssistiveDrivingSystem(),
                                                       zoompilot=SimpleNamespace(handBackId=0, controlsLive=False)),
                      carControl=structs.CarControl(), carControlSP=structs.CarControlSP(),
-                     carStateSP=SimpleNamespace(zoompilot=SimpleNamespace(stockEcu="notNeeded")))
+                     carStateSP=SimpleNamespace(zoompilot=SimpleNamespace(stockEcu="notNeeded", stockCruiseClear=True)))
     self.clock = clock
     self.params = params
     self.valid = dict.fromkeys(self, True)

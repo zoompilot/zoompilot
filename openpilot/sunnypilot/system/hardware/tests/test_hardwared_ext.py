@@ -13,11 +13,11 @@ from opendbc.car import structs
 from opendbc.sunnypilot.car.stock_ecu import StockEcuState as ECU
 from openpilot.cereal import custom, log
 from openpilot.common.params import ParamKeyFlag
+from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from openpilot.sunnypilot.mads.tests.mads_harness import car_state, make_mads
 from openpilot.sunnypilot.selfdrive.car.card_ext import CardExt
-from openpilot.sunnypilot.selfdrive.car.cruise_arbiter import CruiseArbiter
 from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import HANDBACK_WAIT_T, REQUEST_KEY, RESULT_KEY, HandBackLock, StockEcuHandBackGate
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeClock, FakeControls, FakeParams, answer
 from openpilot.sunnypilot.system.hardware import hardwared_ext
@@ -211,10 +211,11 @@ class TestHandBackTransitions:
     self.sp.zoompilot.controlsLive = True
     self.hw = HardwaredExt(self.params, self.sm)
     self.hw.handback.now = self.clock
-    cp, cp_sp = structs.CarParams(), structs.CarParamsSP()
-    helper = SimpleNamespace(cruise_arbiter=CruiseArbiter(cp, cp_sp))
-    ci = SimpleNamespace(CC=SimpleNamespace(stock_ecu_silenced=True), CS=structs.CarState())
-    self.card = CardExt(cp, cp_sp, self.params, self.sm, helper, ci)
+    self.sm['carStateSP'] = custom.CarStateSP.new_message()
+    self.sm['longitudinalPlanSP'] = custom.LongitudinalPlanSP.new_message()
+    cp, cp_sp = structs.CarParams(pcmCruise=True), structs.CarParamsSP()
+    ci = SimpleNamespace(CC=SimpleNamespace(stock_ecu_silenced=True), CS=structs.CarState(canValid=True))
+    self.card = CardExt(cp, cp_sp, self.params, self.sm, VCruiseHelper(cp, cp_sp), ci)
     self.card.handback.now = self.clock
 
   def axes(self, longitudinal=False, lateral=False, paused=False):
@@ -224,7 +225,8 @@ class TestHandBackTransitions:
     self.sp.zoompilot.handBackId = 0 if longitudinal or self.sp.mads.enabled else self.hw.handback.request_id
 
   def apply(self, state=ECU.READY):
-    self.card.controller.stock_ecu_state = self.sm['carStateSP'].zoompilot.stockEcu = state
+    self.card.controller.stock_ecu_state = state
+    self.card.update_v_cruise_post(self.card.car_state, self.sm['carStateSP'])
     self.card.update_params()
     cc_sp = structs.CarControlSP()
     cc_sp.mads.enabled, cc_sp.mads.active = self.sp.mads.enabled, self.sp.mads.active
@@ -253,6 +255,95 @@ class TestHandBackTransitions:
     self.params.put_bool('OffroadModeRequested', False)
     self.hw.update(False)
     assert not self.params.get_bool('OffroadMode') and self.params.cleared == [ParamKeyFlag.CLEAR_ON_ONROAD_TRANSITION]
+
+  @pytest.mark.parametrize('state', [ECU.NOT_NEEDED, ECU.READY, ECU.STOCK_CRUISE_ON])
+  def test_cancel_precedes_stock_disengagement(self, state):
+    self.card.controller.stock_ecu_silenced = state != ECU.NOT_NEEDED
+    self.axes(longitudinal=True)
+    self.hw.update(True)
+    self.clock.t = 37.43
+    self.hw.update(True)  # still engaged on the last poll before CANCEL
+    self.clock.t = 37.481  # selfdrived is off, the car has not answered yet
+    self.axes()
+    cs = self.card.car_state
+    cs.cruiseState.available = True
+    cs.cruiseState.enabled = state != ECU.STOCK_CRUISE_ON  # suppressed before takeover
+    asserted = self.apply(state)
+    self.clock.t = 37.5305
+    self.hw.update(True)
+    assert not self.params.get_bool('OffroadMode') and self.params.get_bool('OffroadModeRequested')
+    assert not asserted and self.params.get(RESULT_KEY) is None
+    self.clock.t = 37.5811
+    cs.cruiseState.enabled = False
+    if state == ECU.NOT_NEEDED:
+      assert not self.apply(state)
+    else:
+      assert self.apply(ECU.READY)
+      assert self.apply(ECU.RESTORED)
+    self.hw.update(True)
+    assert self.params.get_bool('OffroadMode')
+
+  @pytest.mark.parametrize('fault', ['reengaged', 'invalid', 'delayed', 'missing'])
+  def test_recheck_stock_cruise_at_commit(self, fault):
+    self.card.controller.stock_ecu_silenced = False
+    self.params.put_bool('OnroadCycleRequested', True)
+    self.hw.update(True, eps_page=True)
+    self.axes()
+    assert not self.apply() and self.params.get(RESULT_KEY)['outcome'] == 'notNeeded'
+    if fault == 'reengaged':
+      self.card.car_state.cruiseState.enabled = True
+    elif fault == 'invalid':
+      self.card.car_state.canValid = False
+    elif fault == 'delayed':
+      self.sm.delayed.add('carStateSP')
+    else:
+      self.sm.alive['carStateSP'] = False
+    assert not self.apply()
+    for self.clock.t in (0.1, HANDBACK_WAIT_T + 1):
+      assert not self.hw.update(True, eps_page=True)
+      assert not self.hw.eps_page_held and not self.params.get_bool('OffroadMode') and not self.params.cleared
+    assert not self.params.get_bool('OffroadModeRequested') and not self.params.get_bool('OnroadCycleRequested')
+
+  def test_invalid_can_cannot_start_restore_but_does_not_interrupt_one(self):
+    self.hw.update(True)
+    self.axes()
+    self.card.car_state.canValid = False
+    assert not self.apply()
+    self.card.car_state.canValid = True
+    assert self.apply()
+    self.card.car_state.canValid = False
+    assert self.apply(ECU.RESTORING)
+    self.hw.update(True)
+    assert not self.params.get_bool('OffroadMode')
+    self.card.car_state.canValid = True
+    assert self.apply(ECU.RESTORED)
+    self.hw.update(True)
+    assert self.params.get_bool('OffroadMode')
+
+  def test_passive_car_reporting_cruise_is_not_unavailable(self):
+    self.hw.update(True)
+    self.axes()
+    self.sm.alive['carOutput'] = self.sp.zoompilot.controlsLive = False
+    self.params.put_bool('ControlsReady', False)
+    self.card.car_state.cruiseState.enabled = True
+    self.card.update_v_cruise_post(self.card.car_state, self.sm['carStateSP'])
+    self.clock.t = HANDBACK_WAIT_T + 1
+    self.hw.update(True)
+    assert not self.params.get_bool('OffroadMode') and not self.params.get_bool('OffroadModeRequested')
+
+  @pytest.mark.parametrize('intent', ['DoShutdown', 'DoReboot', 'DoUninstall'])
+  def test_mandatory_restoration_does_not_release_normal_stop(self, intent):
+    self.hw.update(True)
+    self.axes()
+    self.card.car_state.cruiseState.enabled = True
+    assert not self.apply()
+    self.params.put_bool(intent, True)
+    manager = StockEcuHandBackGate(self.params, self.sm, self.clock)
+    assert not manager.ready(True, mandatory=True)
+    assert self.apply() and self.apply(ECU.RESTORED)
+    assert manager.ready(True, mandatory=True)
+    self.hw.update(True)
+    assert not self.params.get_bool('OffroadMode')
 
   @pytest.mark.parametrize('parked', [True, False])
   def test_no_reentry_between_answer_and_stop(self, parked):

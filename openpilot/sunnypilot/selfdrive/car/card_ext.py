@@ -96,6 +96,7 @@ class CardExt:
     # brand-specific is read here. The hand-back server answers the lifecycle's requests off it.
     self.controller = CI.CC
     self.car_state = CI.CS
+    self.pcm_cruise = CP.pcmCruise and not CP.notCar
     self.handback = StockEcuHandBackServer(params, sm)
     # A controller racing the stock radar's frames (`radar_race`) has the panda measure where the receiver reads
     # them. Built before card signals pandad, which hands the panda the read an earlier drive measured.
@@ -111,7 +112,9 @@ class CardExt:
     # whether ICBM drives the set speed: card's call, read by every other process
     CS_SP.zoompilot.icbmActivation = helper.icbm_latch.activation
     # the driver's view of the stock ECU, for the engage-press alert (stockEcuNotReady)
-    CS_SP.zoompilot.stockEcu = str(self.stock_ecu_state)
+    state = self.stock_ecu_state
+    CS_SP.zoompilot.stockEcu = str(state)
+    CS_SP.zoompilot.stockCruiseClear = self._stock_cruise_clear(CS, state)
     # and whether that is the radar race waiting for its read, which has its own wording
     CS_SP.zoompilot.raceRead = self.race_read.state
     # why the radar race was lost, on the brands whose carstate races (logged for zoomlink's fault snapshot)
@@ -131,14 +134,20 @@ class CardExt:
   def stock_ecu_state(self) -> StockEcuState:
     return getattr(self.controller, "stock_ecu_state", StockEcuState.NOT_NEEDED)
 
+  def _stock_cruise_clear(self, CS, state: StockEcuState) -> bool:
+    # CANCEL can disable selfdrived before the PCM responds. Before takeover the public
+    # cruise flag can also be suppressed while the ECU still reports a stock engagement.
+    return CS.canValid and not (self.pcm_cruise and CS.cruiseState.enabled) and state != StockEcuState.STOCK_CRUISE_ON
+
   def controls_update(self, CS, CC, CC_SP: structs.CarControlSP) -> structs.CarControlSP:
     """Runs just before CI.apply on the converted CarControlSP struct, which it may edit."""
     self.v_cruise_helper.cruise_arbiter.gate_send_button(CC_SP)
     self.race_read.update(CC_SP)
     # a state that silences nothing (stock_ecu.py) leaves no stock ECU to hand back
     silenced = getattr(self.controller, "stock_ecu_silenced", True)
-    self.handback.update(CC.enabled or CC.latActive or CC.longActive,
-                         self.stock_ecu_state if silenced else StockEcuState.NOT_NEEDED, CC_SP)
+    state = self.stock_ecu_state
+    self.handback.update(CC.enabled or CC.latActive or CC.longActive, state if silenced else StockEcuState.NOT_NEEDED, CC_SP,
+                         cruise_clear=self._stock_cruise_clear(CS, state))
     return CC_SP
 
   def update_params(self) -> None:

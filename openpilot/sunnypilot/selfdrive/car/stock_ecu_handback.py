@@ -55,6 +55,10 @@ def read_record(params: Params, key: str) -> dict | None:
   return rec if isinstance(rec, dict) and type(rec.get("id")) is int and 0 < rec["id"] < 2**64 else None
 
 
+def _manager_stopping(params: Params) -> bool:
+  return any(params.get_bool(k) for k in ("DoShutdown", "DoReboot", "DoUninstall"))
+
+
 class HandBackLock:
   """selfdrived owns both enable edges. Reserve only an already disengaged frame."""
 
@@ -69,7 +73,7 @@ class HandBackLock:
     # A departing owner can remove the request manager joined. Keep entry closed
     # through the gap until manager re-asks or withdraws too.
     if record is None and self.request:
-      if any(params.get_bool(k) for k in ("DoShutdown", "DoReboot", "DoUninstall")):
+      if _manager_stopping(params):
         return
       self.withdrawn_at = int(self.now() * 1e9)
     self.request = record["id"] if record else 0
@@ -169,7 +173,11 @@ class StockEcuHandBackGate:
         self.requested_ts = now
         return False
 
-    granted = locked(sm, self.request_id, now)
+    # A settled answer can outlive the idle frame that produced it. Hardwared must
+    # still see cruise off at commit, even when manager joined the same request.
+    car_fresh = fresh(sm, "carStateSP", now)
+    cruise_clear = mandatory or (car_fresh and sm["carStateSP"].zoompilot.stockCruiseClear)
+    granted = cruise_clear and locked(sm, self.request_id, now)
     result = read_record(self.params, RESULT_KEY)
     outcome = result.get("outcome") if result is not None and result["id"] == self.request_id else None
     if granted:
@@ -194,7 +202,7 @@ class StockEcuHandBackGate:
         return False
       # A paused state can outlive a dead card. Require the independent witness
       # as well as our own silence, not merely a missing engagement stream.
-      dead = unavailable and ss_fresh and sp_fresh and not sp.zoompilot.controlsLive
+      dead = unavailable and ss_fresh and sp_fresh and not sp.zoompilot.controlsLive and (not car_fresh or cruise_clear)
       # A passive or still initializing car has no CI.apply loop to answer.
       if dead or (granted and not self.params.get_bool("ControlsReady")) or mandatory:
         cloudlog.error(f"stock ECU hand-back {self.request_id} unanswered, ending onroad")
@@ -225,6 +233,7 @@ class StockEcuHandBackServer:
     self.sm = sm
     self.now = now
     self.request: dict | None = None
+    self.mandatory_id: int | None = None
     self.started: int | None = None  # id whose assert is being held
     self.answered: tuple[int, StockEcuState] | None = None
     # Answered restored: the consumer ends the onroad state on that answer, and manager clears the
@@ -234,7 +243,10 @@ class StockEcuHandBackServer:
 
   def update_params(self) -> None:
     # rides card's 10 Hz params thread
-    self.request = read_record(self.params, REQUEST_KEY)
+    request = read_record(self.params, REQUEST_KEY)
+    # Manager must still get ordered restoration even if the PCM never clears.
+    self.mandatory_id = request["id"] if request and _manager_stopping(self.params) else None
+    self.request = request
 
   def _answer(self, request_id: int, outcome: StockEcuState) -> None:
     if self.answered == (request_id, outcome):
@@ -243,7 +255,7 @@ class StockEcuHandBackServer:
     self.answered = (request_id, outcome)
     (cloudlog.error if outcome == StockEcuState.FAILED else cloudlog.warning)(f"stock ECU hand-back {request_id} answered {outcome}")
 
-  def update(self, enabled: bool, state: StockEcuState, CC_SP) -> None:
+  def update(self, enabled: bool, state: StockEcuState, CC_SP, *, cruise_clear: bool) -> None:
     """Runs at 100 Hz before CI.apply with the controller's stock ECU state. CC_SP is rebuilt
     every frame, so the assert is re-applied here; the session manager treats a dropped assert
     as a withdrawal."""
@@ -255,7 +267,8 @@ class StockEcuHandBackServer:
     request_id = request["id"]
     if self.started != request_id or state == StockEcuState.NOT_NEEDED:
       t = self.now()
-      if (enabled or CC_SP.mads.enabled or not locked(self.sm, request_id, t) or
+      if (enabled or CC_SP.mads.enabled or (not cruise_clear and self.mandatory_id != request_id) or
+          not locked(self.sm, request_id, t) or
           not fresh(self.sm, "carControl", t) or not fresh(self.sm, "carControlSP", t)):
         CC_SP.stockEcuHandBack = self.started is not None or self.restored
         return

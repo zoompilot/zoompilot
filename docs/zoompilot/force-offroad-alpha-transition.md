@@ -119,6 +119,11 @@ car, running to the end once started) and answers restored, failed or notNeeded 
   counts: it can resume without another press. Once both axes are off, selfdrived refuses
   new engagements for the request, including while card answers notNeeded and until the stop
   or withdrawal. A matching answer alone is not permission to stop.
+- Force Offroad, an onroad cycle and an offroad page also wait for the car to confirm
+  cruise is off, both before hand-back and before the stop. Pressing CANCEL can precede
+  that confirmation; leaving cruise main on is fine. A missing confirmation on a live
+  system follows the same cancellation rule below. Manager's mandatory stops still
+  require ordered restoration without waiting for a separate stock cruise confirmation.
 - No answer for 15 s: a missing control chain (seen by both the consumer and selfdrived)
   or a disengaged session without a control loop can still stop. A live restoration keeps
   running. With uncertain state on a live system, Force Offroad and cycle requests are
