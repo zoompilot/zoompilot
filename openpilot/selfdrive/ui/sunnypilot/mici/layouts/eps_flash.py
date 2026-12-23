@@ -190,7 +190,11 @@ class EpsFlashLayoutMici(NavScroller):
       b.set_visible(lambda a=a: a in self._shown)
       b.set_enabled(lambda a=a: self._shown.get(a, False))
       self._buttons[a] = b
-    self._scroller.add_widgets([self._card, self._steps, *self._buttons.values(), self._note])
+    # V6 is the one update with something to read first: on the way to its button
+    self._v6 = [TextBlock(*t) for t in view.V6_TEXT]
+    for t in self._v6:
+      t.set_visible(lambda: bool(view.v6_text(self._ctl.status)))
+    self._scroller.add_widgets([self._card, self._steps, *self._v6, *self._buttons.values(), self._note])
     self._apply()
 
   def show_event(self):

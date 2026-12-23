@@ -439,7 +439,7 @@ class Daemon:
     self.last_cmd_id = None
     self.result: dict | None = None
     self.action: str | None = None
-    self.rom: str | None = None       # "R": the command asked for V6 ({"cmd": "update", "rom": "R"}); never on the page
+    self.rom: str | None = None       # "R": the command asked for V6 ({"cmd": "update", "rom": "R"})
     self.build: int | None = None     # the command named a release by its build (session.COMMANDED); never on the page
     self.bad_ask: str | None = None   # why the command names no image a car may get: refused before any frame
     self.error: str | None = None

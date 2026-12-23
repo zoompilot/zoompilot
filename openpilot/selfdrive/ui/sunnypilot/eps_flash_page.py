@@ -28,6 +28,8 @@ PAGE = "EpsFlashPage"
 HEARTBEAT_S = 0.5
 SCREEN_TIMEOUT_S = 30 * 60     # no kick back to home while the page is open; restarted while a job runs
 REFRESH_S = 0.5
+# a button that is no command of its own: what cmd.py update --rom R sends
+COMMANDS = {"update_v6": {"cmd": "update", "rom": "R"}}
 _ids = itertools.count(int(time.monotonic() * 1000))
 
 
@@ -96,7 +98,7 @@ class EpsFlashController:
 
   def command(self, cmd: str, parked: bool = False):
     """parked: the driver confirmed the page's question (view.ask_parked), for this one operation."""
-    self._send({"cmd": cmd, "id": next(_ids), **stamp(), **({"parked": True} if parked else {})})
+    self._send({**COMMANDS.get(cmd, {"cmd": cmd}), "id": next(_ids), **stamp(), **({"parked": True} if parked else {})})
 
   def poll(self) -> bool:
     """Read EpsFlashStatus at most every REFRESH_S; True when it was read."""

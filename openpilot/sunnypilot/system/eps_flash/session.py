@@ -1043,6 +1043,27 @@ def closed(j: dict | None) -> bool:
   return any(n >= 2 for a, n in marks.get("refused", {}).items() if a in counted(j)) if RETRY_MARKED else bool(marks.get("locked"))
 
 
+def v6_on_page(identity: dict) -> bool:
+  """Whether the page speaks of V6: the unit runs V5.2, and the owner's file names the very image this software pins."""
+  return trusted(identity) and identity.get("result_sha256") == V6_BASE_SHA256 and not R.V6_RELEASED and R.v6_refusal(V6_RESULT_SHA256) is None
+
+
+def v6_problem(held: str, store: Store, patches: list, hardware: bool) -> str | None:
+  """What run_flash would refuse a V6 update for, as far as it is known without the EPS: a word for the page (view.V6_WHY), or None.
+  Only the button: run_flash asks all of it again."""
+  if store.restore_entry() is None:
+    return "backup"
+  if (why := V6R.old_record_problem(store) or V6R.memory_problem(store)) is not None:
+    return "refused" if "refused" in why else "memory"
+  if V6R.start_problem(store, held) is not None or closed(store.journal()):
+    return "record"
+  if worn(store) & update_blocks(patches, held, v6_pin()):
+    return "worn"
+  if qualified_set(store)[0] is None:
+    return "set"
+  return None if usable_patch(patches, STOCK_SHA256, hardware, store, held, "R")[0] is not None else "image"
+
+
 def offers(identity: dict | None, store: Store, patches: list, hardware: bool, locked_out: bool = False) -> dict:
   """Which actions the page offers, and why the others are not. Pure: no CAN. locked_out: angle mode is locked."""
   out = {"backup": False, "flash": False, "update": False, "restore": False, "resume": False, "check": False, "why": {}}
@@ -1110,6 +1131,9 @@ def offers(identity: dict | None, store: Store, patches: list, hardware: bool, l
       out["update_erases"] = [f"0x{a:05X}" for a in sorted(need)]
       out["update_to"] = cand[1].get("build")
       out["patch"] = {k: cand[1].get(k) for k in ("name", "build", "cal_id", "result_sha256", "result_f188", "test_only")}
+    if v6_on_page(identity) and not out["check"] and out["blocked"] is None:
+      out["v6_why"] = v6_problem(identity["result_sha256"], store, patches, hardware)
+      out["v6"] = out["v6_why"] is None
     return out
   if identity.get("f188") != STOCK_F188:
     # another application of this EPS: its number alone says that no image of ours is on it, so there is nothing to compare

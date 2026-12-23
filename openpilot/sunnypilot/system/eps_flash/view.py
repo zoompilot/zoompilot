@@ -30,6 +30,7 @@ TITLES = {
   "check": "check eps",
   "install": "install angle firmware",
   "update": "update",
+  "update_v6": "update to V6",
   "finish": "finish install",
   "restore_stock": "restore stock",
   "stop": "stop",
@@ -38,7 +39,7 @@ TITLES = {
 ACTIONS = tuple(TITLES)
 
 # the one confirmation of an erasing action: the mici slider
-SLIDER = {"install": "slide to install", "update": "slide to update", "restore_stock": "slide to restore",
+SLIDER = {"install": "slide to install", "update": "slide to update", "update_v6": "slide to\nupdate to V6", "restore_stock": "slide to restore",
           "finish": "slide to install", "check": "slide to check"}
 # the same confirmation on the tizi, which has no slider: a dialog with the action as its red button
 _ERASE = "The EPS is erased and rewritten. Keep the ignition on until it is done."
@@ -47,6 +48,18 @@ CONFIRM = {"install": f"Install the angle firmware? {_ERASE}", "update": f"Updat
            "finish": "Finish the install? The EPS is written again. Keep the ignition on until it is done.",
            "check": "Check the EPS? Park the car. Do not start the engine or move the car: steering assist is off for about " +
                     "10 seconds. Nothing is erased."}
+
+# V6 (session.v6_problem): what to know before the slider, as (header, text), and why there is no button
+V6_TEXT = (("before V6", 'No power steering until it says "Updated". Do not touch the wheel, the ignition or the comma.'),
+           ("the risk", "One part of the EPS memory was never erased on any car. Worst case: no power steering until the EPS is replaced."))
+CONFIRM["update_v6"] = " ".join(["Update to V6?", *(t for _, t in V6_TEXT)])
+V6_WHY = {"backup": "no stock backup here.",
+          "refused": "this EPS refused an erase before.",
+          "memory": "the record of its erases is damaged.",
+          "record": "no clean V5.2 install on record. Restore stock first.",
+          "worn": "a part has reached its erase limit.",
+          "set": "its backup has no assist set that V6 is made for.",
+          "image": "this comma lacks the V6 image."}
 
 # on the card with the check button (the mici's slider has no room for more)
 BACKUP_FIRST = "Back up this EPS: the read shows what it holds."
@@ -200,6 +213,8 @@ def angle_line(st: dict) -> str:
     to = o.get("update_to")
     to = release_name(patch.get("result_sha256"), to, patch.get("cal_id")) or (f"{to:02X}" if isinstance(to, int) else None)
     line = short(f"{line}, update to {to}" if to else f"{line}, update available")
+  elif o.get("v6"):
+    line = f"{line}, update to V6"
   return line
 
 
@@ -434,6 +449,8 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
       now = release_name(_ident(st).get("result_sha256"), _ident(st).get("build"), _ident(st).get("cal_id"))
       line = f"{part} refused: tap update. A restore could leave the car without power steering."
       return f"{now} firmware" if now else "Angle firmware", line if _update_first(st) else _warning(part, closed(st.get("journal")))
+    if o.get("v6_why") in V6_WHY:
+      return "Angle firmware", f"{angle_line(st)}. No V6: {V6_WHY[o['v6_why']]}"
     return "Angle firmware", gate or ("V5.2, installed by command. Its update is held back." if o.get("update_held") else angle_line(st))
   if fw == "stock" and blocked in REASONS:
     return "Unknown firmware", _found(st, blocked)           # why there is no install: before what the backup needs
@@ -527,6 +544,8 @@ def buttons(st: dict | None) -> list[tuple[str, bool]]:
   elif fw == "angle":
     if o.get("update"):
       out.append(("update", ready_erase))
+    if o.get("v6"):
+      out.append(("update_v6", ready_erase))
     if o.get("restore"):
       out.append(("restore_stock", ready_erase))        # where not, the card says why (_no_restore)
   elif fw == "unfinished":
@@ -538,6 +557,11 @@ def buttons(st: dict | None) -> list[tuple[str, bool]]:
     # after one of our flashes the unit answers nothing (it hangs or resets itself): restored through its boot
     out.append(("restore_stock", ready_erase))
   return out + log
+
+
+def v6_text(st: dict | None) -> tuple:
+  """V6_TEXT while its button is there: the mici's slider has no room for it."""
+  return V6_TEXT if any(a == "update_v6" for a, _ in buttons(st)) else ()
 
 
 def log_lines(st: dict | None) -> list[str]:
@@ -681,7 +705,8 @@ def _angle_update(st: dict) -> Card | None:
   """An angle unit with a newer release: the same rest as the install, without its step line. The battery
   comes first: charging it also keeps the comma up through the rest."""
   car = st.get("car")
-  if not car or firmware(st) != "angle" or not (st.get("offers") or {}).get("update") or st.get("key_refused") or \
+  v6 = bool((st.get("offers") or {}).get("v6"))
+  if not car or firmware(st) != "angle" or not (v6 or (st.get("offers") or {}).get("update")) or st.get("key_refused") or \
      (st.get("offers") or {}).get("check") or _marked(st):
     return None
   gates = st.get("gates_erase") or []
@@ -692,9 +717,10 @@ def _angle_update(st: dict) -> Card | None:
   if any(not g.startswith("ignition off") for g in gates):
     return None             # the status card says what
   if _rest_unknown(st, car):
-    return Card("update", line, None, _parked(car, "update"))
+    return Card("update", line, None, _parked(car, "update to V6" if v6 else "update"))
   rest = rest_card(st, car, steps=False)
-  return rest._replace(sub=line) if rest is not None else Card("angle firmware", line, None, "Tap update. About 1 min.")
+  return rest._replace(sub=line) if rest is not None else \
+    Card("angle firmware", line, None, "Read on, then tap update to V6." if v6 else "Tap update. About 1 min.")
 
 
 def not_ready_card(st: dict) -> Card | None:

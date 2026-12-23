@@ -12,8 +12,8 @@ V53_RELEASED: the one switch for V5.3 (EPS build 0x15, cal_target_r9g). Flip it 
 the proof suite has passed, the owner has signed the decision file, the for-car build reproduces the frozen image's
 sha256 (session.V53_RESULT_SHA256), and patches/angle_15_r9g.json was made from that car build.
 
-V6 (EPS build 0x16) is one raised image for the owner's test car (D17a). The page never offers it: V6 is taken only by an
-explicit command (eps_flash/cmd.py --rom R) on a V5.2 unit, and only while V6_TEST_FILE holds the sha256 of the very image this
+V6 (EPS build 0x16) is one raised image for the owner's test car (D17a). It is taken only by a command of
+its own (rom R: eps_flash/cmd.py --rom R, or the page's "update to V6") on a V5.2 unit, and only while V6_TEST_FILE holds the sha256 of the very image this
 software pins: the owner's yes is for one image, never for the next one. V6_RELEASED would drop the need for that file; what the
 page would then offer is not decided (D17a K11), so it stays False. Nothing confirmed for V5.3 counts here.
 """

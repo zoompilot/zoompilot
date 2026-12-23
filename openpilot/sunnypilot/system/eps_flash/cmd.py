@@ -4,7 +4,7 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-One EPS flash command from a shell (D11 K7), for what the page has no control for: V6 (--rom R).
+One EPS flash command from a shell (D11 K7), V6 (--rom R) included: the page's "update to V6" sends the same.
 
   PYTHONPATH=/data/openpilot /usr/local/venv/bin/python3 -m openpilot.sunnypilot.system.eps_flash.cmd update --rom R
 
