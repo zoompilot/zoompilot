@@ -43,9 +43,9 @@ class HardwaredExt:
   that follows (powering_off is a startup condition).
   """
 
-  def __init__(self, params: Params) -> None:
+  def __init__(self, params: Params, sm) -> None:
     self.params = params
-    self.handback = StockEcuHandBackGate(params)
+    self.handback = StockEcuHandBackGate(params, sm)
     self.now = time.monotonic
     self.accelerator_off_ts: float | None = None
     self.chestnut_seen = params.get_bool("ChestnutSeen")
@@ -99,6 +99,11 @@ class HardwaredExt:
     # forced offroad and the EPS page each have a way out (exit button, back), so they may hold
     # on a failed hand-back; a cycle has no cancel and proceeds on any answer, like a reboot
     if not self.handback.ready(started, hold_on_failure=enter or eps_enter):
+      if self.handback.expired:
+        if enter:
+          self.params.put_bool("OffroadModeRequested", False, block=True)
+        if cycle:
+          self.params.put_bool("OnroadCycleRequested", False, block=True)
       return False
     if enter:
       cloudlog.warning("entering forced offroad")

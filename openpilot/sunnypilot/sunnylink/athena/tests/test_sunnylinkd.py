@@ -89,7 +89,8 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
   def test_saveParams_blocked_eps_flash_and_test_modes(self):
     on = base64.b64encode(b"1").decode()
     keys = ("EpsFlashCommand", "EpsFlashLock", "EpsFlashPage", "EpsFlashSession", "EpsFlashStatus",
-            "LateralExcitationMode", "LateralManeuverMode")
+            "LateralExcitationMode", "LateralManeuverMode", "IsEngaged", "IsOffroad", "ControlsReady",
+            "StockEcuHandBackRequest", "StockEcuHandBackResult", "StockEcuHandBackFailed")
     p = Params()
     for k in keys:
       p.check_key(k)  # a real param: a misspelt entry would block nothing
@@ -97,14 +98,14 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
     assert self.saved_params == []
 
   def test_saveParams_angle_mode_offroad_only(self):
-    """Refused onroad, engaged or not: IsEngaged misses MADS-only lateral, and the cycle would drop it mid-drive."""
+    """Refused onroad, engaged or not: the engagement snapshot is not an offroad gate."""
     p = Params()
     off, on = base64.b64encode(b"0").decode(), base64.b64encode(b"1").decode()
     sunnylinkd.save_param_from_base64_encoded_string = self.original_save  # ty: ignore[invalid-assignment]
     try:
       p.put_bool("MazdaEpsAngleMode", True, block=True)
       p.put_bool("IsOffroad", False, block=True)
-      for engaged in (True, False):  # False: MADS-only lateral reads as not engaged
+      for engaged in (True, False):
         p.put_bool("IsEngaged", engaged, block=True)
         sunnylinkd.saveParams({"MazdaEpsAngleMode": off})
         assert p.get_bool("MazdaEpsAngleMode") and not p.get_bool("OnroadCycleRequested")

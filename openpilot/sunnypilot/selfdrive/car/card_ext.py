@@ -96,7 +96,7 @@ class CardExt:
     # brand-specific is read here. The hand-back server answers the lifecycle's requests off it.
     self.controller = CI.CC
     self.car_state = CI.CS
-    self.handback = StockEcuHandBackServer(params)
+    self.handback = StockEcuHandBackServer(params, sm)
     # A controller racing the stock radar's frames (`radar_race`) has the panda measure where the receiver reads
     # them. Built before card signals pandad, which hands the panda the read an earlier drive measured.
     self.race_read = RaceRead(CP, params, bool(getattr(CI.CC, "radar_race", False)))
@@ -137,7 +137,8 @@ class CardExt:
     self.race_read.update(CC_SP)
     # a state that silences nothing (stock_ecu.py) leaves no stock ECU to hand back
     silenced = getattr(self.controller, "stock_ecu_silenced", True)
-    self.handback.update(CC.enabled, self.stock_ecu_state if silenced else StockEcuState.NOT_NEEDED, CC_SP)
+    self.handback.update(CC.enabled or CC.latActive or CC.longActive,
+                         self.stock_ecu_state if silenced else StockEcuState.NOT_NEEDED, CC_SP)
     return CC_SP
 
   def update_params(self) -> None:

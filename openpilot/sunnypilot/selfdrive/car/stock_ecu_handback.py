@@ -28,13 +28,14 @@ A stop that can be withdrawn (forced offroad, through its exit button) proceeds 
 restored or notNeeded and stays open on failed: the vehicle keeps neutral replacement traffic
 going and a late recovery still completes it. A stop with no cancel (cycle, reboot, shutdown,
 uninstall) proceeds on any answer, and on failed leaves FAILED_KEY for the next session's
-alert (only an onroad cycle keeps it: manager start and ignition clear it). Either proceeds after HANDBACK_WAIT_T with no answer at all,
-which means no card is alive to give one. Ignition off and power loss cannot be held.
+alert (only an onroad cycle keeps it: manager start and ignition clear it). The no-answer
+bound is not permission to stop live assistance. Ignition off and power loss cannot be held.
 """
 import time
 
 from opendbc.sunnypilot.car.stock_ecu import StockEcuState
 from openpilot.common.params import Params
+from openpilot.common.realtime import DT_CTRL
 from openpilot.common.swaglog import cloudlog
 
 REQUEST_KEY = "StockEcuHandBackRequest"
@@ -42,8 +43,7 @@ RESULT_KEY = "StockEcuHandBackResult"
 # a stop went ahead on a failed hand-back; the session after an onroad cycle tells the driver
 FAILED_KEY = "StockEcuHandBackFailed"
 
-# The producer's own budget is one UDS attempt (10 s) plus the restore window; past this with no
-# answer at all the processes are assumed dead, and the stop goes ahead regardless.
+# Longer than the producer's own budget (10 s plus the restore window).
 HANDBACK_WAIT_T = 15.0
 
 SETTLED = (StockEcuState.RESTORED, StockEcuState.NOT_NEEDED)
@@ -52,17 +52,60 @@ ANSWERS = (*SETTLED, StockEcuState.FAILED)
 
 def read_record(params: Params, key: str) -> dict | None:
   rec = params.get(key)
-  return rec if isinstance(rec, dict) and isinstance(rec.get("id"), int) else None
+  return rec if isinstance(rec, dict) and type(rec.get("id")) is int and 0 < rec["id"] < 2**64 else None
+
+
+class HandBackLock:
+  """selfdrived owns both enable edges. Reserve only an already disengaged frame."""
+
+  def __init__(self, now=time.monotonic) -> None:
+    self.now = now
+    self.request = 0
+    self.granted = 0
+    self.withdrawn_at = 0
+
+  def update_params(self, params: Params) -> None:
+    record = read_record(params, REQUEST_KEY)
+    # A departing owner can remove the request manager joined. Keep entry closed
+    # through the gap until manager re-asks or withdraws too.
+    if record is None and self.request:
+      if any(params.get_bool(k) for k in ("DoShutdown", "DoReboot", "DoUninstall")):
+        return
+      self.withdrawn_at = int(self.now() * 1e9)
+    self.request = record["id"] if record else 0
+
+  def update(self, enabled: bool, sm) -> None:
+    request = self.request
+    if request:
+      self.granted = 0 if enabled else request
+    # Manager clears the record before killing us. Only a subsequent onroad
+    # publication distinguishes a withdrawal from that clear, not a cached True.
+    elif self.granted and sm.valid["deviceState"] and sm["deviceState"].started and sm.logMonoTime["deviceState"] > self.withdrawn_at:
+      self.granted = 0
+
+
+def fresh(sm, service: str, now: float) -> bool:
+  # SubMaster.alive checks receipt. Also reject an old sample delivered just now.
+  return (sm.seen[service] and sm.alive[service] and sm.valid[service] and
+          0 <= int(now * 1e9) - sm.logMonoTime[service] < 10 * DT_CTRL * 1e9)
+
+
+def locked(sm, request_id: int, now: float) -> bool:
+  return (fresh(sm, "selfdriveStateSP", now) and sm["selfdriveStateSP"].zoompilot.handBackId == request_id and
+          not sm["selfdriveStateSP"].mads.enabled and fresh(sm, "selfdriveState", now) and not sm["selfdriveState"].enabled)
 
 
 class StockEcuHandBackGate:
   """Consumer side. Call ready() every loop while the stop is wanted, reset() if it is withdrawn."""
 
-  def __init__(self, params: Params, now=time.monotonic) -> None:
+  def __init__(self, params: Params, sm, now=time.monotonic) -> None:
     self.params = params
+    self.sm = sm
     self.now = now
     self.request_id: int | None = None
-    self.requested_ts: float | None = None
+    self.requested_ts = self.last_live = 0.
+    self.last_id = 0
+    self.expired = False
     self.failed = False
     self.opened = False  # this gate wrote the request rather than joining another's
 
@@ -79,19 +122,23 @@ class StockEcuHandBackGate:
       self.request_id = existing["id"]
       self.opened = False
     else:
-      self.request_id = max([rec["id"] for rec in (existing, result) if rec is not None] + [0]) + 1
+      # Withdrawal before the first answer can leave neither record on file.
+      self.request_id = max([rec["id"] for rec in (existing, result) if rec is not None] + [self.last_id, int(self.now() * 1e9)]) + 1
       self.params.put(REQUEST_KEY, {"id": self.request_id}, block=True)
       self.opened = True
-    self.requested_ts = self.now()
+    self.last_id = self.request_id
+    self.requested_ts = self.last_live = self.now()
+    self.expired = False
+    self.failed = False
     cloudlog.warning(f"stock ECU hand-back {self.request_id} requested before ending onroad")
 
   def _close(self) -> None:
     self.request_id = None
-    self.requested_ts = None
+    self.expired = False
     self.failed = False
     self.opened = False
 
-  def ready(self, started: bool, hold_on_failure: bool = False) -> bool:
+  def ready(self, started: bool, hold_on_failure: bool = False, *, mandatory: bool = False) -> bool:
     """True when the caller may end the onroad state now; the wait is cleared with it.
     hold_on_failure: the stop can be withdrawn, so a failed hand-back holds it open."""
     if not started:
@@ -100,9 +147,32 @@ class StockEcuHandBackGate:
     if self.request_id is None:
       self._open()
       return False
+    existing = read_record(self.params, REQUEST_KEY)
+    if existing is None or existing["id"] != self.request_id:
+      # Re-ask before looking at the answer: it may belong to a withdrawn request.
+      self._open()
+      return False
+
+    sm, now = self.sm, self.now()
+    sp = sm["selfdriveStateSP"]
+    ss_fresh, sp_fresh = fresh(sm, "selfdriveState", now), fresh(sm, "selfdriveStateSP", now)
+    live = (sm.alive["carOutput"] and sm.alive["carControl"]) or (sp_fresh and sp.zoompilot.controlsLive)
+    if live:
+      self.last_live = now
+      # Commands can lag the state machines. They can veto a stop, but never
+      # authorize one: controlsd can keep publishing after selfdrived dies.
+      cc = sm["carControl"]
+      commanded = ((fresh(sm, "carControl", now) and (cc.enabled or cc.latActive or cc.longActive)) or
+                   (fresh(sm, "carControlSP", now) and sm["carControlSP"].mads.enabled))
+      if ((ss_fresh and sm["selfdriveState"].enabled) or (sp_fresh and sp.mads.enabled) or
+          (commanded and (ss_fresh or sp_fresh))):
+        self.requested_ts = now
+        return False
+
+    granted = locked(sm, self.request_id, now)
     result = read_record(self.params, RESULT_KEY)
-    if result is not None and result["id"] == self.request_id:
-      outcome = result.get("outcome")
+    outcome = result.get("outcome") if result is not None and result["id"] == self.request_id else None
+    if granted:
       if outcome in SETTLED:
         self._close()
         return True
@@ -115,16 +185,26 @@ class StockEcuHandBackGate:
           self._close()
           return True
         return False  # held open; a late recovery or a withdrawal ends it
-    existing = read_record(self.params, REQUEST_KEY)
-    if existing is None or existing["id"] != self.request_id:
-      # the other consumer withdrew the request this one joined: ask again (or join its new one)
-      cloudlog.warning(f"stock ECU hand-back {self.request_id} withdrawn by another consumer, asking again")
-      self._open()
-      return False
-    if self.now() - self.requested_ts > HANDBACK_WAIT_T:
-      cloudlog.error(f"stock ECU hand-back {self.request_id} unanswered, ending onroad anyway")
-      self._close()
-      return True
+    if now - self.requested_ts > HANDBACK_WAIT_T:
+      # A slow restoration counts control frames, not wall time. Never cut it short.
+      if outcome == StockEcuState.FAILED and hold_on_failure:
+        return False
+      unavailable = now - self.last_live > HANDBACK_WAIT_T
+      if not unavailable and (not live or (sm.alive["carStateSP"] and str(sm["carStateSP"].zoompilot.stockEcu) == StockEcuState.RESTORING)):
+        return False
+      # A paused state can outlive a dead card. Require the independent witness
+      # as well as our own silence, not merely a missing engagement stream.
+      dead = unavailable and ss_fresh and sp_fresh and not sp.zoompilot.controlsLive
+      # A passive or still initializing car has no CI.apply loop to answer.
+      if dead or (granted and not self.params.get_bool("ControlsReady")) or mandatory:
+        cloudlog.error(f"stock ECU hand-back {self.request_id} unanswered, ending onroad")
+        self._close()
+        return True
+      # No usable answer from a live control chain. Cancel rather than leaving a
+      # latent software stop or an entry lock behind when communication recovers.
+      cloudlog.error(f"stock ECU hand-back {self.request_id} unanswered, cancelling stop")
+      self.reset()
+      self.expired = True
     return False
 
   def reset(self) -> None:
@@ -140,10 +220,12 @@ class StockEcuHandBackGate:
 class StockEcuHandBackServer:
   """Producer side, on card's control loop."""
 
-  def __init__(self, params: Params) -> None:
+  def __init__(self, params: Params, sm, now=time.monotonic) -> None:
     self.params = params
+    self.sm = sm
+    self.now = now
     self.request: dict | None = None
-    self.started = False       # asserted once: held for as long as the request stands
+    self.started: int | None = None  # id whose assert is being held
     self.answered: tuple[int, StockEcuState] | None = None
     # Answered restored: the consumer ends the onroad state on that answer, and manager clears the
     # request on the offroad transition while card is still running. That vanishing record is not a
@@ -165,19 +247,22 @@ class StockEcuHandBackServer:
     """Runs at 100 Hz before CI.apply with the controller's stock ECU state. CC_SP is rebuilt
     every frame, so the assert is re-applied here; the session manager treats a dropped assert
     as a withdrawal."""
-    if self.request is None:
-      self.started = False
+    request = self.request
+    if request is None:
+      self.started = None
       CC_SP.stockEcuHandBack = self.restored
       return
-    request_id = self.request["id"]
-    if state == StockEcuState.NOT_NEEDED:
-      self._answer(request_id, state)
-      return
-    # Never start on an engaged car: the hand-back revokes availability under the driver.
-    # Once started it runs to its end.
-    if not self.started and enabled:
-      return
-    self.started = True
+    request_id = request["id"]
+    if self.started != request_id or state == StockEcuState.NOT_NEEDED:
+      t = self.now()
+      if (enabled or CC_SP.mads.enabled or not locked(self.sm, request_id, t) or
+          not fresh(self.sm, "carControl", t) or not fresh(self.sm, "carControlSP", t)):
+        CC_SP.stockEcuHandBack = self.started is not None or self.restored
+        return
+      if state == StockEcuState.NOT_NEEDED:
+        self._answer(request_id, state)
+        return
+      self.started = request_id
     CC_SP.stockEcuHandBack = True
     if state in ANSWERS:
       self._answer(request_id, state)

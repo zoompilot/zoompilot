@@ -115,9 +115,18 @@ car, running to the end once started) and answers restored, failed or notNeeded 
   Stopping on a failed hand-back would leave the camera without radar frames, the fault the
   hand-back exists to prevent.
 - cycle, reboot, shutdown, uninstall (no cancel control): proceed on any answer.
-- no answer at all within 15 s: proceed, no card is alive to hold anything.
+- All software stops wait while either axis is enabled on a live control chain. Paused MADS
+  counts: it can resume without another press. Once both axes are off, selfdrived refuses
+  new engagements for the request, including while card answers notNeeded and until the stop
+  or withdrawal. A matching answer alone is not permission to stop.
+- No answer for 15 s: a missing control chain (seen by both the consumer and selfdrived)
+  or a disengaged session without a control loop can still stop. A live restoration keeps
+  running. With uncertain state on a live system, Force Offroad and cycle requests are
+  cancelled; request again after recovery. An open page continues to request its hold.
+  Manager retains its mandatory no-answer fallback outside live engagement and restoration.
 - withdrawn (the record removed): the assert drops, the session manager finishes any in-flight
-  restoration and treats the next takeover as a first one.
+  restoration and treats the next takeover as a first one. Entry reopens on a new onroad
+  deviceState, not a cached one from before manager cleared the record on the way offroad.
 
 ### Force Offroad
 
@@ -266,5 +275,4 @@ resets an ECU or presses a button on the driver's behalf.
   on record at 117 km/h on the validation vehicle.
 - Every other Mazda alpha-long configuration: parked takeover at the next stop, with the
   status saying so; behaviour otherwise as before.
-- Non-Mazda and stock-longitudinal sessions: the hand-back answers notNeeded at once; nothing
-  else changes.
+- Sessions without an ECU to restore answer notNeeded after the same engagement check.
