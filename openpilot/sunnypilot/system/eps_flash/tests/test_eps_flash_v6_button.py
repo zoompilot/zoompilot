@@ -80,6 +80,22 @@ def test_a_lock_puts_the_check_first(car):
   assert look(c)[:2] == (False, None) and view.buttons(c.d.snapshot())[0][0] == "check"
 
 
+def test_a_sha_that_nothing_vouches_for_is_not_v52(car):
+  car()
+  v52 = {"where": "app", "modified": True, "result_sha256": S.V6_BASE_SHA256}
+  assert S.v6_on_page({**v52, "recognized": True}) and S.v6_on_page({**v52, "verified": True})
+  assert not S.v6_on_page(v52) and not S.v6_on_page({**v52, "verified": False})
+
+
+def test_a_read_that_found_something_else_gets_neither(car, monkeypatch):
+  c = car()
+  v52 = {"where": "app", "modified": True, "recognized": True, "result_sha256": S.V6_BASE_SHA256}
+  offer = lambda: S.offers(v52, c.d.store(), S.load_patches(c.d.patch_dirs), hardware=True)  # noqa: E731
+  assert offer()["v6"]
+  monkeypatch.setattr(S, "blocked_now", lambda *a: "part")
+  assert "v6" not in offer() and "v6_why" not in offer()
+
+
 def test_the_released_switch_opens_no_button(car, monkeypatch):
   """What the page would offer then is not decided."""
   c = car()

@@ -229,7 +229,7 @@ STATES = {
                      "journal": {"direction": "restore", "phase": "aborted after erase", "lock_refusal": "later", "stuck": ["0x40000"]}},
   "unfinished_no_backup": {"identity": BOOT, **GATES_OK, "offers": {"resume": False, "restore": False, "no_dump": True}},
   "v6_offered": {"identity": APP_V52, **GATES_OK, **BACKUP, "offers": V6_OFFERS, **car()},
-  "v6_offered_low": {"identity": APP_V52, "gates_erase": ["battery 11.21 V, need 11.3 V (engine off)"], "gates_backup": [], **BACKUP,
+  "v6_offered_low": {"identity": APP_V52, "gates_erase": ["battery 11.21 V, need 11.3 V (charger on)"], "gates_backup": [], **BACKUP,
                      "offers": V6_OFFERS, **car()},
   "v6_offered_unrested": {"identity": APP_V52, **GATES_OK, **BACKUP, "offers": V6_OFFERS, **car(rested=False)},
   "v6_offered_rest_unknown": {"identity": APP_V52, **GATES_OK, **BACKUP, "offers": V6_OFFERS, **car(rested=False, rest="unknown")},
