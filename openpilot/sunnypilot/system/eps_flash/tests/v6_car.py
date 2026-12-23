@@ -13,7 +13,7 @@ import os
 from opendbc.car.mazda import angle as A
 from openpilot.sunnypilot.system.eps_flash import block1 as B1, checksums, epsflashd, patch as P, release as R, session as S, \
   v6_refusals as V6R, vbf as V
-from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import Car, Crash, FakeEps, patched
+from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import assist_ram, Car, Crash, FakeCcp, FakeEps, patched
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash_v6 import pin
 
 CAL = S.V6_CAL_RANGES[1][0]                # cal6: what a correction may change
@@ -23,7 +23,7 @@ FF00 = b"\x31\x01\xFF\x00"
 class V6Eps(FakeEps):
   """odd: {block: answer}, one erase request answered so, the block unchanged. refusals: every (block, how) so far;
   standing: blocks whose last erase was refused; killed: blocks that held one of `images` right before the erase that damaged
-  them for ever."""
+  them for ever. ccp: the application's CCP slave, silent in the boot."""
 
   def __init__(self, img):
     super().__init__(img)
@@ -32,6 +32,17 @@ class V6Eps(FakeEps):
     self.standing: set[int] = set()
     self.killed: set[int] = set()
     self.images: list[bytes] = []
+    self.ccp = FakeCcp(b"", ram=assist_ram(5))
+
+  def send(self, arb, d):
+    if self.where == "app":
+      self.ccp.send(arb, d)
+
+  def recv(self, timeout_s):
+    if self.ccp.q:
+      return self.ccp.q.pop(0)
+    self.t += timeout_s
+    return None
 
   def erase(self, a):
     todo = self.erases.get(a) or ["ok"]

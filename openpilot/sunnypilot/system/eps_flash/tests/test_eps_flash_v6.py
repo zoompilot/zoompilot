@@ -242,6 +242,7 @@ class TestBlock1Guard:
     pl = [("v53.json", v53), ("bad.json", P.make(stock, bad, "TEST-ONLY bad", build=V6, cal_id=0x6111, rom="R"))]
     pin(monkeypatch, P.sha256(bad))
     monkeypatch.setattr(S, "identify_full", lambda ctx, listen_s=0.0: {**held(v53), "verified": True})
+    monkeypatch.setattr(S, "raised_set", lambda ctx: 5)      # the two reads of the unit before it
     from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import Recorder
     r = Recorder()
     ctx = ctx_for(tmp_path, r, pl)

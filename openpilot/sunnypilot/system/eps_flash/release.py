@@ -22,8 +22,8 @@ from opendbc.car.mazda.angle import V53_BUILD, V6_BUILD
 V53_RELEASED = False
 V6_RELEASED = False
 
-# The calibration sets V6 is offered for, only when the set read the same on two reads (session.qualified_set): the owner's
-# car's. Every other set, or an unread one, stays on V5.2.
+# The calibration sets V6 is offered for, only when the update itself read the same set twice (session.raised_set): the
+# owner's car's. Every other set, or an unread one, stays on V5.2.
 V6_QUAL_SETS = (5,)
 
 # True while V6 values are placeholders: its CAL_ID and rows in opendbc (angle.CAL_IDS_V6, mazda_angle.h, angle_v6.V6_ROWS)
