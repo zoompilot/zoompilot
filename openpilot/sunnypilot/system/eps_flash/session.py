@@ -102,6 +102,8 @@ ASSIST_LEARN = 0xFFF8A45A        # u8 != 0: config learn pending or an invalid c
 ASSIST_BLOCK = (0xFFF8A47C, 0x18)  # u32 config word, u32 set, u8 mode (bit 0: decoded), u32 (set-1) x 0x300 at +0x0C,
                                    # u32 (set-1) x 0x80 at +0x14
 CONFIG_ERASED = 0xFFFFFF
+STOPPED = "stopped while reading the assist set: nothing erased"
+SET_READS = "assist_reads.json"  # what each V6 update read of the set (raised_set). A record: nothing decides on it, no other kit opens it
 PATCH_DIRS = (os.path.join(os.path.dirname(os.path.abspath(__file__)), "patches"), os.path.join(ROOT, "patches"))
 
 STOCK_SHA256 = "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c"   # KSD5-3210X-C-00 / KJ01-3210X-A-00
@@ -752,12 +754,13 @@ def v6_pinned(sha: str | None) -> bool:
   return sha is not None and not R.V6_PLACEHOLDERS and sha in (V6_RESULT_SHA256, *V6_EARLIER_SHA256)
 
 
-def usable_patch(patches, stock_sha: str, hardware: bool, store: Store | None = None, held_sha: str | None = None,
-                 rom: str | None = None, build: int | None = None):
+def usable_patch(patches, stock_sha: str, hardware: bool, held_sha: str | None = None,
+                 rom: str | None = None, build: int | None = None, set_id: int | None = None):
   """The newest patch for this stock image (highest build): what Install and Update write. Test-only patches never
   go to a hardware transport, and a release not yet released (release.offered) is never offered. Two patches with the
   same newest build are refused. Never V6 unless the command named its ROM (rom "R"): then the one V6 image, for a unit it may
-  go on (_v6_target: held_sha, the release the unit holds; store, its calibration set), and never an older build in its place.
+  go on (_v6_target: held_sha, the release the unit holds; set_id, its calibration set as this update read it), and never an older build in
+  its place.
   build: V5.2, when the command named it: that one image, by its sha."""
   if build == V52_BUILD:
     cand = patch_by_result(patches, V52_RESULT_SHA256)
@@ -769,7 +772,7 @@ def usable_patch(patches, stock_sha: str, hardware: bool, store: Store | None = 
       return None, "V6 has only the raised ROM table (rom R)"
     if (why := R.v6_refusal(V6_RESULT_SHA256)) is not None:
       return None, why
-    return _v6_target(patches, stock_sha, hardware, store, held_sha)
+    return _v6_target(patches, stock_sha, hardware, held_sha, set_id)
   cands = [(path, p) for path, p in patches if p["stock_sha256"] == stock_sha and not _v6(p) and R.offered(_build(p))]
   if hardware:
     cands = [(path, p) for path, p in cands if not p["test_only"] and _build(p) >= 0]      # one without a build is no release
@@ -782,17 +785,16 @@ def usable_patch(patches, stock_sha: str, hardware: bool, store: Store | None = 
   return newest[0], None
 
 
-def _v6_target(patches, stock_sha: str, hardware: bool, store: Store | None, held_sha: str | None):
+def _v6_target(patches, stock_sha: str, hardware: bool, held_sha: str | None, set_id: int | None):
   """The pinned V6 image (V6_RESULT_SHA256) for this unit, else (None, why) (D17a A5). From V5.2 only (V6_BASE_SHA256), by its sha: a
   refusal at block 0x10000 then leaves V5.2, which steers; never from stock or another release. From an earlier V6 image
-  too, a calibration correction (v6_change_outside). Only on a calibration set V6 raises (qualified_set). Back to V5.2 is
+  too, a calibration correction (v6_change_outside). Only on a calibration set V6 raises (raised_set). Back to V5.2 is
   Restore stock, then Install."""
   held = patch_by_result(patches, held_sha)
   if held is None or not (_v6(held[1]) or held_sha == V6_BASE_SHA256):
     return None, f"V6 starts from {V6_BASE}: install {V6_BASE} first"
-  s, why = qualified_set(store) if store is not None else (None, "no backup")
-  if s is None:
-    return None, f"V6 is not offered for this car ({why})"
+  if set_id not in R.V6_QUAL_SETS:
+    return None, f"V6 is not offered for this car (assist set {set_id or 'not read'})"
   cand = patch_by_result(patches, v6_pin())
   if cand is None or cand[1]["stock_sha256"] != stock_sha or not _v6(cand[1]) or cand[1].get("rom") != "R" or \
      (hardware and cand[1]["test_only"]):
@@ -1290,29 +1292,75 @@ def recorded_assist_set(store: Store) -> tuple[int | None, str]:
   return None, "no backup has read it; back up again"
 
 
-def qualified_set(store: Store) -> tuple[int | None, str]:
-  """The calibration set V6 may raise on this unit, else (None, why) and the unit stays on V5.2: the two
-  newest reads of the set (both of the newest backup's, or the newest of each of the two newest backups that read it)
-  agree and are in release.V6_QUAL_SETS. A failed newest read counts as unread."""
-  reads: list[int] = []
-  for e in reversed(store.backups()):
-    if "assist_set" not in e:
-      continue
-    got = e["assist_sets"] if isinstance(e.get("assist_sets"), list) else [e["assist_set"]]
-    if not all(isinstance(x, int) for x in got) or not got:
-      if not reads:
-        return None, f"not read ({e.get('assist_set_why') or 'read failed'})"
-      break
-    reads += got
-    if len(reads) >= 2:
-      break
-  if len(reads) < 2:
-    return None, "read once only: back up again" if reads else "no backup has read it; back up again"
+def _two_reads(reads: list[int]) -> tuple[int | None, str]:
   if reads[0] != reads[1]:
     return None, f"two reads differ ({reads[0]}, {reads[1]})"
   if reads[0] not in R.V6_QUAL_SETS:
     return None, f"set {reads[0]} is not one V6 raises"
   return reads[0], ""
+
+
+def read_set_twice(reader) -> tuple[list[int | None], str | None]:
+  """(both reads, None) when they agree, else (them, why)."""
+  first, why = read_assist_set(reader)
+  if first is None:
+    return [None, None], why
+  again = read_assist_set(reader)[0]
+  return [first, again], None if again == first else f"two reads differ ({first}, {again})"
+
+
+def raised_set(ctx: Ctx) -> tuple[int | None, Abort | None]:
+  """The unit's calibration set, read twice from its running application by every new V6 update, whatever a backup recorded: a backup
+  older than the field has none, and one that has it says what was true then. (None, the refusal) unless both reads are valid and the
+  same, the set is in release.V6_QUAL_SETS and no backup recorded another. The caller raises the refusal after the full compare, which
+  locks angle steering on firmware we do not know, the likeliest reason for a set that does not read. Only Stop, or an application that
+  does not answer, ends it here. Reads only, under the erase's own gates (engine off, VOLTAGE_ERASE_MV): a few dozen short frames, not a
+  backup's ten minutes. Before the first programming session, so the application has settled since its start, and a unit that minds an
+  ended CCP session says so there, with nothing erased."""
+  st = ctx.status
+  if identify(ctx)["where"] != "app":
+    raise Abort("no V6 update: the EPS application does not answer, its assist set cannot be read", reason="silent")
+  st.set(step="reading assist set")
+  reader = C.CcpReader(ctx.tr, log=st.line, cancelled=ctx.cancelled)
+  try:
+    reader.connect()
+    reads, why = read_set_twice(reader)
+  except C.Cancelled:
+    reads, why = [None, None], STOPPED
+  except Exception as e:
+    reads, why = [None, None], f"read failed: {e}"
+  finally:
+    ended = reader.disconnect()
+  off = "" if ended else ". The read did not end cleanly: switch the ignition off, wait 10 s, switch it on, then try again"
+  if off:
+    st.line("CCP DISCONNECT not acknowledged: power the car fully off before driving")
+    st.plain("Turn the car fully off before driving.")
+  if why == STOPPED:
+    raise Abort(STOPPED + off, reason="session" if off else None)
+  if why is None:
+    why = _two_reads(reads)[1] or _recorded_other(ctx.store, reads[0])
+  why = why + off if why else off[2:]
+  st.line(f"assist set read twice before the V6 update: {reads[0]}, {reads[1]}" + (f" ({why})" if why else ""))
+  path = os.path.join(ctx.store.unit_dir, SET_READS)
+  had = _read_json(path, [])
+  try:
+    _write_json(path, [*(had if isinstance(had, list) else []), {"ts": time.strftime("%Y%m%d-%H%M%S"), "sets": reads, "why": why or None}])
+  except OSError as e:
+    if not why:
+      return None, Abort(f"the comma cannot save the assist set: {e}", reason="storage")
+  if why:
+    return None, Abort(f"no V6 update: assist set: {why}", reason="session" if off else "v6")
+  return reads[0], None
+
+
+def _recorded_other(store: Store, set_id: int) -> str:
+  """Why the newest backup that read a set speaks against this one, or ""."""
+  for e in reversed(store.backups()):
+    got = e["assist_sets"] if isinstance(e.get("assist_sets"), list) else [e.get("assist_set")]
+    if any(isinstance(x, int) for x in got):
+      other = [x for x in got if isinstance(x, int) and x != set_id]
+      return f"it reads {set_id} now and the backup of {e.get('ts')} recorded {other[0]}: back up again" if other else ""
+  return ""
 
 
 def v53_set_warning(store: Store, patch: dict | None) -> str | None:
@@ -1332,14 +1380,11 @@ def _backup_reads(ctx: Ctx, reader, ident: dict, ts: str) -> dict:
   st = ctx.status
   st.set(step="reading assist set")
   try:
-    # read twice: V6 raises a set only when it read the same on two reads (qualified_set)
-    assist_set, assist_why = read_assist_set(reader)
-    again = read_assist_set(reader)[0] if assist_set is not None else None
+    # read twice: V6 raises a set only when it read the same on two reads, and not against a backup's (raised_set)
+    assist_sets, assist_why = read_set_twice(reader)
   except C.Cancelled:
     raise Abort(f"backup stopped (cancelled, or the battery fell below {VOLTAGE_BACKUP_FLOOR_MV / 1000:.1f} V)") from None
-  assist_sets = [assist_set, again]
-  if assist_set is not None and again != assist_set:
-    assist_set, assist_why = None, f"two reads differ ({assist_sets[0]}, {again})"
+  assist_set = assist_sets[0] if assist_why is None else None
   st.line(f"assist set {assist_set}" if assist_set is not None else f"assist set not read: {assist_why}")
   t_all = time.monotonic()
   done_before = 0
@@ -1558,10 +1603,10 @@ def v6_change_outside(old: dict, new: dict, src: bytes, tgt: bytes) -> str | Non
 
 
 def plan_images(ctx: Ctx, direction: str, old_sha: str | None = None, target_sha: str | None = None,
-                rom: str | None = None, build: int | None = None) -> tuple[bytes, bytes, str]:
+                rom: str | None = None, build: int | None = None, set_id: int | None = None) -> tuple[bytes, bytes, str]:
   """(source, target, what) for direction 'flash' (stock dump -> patched), 'restore' (patched -> own dump) or
   'update' (old release -> newest release, both built from the own stock dump; old_sha names the old release). target_sha: the V6
-  image a resumed update was writing, used as it is. rom: V6, when the command asked for it (usable_patch)."""
+  image a resumed update was writing, used as it is. rom, set_id: V6, when the command asked for it (usable_patch)."""
   own = ctx.store.restore_entry()
   if own is None:
     raise Abort("no dump of this unit: back up first", reason="backup")
@@ -1574,7 +1619,7 @@ def plan_images(ctx: Ctx, direction: str, old_sha: str | None = None, target_sha
     if target_sha is not None:
       cand, why = patch_by_result(ctx.patches, target_sha), "the image this update was writing is no longer on the device"
     else:
-      cand, why = usable_patch(ctx.patches, STOCK_SHA256, hw, ctx.store, old_sha, rom)
+      cand, why = usable_patch(ctx.patches, STOCK_SHA256, hw, old_sha, rom, set_id=set_id)
     if cand is None:
       raise Abort(why, reason="no_release")
     if cand[1]["result_sha256"] == old_sha or not _newer(ctx.patches, cand[1], old_sha):
@@ -1627,7 +1672,7 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
   if (resume or recovered) and direction == "flash" and (ctx.store.journal() or {}).get(BY_COMMAND):
     build = V52_BUILD                     # its own cut install: finished with what it was writing
   st.steps(flash_steps(direction))
-  old_sha = None
+  old_sha = set_id = refused = None
   marks = refusal_marks(ctx.store.journal(), ctx.patches)
   if closed(ctx.store.journal()) and direction != "restore":
     raise Abort("a part of the EPS refused its erase: no install or update until a restore of stock wrote it", reason="refused")
@@ -1635,9 +1680,10 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
   own = ctx.store.restore_entry()
   if own is None:
     raise Abort("no dump of this unit: back up first", reason="backup")
-  if direction in ("flash", "update") and not (resume or recovered):
-    # V5.3 does not steer while the EPS reads the car's assist set word as invalid: a warning in the log, never a refusal
-    cand = patch_by_result(ctx.patches, v6_pin()) if rom else usable_patch(ctx.patches, STOCK_SHA256, getattr(ctx.tr, "hardware", True))[0]
+  if direction in ("flash", "update") and rom is None and not (resume or recovered):
+    # V5.3 does not steer while the EPS reads the car's assist set word as invalid: a warning in the log, never a refusal.
+    # V6 reads the set itself and refuses (raised_set)
+    cand = usable_patch(ctx.patches, STOCK_SHA256, getattr(ctx.tr, "hardware", True))[0]
     warning = v53_set_warning(ctx.store, cand[1] if cand else None)
     if warning is not None:
       st.line(f"warning: {warning}")
@@ -1651,12 +1697,18 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
       # (a restore's own source names that)
       old_sha = j0.get("source_sha256") if direction == "update" or j0.get("direction") == "restore" else j0.get("target_sha256")
     else:
+      if rom is not None:
+        if (why := R.v6_refusal(V6_RESULT_SHA256)) is not None:
+          raise Abort(why, reason="no_release")
+        set_id, refused = raised_set(ctx)
       # which release the unit holds: all nine entries against each known release (F188 alone is never trusted)
       held = identify_full(ctx)
       _not_ours(ctx, held)
       if held["where"] != "app" or held.get("verified") is not True:
         raise Abort("the EPS holds neither stock nor a known release: not touching it",
                     reason=blocked_now(ctx.store, held, ctx.patches) or ("unknown" if held.get("read") else "changed"))
+      if refused is not None:
+        raise refused
       old_sha = held.get("result_sha256")
       if direction == "update" and rom is None and build is None and ctx.store.update_held(old_sha):
         raise Abort("V5.2 was put on by command: its update needs update --build 0x15", reason="held")
@@ -1664,7 +1716,7 @@ def run_flash(ctx: Ctx, direction: str, resume: bool = False, recovered: bool = 
   st.step("backup", "run")
   if dump_blocks is None:
     going_to = (ctx.store.journal() or {}).get("target_sha256") if (resume or recovered) and direction == "update" else None
-    src, tgt, what = plan_images(ctx, direction, old_sha, going_to if is_v6(ctx.patches, going_to) else None, rom, build)
+    src, tgt, what = plan_images(ctx, direction, old_sha, going_to if is_v6(ctx.patches, going_to) else None, rom, build, set_id)
   else:
     src = tgt = ctx.store.read_dump(own)
     what = "own dump " + own["ts"]

@@ -242,6 +242,7 @@ class TestBlock1Guard:
     pl = [("v53.json", v53), ("bad.json", P.make(stock, bad, "TEST-ONLY bad", build=V6, cal_id=0x6111, rom="R"))]
     pin(monkeypatch, P.sha256(bad))
     monkeypatch.setattr(S, "identify_full", lambda ctx, listen_s=0.0: {**held(v53), "verified": True})
+    monkeypatch.setattr(S, "raised_set", lambda ctx: (5, None))      # the two reads of the unit before it
     from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import Recorder
     r = Recorder()
     ctx = ctx_for(tmp_path, r, pl)
@@ -296,12 +297,10 @@ class TestPatchV6:
 
 # ------------------------------------------------------------------ the calibration set and the image choice
 
-class TestQualifiedSet:
-  @pytest.mark.parametrize("reads,want", [
-    ([[5, 5]], 5), ([[8, 8]], None), ([[2, 2]], None), ([[5, 8]], None), ([5], None), ([5, 5], 5), ([8, 5], None),
-    ([[5, 5], [None, None]], None), ([None], None), ([[5, None]], None), ([[5, 5], [5, 5]], 5)])
-  def test_two_reads_of_a_raised_set(self, tmp_path, stock, reads, want):
-    s, why = S.qualified_set(store(tmp_path, stock, *reads))
+class TestSetReads:
+  @pytest.mark.parametrize("reads,want", [([5, 5], 5), ([8, 8], None), ([2, 2], None), ([5, 8], None), ([8, 5], None)])
+  def test_two_reads_of_a_raised_set(self, reads, want):
+    s, why = S._two_reads(reads)
     assert s == want and (why == "" if want else why)
 
   def test_the_backup_reads_the_set_twice(self, tmp_path, monkeypatch, stock):
@@ -324,13 +323,12 @@ class TestQualifiedSet:
         super().send(arb, d)
     e = S.run_backup(ctx_for(tmp_path, Flip(stock, ram=assist_ram(5))))
     assert e["assist_set"] is None and "two reads differ (5, 8)" in e["assist_set_why"]
-    assert S.qualified_set(S.Store(str(tmp_path), "VIN1"))[0] is None
 
 
 class TestChoice:
   def test_v6_off_leaves_the_v5_path_alone(self, tmp_path, stock):
     pl = v6_patches(stock)
-    assert S.usable_patch(pl, S.STOCK_SHA256, False, store(tmp_path, stock, [5, 5]))[0][1]["name"] == "V5.2"
+    assert S.usable_patch(pl, S.STOCK_SHA256, False)[0][1]["name"] == "V5.2"
 
   @pytest.mark.parametrize("reads", [[[5, 5]], [[8, 8]], [[2, 2]], [None], [5], [[5, 8]]])
   def test_install_from_stock_is_v53_on_every_set(self, tmp_path, stock, released, reads):
@@ -350,54 +348,54 @@ class TestChoice:
         o = S.offers(held(p), st, pl, hardware=False)
         assert not o["update"] and o["why"]["update"] == "already the newest release" and o["restore"] and "stages" not in o
 
-  def pick(self, pl, st, held_p, hardware=False, rom="R"):
-    return S.usable_patch(pl, S.STOCK_SHA256, hardware, st, held_p["result_sha256"] if held_p else None, rom)
+  def pick(self, pl, held_p, hardware=False, rom="R", set_id=5):
+    return S.usable_patch(pl, S.STOCK_SHA256, hardware, held_p["result_sha256"] if held_p else None, rom, set_id=set_id)
 
   def test_v6_starts_from_its_base_only(self, tmp_path, stock, released):
     pl = v6_patches(stock)
-    st = store(tmp_path, stock, [5, 5])
-    assert self.pick(pl, st, v53_of(pl))[0][1] is v6_of(pl)
+    assert self.pick(pl, v53_of(pl))[0][1] is v6_of(pl)
     for p in (None, pl[0][1], {"result_sha256": "ab" * 32}):
-      assert self.pick(pl, st, p) == (None, "V6 starts from V5.2: install V5.2 first")
+      assert self.pick(pl, p) == (None, "V6 starts from V5.2: install V5.2 first")
     # another image of the base's build is not the base
     other = [*pl, ("x.json", P.make(stock, v5_image(stock)[:0x4C000] + b"\x00" * 4 + v5_image(stock)[0x4C004:], "x", build=0x15))]
-    assert self.pick(other, st, other[-1][1])[0] is None
+    assert self.pick(other, other[-1][1])[0] is None
 
   def test_an_earlier_v6_image_gets_the_corrected_one(self, tmp_path, stock, released):
     pl = v6_patches(stock)
     st = store(tmp_path, stock, [5, 5])
     early, v6 = v6_of(pl, "V6 early"), v6_of(pl)
-    assert self.pick(pl, st, early)[0][1] is v6 and S._newer(pl, v6, early["result_sha256"])
-    src, tgt, _ = S.plan_images(ctx_with(tmp_path, st, pl), "update", early["result_sha256"], rom="R")
+    assert self.pick(pl, early)[0][1] is v6 and S._newer(pl, v6, early["result_sha256"])
+    src, tgt, _ = S.plan_images(ctx_with(tmp_path, st, pl), "update", early["result_sha256"], rom="R", set_id=5)
     assert V.plan(src, tgt) == ([V.GUARD], [V.GUARD])
     with pytest.raises(S.Abort, match="already holds the newest"):
-      S.plan_images(ctx_with(tmp_path, st, pl), "update", v6["result_sha256"], rom="R")
+      S.plan_images(ctx_with(tmp_path, st, pl), "update", v6["result_sha256"], rom="R", set_id=5)
 
-  @pytest.mark.parametrize("reads", [[[8, 8]], [[2, 2]], [None], [5], [[5, 8]], [[5, 5], [2, 2]]])
-  def test_any_other_set_stays_on_v53(self, tmp_path, stock, released, reads):
+  @pytest.mark.parametrize("set_id", [None, 2, 8])
+  def test_any_other_set_or_none_read_stays_on_v53(self, tmp_path, stock, released, set_id):
+    """Also with a backup that recorded set 5 twice: only the set this update read counts."""
     pl = v6_patches(stock)
-    st = store(tmp_path, stock, *reads)
+    ctx = ctx_with(tmp_path, store(tmp_path, stock, [5, 5]), pl)
     for p in (v53_of(pl), v6_of(pl, "V6 early")):
-      cand, why = self.pick(pl, st, p)
+      cand, why = self.pick(pl, p, set_id=set_id)
       assert cand is None and why.startswith("V6 is not offered for this car (")
+      with pytest.raises(S.Abort, match="not offered for this car"):
+        S.plan_images(ctx, "update", p["result_sha256"], rom="R", set_id=set_id)
 
   def test_only_the_pinned_image_is_written(self, tmp_path, stock, released, monkeypatch):
-    st = store(tmp_path, stock, [5, 5])
     pl = v6_patches(stock)
     v53, gone = v53_of(pl), (None, "the final V6 image is not on this device")
-    assert self.pick([c for c in pl if c[1] is not v6_of(pl)], st, v53) == gone          # an earlier one is not a stand-in
-    assert self.pick(pl, st, v53, hardware=True) == gone                                 # test-only
+    assert self.pick([c for c in pl if c[1] is not v6_of(pl)], v53) == gone          # an earlier one is not a stand-in
+    assert self.pick(pl, v53, hardware=True) == gone                                 # test-only
     car = [(n, {**p, "test_only": False}) for n, p in pl]
-    assert self.pick(car, st, v53, hardware=True)[0][1]["name"] == "V6"
+    assert self.pick(car, v53, hardware=True)[0][1]["name"] == "V6"
     monkeypatch.setattr(S, "V6_RESULT_SHA256", None)                                     # as shipped today
-    assert self.pick(car, st, v53) == (None, "V6 is not offered here: this software names no V6 image")
+    assert self.pick(car, v53) == (None, "V6 is not offered here: this software names no V6 image")
 
   def test_only_rom_r_and_only_with_the_switch(self, tmp_path, stock, released, monkeypatch):
     pl = v6_patches(stock)
-    st = store(tmp_path, stock, [5, 5])
-    assert self.pick(pl, st, v53_of(pl), rom="K") == (None, "V6 has only the raised ROM table (rom R)")
+    assert self.pick(pl, v53_of(pl), rom="K") == (None, "V6 has only the raised ROM table (rom R)")
     monkeypatch.setattr(R, "V6_TEST_FILE", str(tmp_path / "absent"))
-    assert self.pick(pl, st, v53_of(pl)) == (None, "V6 is not offered here: it needs " + str(tmp_path / "absent"))
+    assert self.pick(pl, v53_of(pl)) == (None, "V6 is not offered here: it needs " + str(tmp_path / "absent"))
 
 
 # ------------------------------------------------------------------ block 0x10000 in the kit
@@ -413,7 +411,7 @@ class TestResume:
     src, tgt, _ = S.plan_images(ctx, "update", v53["result_sha256"], v6["result_sha256"])
     assert (src, tgt) == (P.apply(v53, stock), P.apply(v6, stock))
     with pytest.raises(S.Abort, match="outside its allowed bytes"):
-      S.plan_images(ctx, "update", v53["result_sha256"], rom="R")
+      S.plan_images(ctx, "update", v53["result_sha256"], rom="R", set_id=5)
     with pytest.raises(S.Abort, match="no longer on the device"):
       S.plan_images(ctx, "update", v53["result_sha256"], "ef" * 32)
 
