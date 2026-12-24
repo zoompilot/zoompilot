@@ -346,9 +346,10 @@ class LongitudinalMpc:
     # distance that lead needs as a minimum. We can add that to the current distance
     # and then treat that as a stopped car/obstacle at this new distance.
     # stop_bonus (zoompilot radar_stop): room under STOP_DISTANCE a lead has earned, per lead. gap_shorten (Stop Sign
-    # Assist's queue gap) comes on top: it only closes in a slow queue at a stop sign.
-    lead_0_obstacle = lead_xv_0[:,0] + get_stopped_equivalence_factor(lead_xv_0[:,1]) + stop_bonus[0] + gap_shorten
-    lead_1_obstacle = lead_xv_1[:,0] + get_stopped_equivalence_factor(lead_xv_1[:,1]) + stop_bonus[1] + gap_shorten
+    # Assist's queue gap, a slow queue at a stop sign only) is the other way to the same closer stop: the larger of the
+    # two is taken, never both (2 m + 2 m would stop ~2 m behind the car).
+    lead_0_obstacle = lead_xv_0[:,0] + get_stopped_equivalence_factor(lead_xv_0[:,1]) + max(stop_bonus[0], gap_shorten)
+    lead_1_obstacle = lead_xv_1[:,0] + get_stopped_equivalence_factor(lead_xv_1[:,1]) + max(stop_bonus[1], gap_shorten)
 
     x_obstacles = np.column_stack([lead_0_obstacle, lead_1_obstacle])
     self.source = MPC_SOURCES[np.argmin(x_obstacles[0])]

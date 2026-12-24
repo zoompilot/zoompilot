@@ -84,7 +84,8 @@ LEAD_AT_LINE_V = 0.5       # m/s: ...and marks the line while this slow (not onc
 # In a queue that leaves a gap people find unnaturally large. Under QUEUE_CLOSE_V, behind a car that's stopped or
 # creeping, the lead planner is shown that car QUEUE_GAP_SHORTEN further on, for about 8 ft (2.5 m) to it.
 # It only closes while moving (never creeps forward from a stop to close it) and eases in and out at QUEUE_GAP_RATE.
-# openpilot's forward-collision check keeps the true distance.
+# openpilot's forward-collision check keeps the true distance. Where radar_stop has already earned a closer stop behind
+# that car (Mazda), the MPC takes the larger of the two, never both.
 QUEUE_CLOSE_V = 4.0        # m/s (9 mph): the top of a stop-sign queue's stop-and-go (drive 0000001b: 8.3 mph)
 QUEUE_LEAD_V = 2.0         # m/s: the car ahead is stopped or creeping
 QUEUE_LEAD_D = 15.0        # m: ...and this close
