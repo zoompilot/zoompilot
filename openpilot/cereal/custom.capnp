@@ -529,7 +529,7 @@ struct CustomReserved18 @0xc86a3d38d13eb3ef {
 # zoompilot: the liveTorqueParametersSP message (torqued_ext), on the last of sunnypilot's
 # reserved slots so log.capnp's Event union stays untouched. The service is customReserved19.
 struct CustomReserved19 @0xa4f1eb3323f5f582 {
-  version @0 :Int32;               # torqued VERSION, keys the cache restore with CarParamsPrevRoute
+  version @0 :Int32;               # torqued VERSION, keys the cache restore with the cached CarParams
   speedBinCenters @1 :List(Float32);
   speedBinLatAccelFactors @2 :List(Float32);
   speedBinFrictions @3 :List(Float32);
@@ -579,6 +579,34 @@ struct ModelDataV2ZP @0xb99ad9cc1f2c3736 {
     unavailable @4;
     ready @5;      # link up, engine loaded, waiting for a window to switch
   }
+
+  # The turn the blinker asks for, timed from the model's own forecast
+  # (sunnypilot/selfdrive/controls/lib/lane_turn_planner.py). Logged whether or not Lane Turn
+  # Desire is on, and not yet what DesireHelper sends: laneTurnDirection is.
+  laneTurn @1 :LaneTurnPlan;
+
+  struct LaneTurnPlan {
+    state @0 :State;
+    direction @1 :ModelDataV2SP.TurnDirection;  # the blinker's side unless state is off
+    trigger @2 :Trigger;                        # what fired it
+    turnProb @3 :Float32;        # the model's forecast of a turn to the blinker's side, 2 s ahead
+    laneChangeProb @4 :Float32;  # and of a lane change to that side
+    headingDeg @5 :Float32;      # heading gained toward the turn since arming
+    overridden @6 :Bool;         # Lane Turn Desire on and the driver's torque turned this side down (lane_turn_guard.py)
+
+    enum State {
+      off @0;
+      armed @1;  # blinker on under the speed setting: nothing sent
+      fired @2;  # the pulse goes to the model
+      done @3;   # the turn is made: nothing more until the blinker goes off
+    }
+
+    enum Trigger {
+      none @0;
+      forecast @1;  # the model sees the turn coming
+      waiting @2;   # stopped or creeping with no queue ahead
+    }
+  }
 }
 
 # zoompilot's own onroad events, raised and logged by selfdrived beside sunnypilot's
@@ -616,6 +644,18 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     stockLkasArming @10;
     stockCruiseFailed @11;
     speedAssistSwitched @12;
+    angleEpsRestartRequired @13;
+    angleEpsTracking @14;
+    angleEpsNotSteering @15;
+    angleEpsStateFault @16;
+    angleEpsBuildOld @17;
+    angleEpsBuildNew @18;
+    angleEpsCalUnknown @19;
+    angleEpsCalInvalid @20;
+    angleEpsProtocol @21;
+    angleEpsFlashLocked @22;
+    angleEpsAtLimit @23;
+    raceReadReady @24;
   }
 }
 
@@ -635,11 +675,138 @@ struct CarStateZP @0xc879af11c43cb400 {
   # other process reads it here instead of CarParamsSP.pcmCruiseSpeed. unset is a log from
   # before the field: readers fall back to that boot flag.
   icbmActivation @4 :IcbmActivation;
+  # An EPS that steers by angle behind a mode handshake (the Mazda angle EPS, opendbc
+  # car/mazda/angle.py), on the brands whose carstate has one. Default on every other car.
+  angleEps @5 :AngleEps;
+
+  struct AngleEps {
+    # why the car side is not sending a steering angle while lateral is active (the controller's
+    # AngleSender.cause): none while steering or while lateral is inactive; in between it holds
+    # the reason the last DRIVE ended until DRIVE resumes
+    cause @0 :Cause;
+    # the EPS's own reason code from its latest feedback frame (the EPS protocol's REASON),
+    # raw, so codes added by a later EPS revision are logged before this side names them
+    epsReason @1 :UInt8;
+    # the EPS has been at its torque limit for about 0.3 s (0x6B3 AT_LIMIT, layout 5; was the always-0 AUTH_CLIP)
+    atLimit @2 :Bool;
+    # why DRIVE would not be available on the feedback's side alone (AngleFeedback.cause),
+    # whether lateral is active or not: cause goes to none as soon as a steer fault drops
+    # latActive, this one stays (noTelemetry while the EPS is in its stock mode)
+    feedbackCause @3 :Cause;
+    # the car side's steerFaultTemporary from the angle path rests only on a cause the EPS clears by
+    # itself (opendbc CarState.angle_fault_self_clearing: a call gap or a state fault, under 5 s):
+    # the only angle fault the silent banner may carry
+    faultSelfClearing @4 :Bool;
+    # the EPS's engage-seed count (page LAW's SEEDS, low byte, AngleFeedback.seeds); 0 until the
+    # first LAW page of the drive
+    seeds @5 :UInt8;
+    # the steering delay of the EPS firmware the IDENT page names (opendbc
+    # AngleFeedback.steer_actuator_delay), s; 0 while unknown: before the first IDENT page, on a
+    # firmware this side refuses or has no number for, after a permanent fault. lagd starts from it
+    # in place of CarParams.steerActuatorDelay, the longest of them, and keys its cache on the firmware
+    steerActuatorDelay @6 :Float32;
+    # that firmware: the BUILD and CAL_ID of the latest IDENT page whose pair this side accepts, 0
+    # until the first one
+    firmwareBuild @7 :UInt8;
+    firmwareCalId @8 :UInt16;
+    # The EPS's latest 0x6B3 flags and pages (opendbc angle.py decode_slow), for logs (zoomlink's lateral feature):
+    # D_SAT and STOCK_CLIP, the EPS's own clips; TGT_CLAMP, the target it was sent clamped; LAW's AUTH; MOTOR's
+    # demand (EPS native units and sign), HANDS (3 while latched), ASSIST (the driver helping in the direction of
+    # travel) and DRV_OPPOSE (counter-torque). Untouched (zero) before the first frame of each.
+    dSat @9 :Bool;
+    stockClip @10 :Bool;
+    targetClamp @11 :Bool;
+    authority @12 :UInt8;
+    motor @13 :Int16;
+    hands @14 :UInt8;
+    driverAssist @15 :Bool;
+    driverOppose @16 :Bool;
+    # The THETA trim the EPS learned (0x6B3 page TRIM, build 0x14; opendbc AngleFeedback.trim_deg), deg, sign of 0x082:
+    # 0x082 minus the EPS's raw angle, at most 1 deg either way; 0 before the first TRIM page of the ignition. Learn: that
+    # page came from a learning tick (>= 55 km/h, AngleFeedback.trim_learn), false once it is older than two of its periods.
+    thetaTrim @17 :Float32;
+    thetaTrimLearn @18 :Bool;
+
+    # opendbc angle.Cause, mapped by name (card_ext.py); a cause this schema does not name yet
+    # (a later EPS revision) is logged as other; the EPS's own code is in epsReason either way
+    enum Cause {
+      none @0;
+      noTelemetry @1;
+      build @2;
+      epsFault @3;
+      angleInvalid @4;
+      speedInvalid @5;
+      speedUnknown @6;
+      speedMismatch @7;
+      refPending @8;
+      refCheck @9;
+      targetClamp @10;
+      pandaRefused @11;
+      notRunning @12;
+      other @13;
+      callGap @14;
+      stateFault @15;
+      calUnknown @16;
+      tracking @17;
+      buildOld @18;
+      buildNew @19;
+      calInvalid @20;
+      protocol @21;
+      plausibility @22;
+      yawCheck @23;
+      senderCheck @24;
+    }
+  }
+
+  # The stock cruise's own distance setting in dash bars (1 closest), where it follows the wheel's
+  # distance buttons itself while openpilot drives (Mazda's live radar under the radar race); 0
+  # where it does not, or while it shows none. selfdrived sets the personality from it.
+  stockGapBars @6 :UInt8;
+  # The PCM's coast line on a car whose carstate models it (Mazda under the radar race, opendbc
+  # car/mazda/coast.py). Logged only: nothing reads it on the car yet. Default on every other car.
+  coastModel @7 :CoastModel;
+  # The radar race's wait for the panda to measure where the PCM reads the radar's frame (race_read.py):
+  # waiting on a car with no earlier drive's read to race on, measured from the frame that wait ends by
+  # measuring. While waiting, stockEcu carries what the driver has to do; this says why, for the wording.
+  raceRead @8 :RaceRead;
+  # Why the radar race's monitor (Mazda carstate update_race) says the race is lost, while it does: the PCM's
+  # radar-cruise inhibit, its echo showing the radar's command, or a frozen echo. none otherwise and on other cars.
+  raceLost @9 :RaceLost;
+
+  struct CoastModel {
+    # a known gear: the line below means something
+    valid @0 :Bool;
+    # coasting accel in this gear on a level road, before the low-speed fade and the filter, m/s2
+    coastFlat @1 :Float32;
+    # the PCM's disturbance term as modelled: the accelerometer less the wheel accel, low-passed and
+    # held through braking and shifts; subtracted from the coast (positive uphill), m/s2
+    grade @2 :Float32;
+    # the accel the car makes coasting on this road: the line, m/s2
+    coast @3 :Float32;
+    # the cruise request under which the PCM asks the DSC to brake (coast less 0.15), m/s2
+    brakeLine @4 :Float32;
+    gear @5 :UInt8;
+    fuelCut @6 :Bool;
+    observerFrozen @7 :Bool;
+  }
 
   enum IcbmActivation {
     unset @0;
     passive @1;
     active @2;
+  }
+
+  enum RaceRead {
+    none @0;
+    waiting @1;
+    measured @2;
+  }
+
+  enum RaceLost {
+    none @0;
+    inhibit @1;
+    radarTaken @2;
+    frozen @3;
   }
 
   enum StockEcuState {
@@ -680,6 +847,7 @@ struct CarStateZP @0xc879af11c43cb400 {
 struct CarControlZP @0xaadf9bc39b7bd41e {
   laneChangeSmoothing @0 :LaneChangeSmoothing;
   icbmHold @1 :Bool;  # SelfdriveStateZP.icbmHold, for the car's button sender
+  planAccel @2 :Float32;  # longitudinalPlan.aTarget, for a car that keeps commanding while the driver's gas overrides
 
   struct LaneChangeSmoothing {
     jerkFactor @0 :Float32;
@@ -693,7 +861,29 @@ struct LongitudinalPlanZP @0xc3b0556e1118c2db {
   # lowest planned speed on the model horizon, m/s (smart cruise control vision); 0 = no
   # lookahead (feature off, long disabled, or no model), 255 caps "nothing binding ahead"
   sccVAheadMin @3 :Float32;
-  stopSign @4 :StopSign;
+  # stock_gap: the follow time handed to the solver from the stock cruise's distance setting, s (0 = the
+  # personality's), and the m of STOP_DISTANCE given back behind leads radar and camera agree on
+  stockGapTFollow @4 :Float32;
+  stockGapRoom @5 :Float32;
+  # radar_stop: the m under STOP_DISTANCE leadOne has earned
+  radarStopRoom @6 :Float32;
+  rollIn @7 :RollIn;
+
+  # roll_in: the lead MPC as the floor under the model's request for the last metres behind a stopped lead
+  struct RollIn {
+    authority @0 :Float32;  # 0..1; what it would take while roll_in.ENGAGED is off
+    release @1 :Release;    # why the model has the stop back
+    planGap @2 :Float32;    # m between the lead and where the model's plan stops, 0 = not rolling in
+
+    enum Release {
+      none @0;
+      modelBrake @1;   # the model's acceleration fell in a step
+      stopPoint @2;    # the model's planned stop pulled back from the lead
+      standstill @3;   # the car is down to a standstill
+    }
+  }
+
+  stopSign @8 :StopSign;  # @4 on SSA builds before the 2026-12-24 develop merge
 
   # Stop Sign Assist (StopSignAssist toggle): a full stop where the model plans a rolling one
   struct StopSign {
@@ -780,6 +970,7 @@ struct LongitudinalPlanZP @0xc3b0556e1118c2db {
     added @6 :Float32;         # retired 2026-10-27; m/s the envelope had put on the car
     fade @7 :Float32;          # 0..1 from the bend ahead at the current speed
     planFade @8 :Float32;      # 0..1 from the slowdown the plan or a closing lead sets over 10 s; caps gain
+    launch @9 :Float32;        # 0..1: a radar lead is driving off, the lift is let in under walking pace; 0 from 8 m/s up
 
     enum Inhibit {
       disabled @0;      # the ExperimentalModeSetSpeed toggle is off (and logs from before it)

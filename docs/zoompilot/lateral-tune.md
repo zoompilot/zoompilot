@@ -304,7 +304,9 @@ centers, the values, the per-bin decays and learned flags, and the points.
 
 Restore (`_restore_ext_cache`, guards added 2026-09-02 in `fbabecf35c`): both caches
 must carry upstream's restore key (fingerprint, tuning type, offline seeds, VERSION, via
-`CarParamsPrevRoute`) and the fork cache this config's `seed_version` and bin centers. Each
+the CarParams torqued stored beside the cache in `LiveTorqueCarParams`, or `CarParamsPrevRoute`
+for a cache from before 2026-12-08; only a torque-steered car writes either cache, so an
+angle-mode drive leaves the torque learning as it was) and the fork cache this config's `seed_version` and bin centers. Each
 bin is judged on its own: its value and decay restore only when it was written learned (fit
 since its last reseed; a pre-2026-10-21 cache has no flag and uses the valid flag), so a bin
 that never learned always takes its current seed. Until 2026-10-21 the values came back only

@@ -7,6 +7,7 @@ See the LICENSE.md file in the root directory for more details.
 
 from opendbc.car.structs import car
 from opendbc.sunnypilot.car.interfaces import has_bsm
+from opendbc.sunnypilot.car.mazda.angle_mode import ANGLE_MODE_PARAM, angle_eps_fitted
 from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import (
   BigButtonSP,
   BigMultiParamToggleSP,
@@ -108,10 +109,18 @@ class SteeringLayoutMici(NavScroller):
     for btn in [self._mads_settings_btn, self._lane_change_btn, self._blinker_settings_btn, self._torque_settings_btn]:
       btn.set_subtitle_font_size(24)
 
+    # how openpilot steers a Mazda angle EPS. card reads it at the car start, so onroad a change cycles onroad
+    self._angle_mode = BigParamControlSP(tr("steer by angle"), ANGLE_MODE_PARAM, toggle_callback=self._on_angle_mode,
+                                         description=tr("Off steers by torque, like stock firmware.\n" +
+                                                        "Changes only while disengaged. Onroad, steering restarts to switch."))
+    self._angle_mode.set_visible(self._angle_eps_fitted)
+    self._angle_mode.set_enabled(lambda: not ui_state.engaged)
+    ui_state.add_engaged_transition_callback(self._angle_mode.refresh)
+
     self._scroller.add_widgets([
       self._mads_settings_btn, self._lane_change_btn,
       self._blinker_settings_btn,
-      self._torque_settings_btn, self._nnlc_toggle,
+      self._torque_settings_btn, self._nnlc_toggle, self._angle_mode,
     ])
 
     self._mads_toggle = BigParamControlSP(tr("steer without cruise"), "Mads",
@@ -351,6 +360,14 @@ class SteeringLayoutMici(NavScroller):
   @staticmethod
   def _is_mazda() -> bool:
     return ui_state.offroad_brand() == "mazda"
+
+  @staticmethod
+  def _angle_eps_fitted() -> bool:
+    return angle_eps_fitted(ui_state.CP)
+
+  @staticmethod
+  def _on_angle_mode(on: bool):
+    ui_state.set_car_setup_param(ANGLE_MODE_PARAM, on)
 
   def _bsm_delay_on(self, alc_val: int) -> bool:
     """The BSM delay is stored on and applies: an auto mode on a car with BSM."""

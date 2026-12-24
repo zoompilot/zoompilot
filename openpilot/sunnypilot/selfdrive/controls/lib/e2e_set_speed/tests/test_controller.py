@@ -320,3 +320,55 @@ def test_approach_follows_the_personality():
   for v in approach.APPROACH_BP:
     relaxed, standard, aggressive = (approach.approach_accel(v, v + FAR, p) for p in (relaxed_p, standard_p, aggressive_p))
     assert relaxed == pytest.approx(standard - 0.15) and aggressive == pytest.approx(standard + 0.15)
+
+
+V_CREEP = 1.  # m/s, well under the walking-pace fade-in
+# a lead the radar tracks and the model sees, driving off
+DEPARTING = {'radar': True, 'modelProb': 0.9, 'dRel': 14., 'vLead': 3., 'vRel': 2., 'aLeadK': 0.8}
+
+
+def test_departing_radar_lead_lets_the_lift_in():
+  ctl = new_controller()
+  sm = build_sm(V_CREEP, lead=DEPARTING)
+  out = [0.] + [run(ctl, 1, sm) for _ in range(round(A_CRUISE / (c.LAUNCH_RISE_JERK * DT)) + 5)]
+  assert max(np.diff(out)) <= c.LAUNCH_RISE_JERK * DT + 1e-9
+  assert max(out) <= A_CRUISE + 1e-9
+  assert out[-1] == pytest.approx(A_CRUISE)
+  assert ctl.launch == 1.
+
+
+# what takes a launch away: build_sm arguments on top of a departing lead
+NO_LAUNCH = [
+  {'lead': None},                               # no lead
+  {'lead': {**DEPARTING, 'radar': False}},      # a camera-only lead
+  {'lead': {**DEPARTING, 'modelProb': 0.3}},    # a radar track the model does not see
+  {'lead': {**DEPARTING, 'vLead': 0.5}},        # barely moving
+  {'lead': {**DEPARTING, 'vRel': 0.}},          # not pulling away
+  {'lead': {**DEPARTING, 'aLeadK': -0.5}},      # slowing again
+  {'lead': {**DEPARTING, 'dRel': 4.}},          # no room behind it
+  {'should_stop': True},                        # the model asks for a stop
+  {'blinker': True},                            # signalling a turn
+]
+
+
+@pytest.mark.parametrize("change", NO_LAUNCH)
+def test_launch_needs_every_condition(change):
+  ctl = new_controller()
+  assert run(ctl, 100, build_sm(V_CREEP, **{'lead': DEPARTING, **change})) == 0.
+  assert ctl.launch == 0.
+
+
+@pytest.mark.parametrize("change, a_model", [(change, 0.) for change in NO_LAUNCH] + [({}, -0.5)])
+def test_launch_lift_lets_go_at_once(change, a_model):
+  """A condition goes, or the model brakes: the lift is gone on the same frame."""
+  ctl = new_controller()
+  assert run(ctl, 100, build_sm(V_CREEP, lead=DEPARTING)) == pytest.approx(A_CRUISE)
+  assert run(ctl, 1, build_sm(V_CREEP, **{'lead': DEPARTING, **change}), a_model=a_model) == a_model
+
+
+def test_departing_lead_does_not_change_the_rise_at_speed():
+  ctl = new_controller()
+  sm = build_sm(V_EGO, lead=DEPARTING)
+  out = [0.] + [run(ctl, 1, sm) for _ in range(50)]
+  assert max(np.diff(out)) <= c.RISE_JERK * DT + 1e-9
+  assert ctl.launch == 0.

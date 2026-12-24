@@ -32,6 +32,8 @@ AssistState = custom.LongitudinalPlanSP.SpeedLimit.AssistState
 IcbmActivation = custom.CarStateZP.IcbmActivation
 
 IS_MICI = HARDWARE.get_device_type() == 'mici'
+# the angle EPS's update hint: the current release, by its name in the flasher (eps_flash releases.json)
+EPS_UPDATE_TEXT = "Update the EPS to V5.2 in Developer settings"
 
 EVENT_NAME_ZP = {v: k for k, v in EventNameZP.schema.enumerants.items()}
 
@@ -45,6 +47,15 @@ STOCK_ECU_ALERT_TEXT = {
   StockEcuState.STOCK_CRUISE_ON: ("Longitudinal Not Ready", "Turn off cruise"),
   StockEcuState.RESTORING: ("Longitudinal Disabling", "Wait a few seconds"),
   StockEcuState.FAILED: ("Longitudinal Failed", "Restart the car"),
+}
+
+
+# The same states while the radar race waits for the panda to measure where the PCM reads the radar's frame
+# (a car's first race drive, a few seconds at a stop with the cruise off).
+RACE_READ_ALERT_TEXT = {
+  StockEcuState.STARTING: ("Calibrating Radar Race", "Stay stopped"),
+  StockEcuState.PARK_TO_TAKE_OVER: ("Radar Race Not Ready", "Stop to calibrate"),
+  StockEcuState.STOCK_CRUISE_ON: ("Radar Race Not Ready", "Turn off cruise"),
 }
 
 
@@ -71,12 +82,22 @@ def big_model_ready_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.Sub
                Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 2.)
 
 
+def stock_ecu_text(sm: messaging.SubMaster, state: str) -> tuple[str, str]:
+  """What to tell the driver in this state: the takeover's words, or the radar race's while it waits for its read."""
+  text = RACE_READ_ALERT_TEXT if str(sm['carStateSP'].zoompilot.raceRead) == "waiting" else STOCK_ECU_ALERT_TEXT
+  return text.get(state, text[StockEcuState.STARTING])
+
+
 def stock_ecu_not_ready_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   state = str(sm['carStateSP'].zoompilot.stockEcu)
   if state == StockEcuState.STARTING and not CS.standstill:
     state = StockEcuState.PARK_TO_TAKE_OVER  # the takeover needs a stop either way
-  title, line = STOCK_ECU_ALERT_TEXT.get(state, STOCK_ECU_ALERT_TEXT[StockEcuState.STARTING])
+  title, line = stock_ecu_text(sm, state)
   return NoEntryAlert(line, alert_text_1=title)
+
+
+def stock_ecu_initializing_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  return NormalPermanentAlert(*stock_ecu_text(sm, StockEcuState.STARTING), priority=Priority.MID)
 
 
 def _set_speed_ms(CS: car.CarState, sm: messaging.SubMaster) -> float:
@@ -217,7 +238,12 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # Stopped with the takeover still starting: unprompted, re-raised every frame it holds. MID so
   # the startup and big model banners (LOWER/LOW) cannot cover it while the driver waits.
   EventNameZP.stockEcuInitializing: {
-    ET.PERMANENT: NormalPermanentAlert(*STOCK_ECU_ALERT_TEXT[StockEcuState.STARTING], priority=Priority.MID),
+    ET.PERMANENT: stock_ecu_initializing_alert,
+  },
+
+  # the radar race's wait for its read ends in notNeeded, not ready: its own line when the measurement lands
+  EventNameZP.raceReadReady: {
+    ET.PERMANENT: NormalPermanentAlert("Radar Race Ready", "Calibrated", duration=2.),
   },
 
   # the takeover landed: the car's own emergency braking went with the radar
@@ -233,6 +259,57 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       "Restart the car",
       AlertStatus.normal, AlertSize.mid,
       Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2),
+  },
+
+  # DRIVE ended on the car side three times within 10 s (panda refused, the EPS never steered, its
+  # target clamp): each retries on its own and raises no fault. Held until 10 s pass without one.
+  EventNameZP.angleEpsNotSteering: {
+    ET.WARNING: Alert(
+      "Take Control",
+      "EPS Is Not Accepting Steering",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.steerRequired, AudibleAlert.prompt, .2),
+  },
+
+  # The EPS found its own state corrupt and re-initialised (reason 13): steering resumes after the
+  # re-arm. One frame per occurrence; the alert's duration keeps it up.
+  EventNameZP.angleEpsStateFault: {
+    ET.WARNING: Alert(
+      "EPS Reset Its Steering",
+      "Steering resumes on its own",
+      AlertStatus.normal, AlertSize.mid,
+      Priority.LOW, VisualAlert.steerRequired, AudibleAlert.prompt, 3.),
+  },
+
+  # An EPS build or calibration this openpilot does not speak: steerFaultPermanent, so upstream's
+  # steerUnavailable already refuses entry and disables, but its "restart the car" does not help.
+  # These say which side to update. PERMANENT and MID, over steerUnavailable's LOWER / LOW texts.
+  # Every angle car runs the current release (v4), so an older build or any other calibration is
+  # an EPS to update; eps_flash recognises the older releases and updates them.
+  EventNameZP.angleEpsBuildOld: {
+    ET.PERMANENT: NormalPermanentAlert("EPS Firmware Needs Updating", EPS_UPDATE_TEXT, priority=Priority.MID),
+  },
+  # An EPS flash or restore from the developer page has not ended with the EPS application reporting the
+  # expected image (sunnypilot/system/eps_flash, EpsFlashLock): steerUnavailable refuses steering, this
+  # says why and where to finish it.
+  EventNameZP.angleEpsFlashLocked: {
+    ET.PERMANENT: NormalPermanentAlert("EPS Flash Not Finished", "Resume or restore it in Developer settings", priority=Priority.MID),
+  },
+  EventNameZP.angleEpsBuildNew: {
+    ET.PERMANENT: NormalPermanentAlert("openpilot Older Than EPS Firmware", "Update openpilot", priority=Priority.MID),
+  },
+  EventNameZP.angleEpsCalUnknown: {
+    ET.PERMANENT: NormalPermanentAlert("Unknown EPS Calibration", EPS_UPDATE_TEXT, priority=Priority.MID),
+  },
+  # The EPS refuses its own calibration block (reason 10 with FAULT): it never clears, a restart
+  # does not help, only a reflash of the calibration.
+  EventNameZP.angleEpsCalInvalid: {
+    ET.PERMANENT: NormalPermanentAlert("EPS Rejected Its Calibration", "Reflash the EPS calibration", priority=Priority.MID),
+  },
+  # A feedback frame that breaks the EPS protocol (a call-gap frame with a counter or ARMED set): not
+  # the EPS build this openpilot speaks.
+  EventNameZP.angleEpsProtocol: {
+    ET.PERMANENT: NormalPermanentAlert("EPS Firmware Not Recognized", EPS_UPDATE_TEXT, priority=Priority.MID),
   },
 
   # Set Speed Assist switched, from the distance button or the UI (selfdrived_zp)

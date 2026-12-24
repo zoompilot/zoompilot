@@ -1,4 +1,7 @@
 #include "selfdrive/pandad/pandad.h"
+
+#include <cstdlib>
+
 #include "openpilot/cereal/messaging/messaging.h"
 #include "common/swaglog.h"
 
@@ -82,6 +85,13 @@ void PandaSafety::setSafetyMode(const std::vector<std::string> &params_string) {
   LOGW("setting safety model: %d, param: %d, alternative experience: %d, param_sp: %d", (int)safety_model, safety_param, alternative_experience, safety_param_sp);
   panda_->set_alternative_experience(alternative_experience, safety_param_sp);
   panda_->set_safety_model(safety_model, safety_param);
+
+  // zoompilot: the PCM's read of the radar's frame, where card stored one for this car (race_read.py)
+  std::string seed = params_.get("RaceReadSeed");
+  if (!seed.empty()) {
+    uint32_t v = std::strtoul(seed.c_str(), nullptr, 10);
+    panda_->set_race_read(v & 0xFFFFU, (v >> 16) & 0xFFFFU);
+  }
 }
 
 bool PandaSafety::getOffroadMode() {

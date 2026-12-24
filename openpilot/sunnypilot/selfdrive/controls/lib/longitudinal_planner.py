@@ -29,6 +29,10 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import pcm_
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.icbm_latch import icbm_active
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist_zp import SpeedLimitAssistZP
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver
+from openpilot.sunnypilot.selfdrive.controls.lib.radar_stop import RadarStopBonus, stock_stop_bonus
+from openpilot.sunnypilot.selfdrive.controls.lib.roll_in import RollIn
+from openpilot.sunnypilot.selfdrive.controls.lib.stock_gap import StockGap
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_hold import StopHold
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import StopSignAssist
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.models.helpers import get_active_bundle
@@ -73,6 +77,10 @@ class LongitudinalPlannerSP:
     self.source = LongitudinalPlanSource.cruise
     self.e2e_alerts_helper = E2EAlertsHelper()
     self.openpilot_longitudinal = CP.openpilotLongitudinalControl
+    # the room needs the radar's own tracks: on the Mazda that is the radar race, the teardown has none
+    self.radar_stop = RadarStopBonus(stock_stop_bonus(CP.brand) if self.openpilot_longitudinal and not CP.radarUnavailable else 0.0)
+    self.stock_gap = StockGap(CP.brand)
+    self.roll_in = RollIn()
 
     self.output_v_target = 0.
     self.output_a_target = 0.
@@ -80,10 +88,20 @@ class LongitudinalPlannerSP:
     self.a_cruise = 0.
     self.a_cruise_prev = 0.
     self.v_ego = 0.
+    self.stop_hold = StopHold()
 
   def _sla_owner(self, icbm: bool):
     # the machine exists only on pcm openpilot-long cars, where it owns SLA while ICBM is passive
     return self.sla_machine if self.sla_machine is not None and not icbm else self.sla_mirror
+
+  # LongitudinalPlanner assigns this every frame: a release shorter than the debounce keeps the stop
+  @property
+  def output_should_stop(self) -> bool:
+    return self.stop_hold.should_stop
+
+  @output_should_stop.setter
+  def output_should_stop(self, should_stop: bool) -> None:
+    self.stop_hold.update(should_stop)
 
   def update_targets(self, sm: messaging.SubMaster, v_ego: float, a_ego: float, v_cruise: float) -> tuple[float, float]:
     CS = sm['carState']
@@ -181,7 +199,10 @@ class LongitudinalPlannerSP:
     a_e2e = self.e2e_set_speed.update(sm, a_model, a_chill, is_e2e, reset_state, steer_lat_accel)
     if not is_e2e:
       return ACCEL_MAX, False
-    return a_e2e, should_stop_model
+    # the last metres behind a stopped lead with room earned belong to the lead MPC (roll_in). The room is
+    # this frame's: the host steps radar_stop before it builds the e2e candidate
+    return self.roll_in.update(self.v_ego, sm['radarState'].leadOne, self.radar_stop.agreed[0], float(self.radar_stop.bonus[0]),
+                               sm['modelV2'], a_e2e, should_stop_model, float(a_mpc))
 
   def update_stop_sign(self, sm: messaging.SubMaster, reset_state: bool) -> tuple[float, bool] | None:
     """Stop Sign Assist's candidate for the host's minimum, or None while it asks for nothing.
@@ -206,6 +227,16 @@ class LongitudinalPlannerSP:
     scc_curves = self.scc.vision.enabled and self.openpilot_longitudinal
     if scc_curves != isinstance(self.curve_speed, NoCurveSpeed):
       self.curve_speed = NoCurveSpeed() if scc_curves else CurveSpeed(self.dt)
+
+  def stock_t_follow(self, sm: messaging.SubMaster, v_ego: float, stop_bonus) -> float | None:
+    """The follow time of the stock cruise's distance setting, where the car reports one, on the stock
+    cruise's own stop distance behind leads both sensors agree on (stock_follow, stock_gap)."""
+    gap_bars = int(sm['carStateSP'].zoompilot.stockGapBars) if self.openpilot_longitudinal else 0
+    return self.stock_gap.update(gap_bars, v_ego, sm['radarState'], sm['modelV2'].leadsV3, stop_bonus)
+
+  def radar_stop_bonus(self, sm: messaging.SubMaster, v_ego: float):
+    """Each lead's room under STOP_DISTANCE, earned where radar and camera agree on it (radar_stop)."""
+    return self.radar_stop.update(v_ego, sm['carState'].aEgo, sm['radarState'], sm['modelV2'].leadsV3)
 
   def update(self, sm: messaging.SubMaster) -> None:
     self._update_curve_speed()
@@ -276,6 +307,10 @@ class LongitudinalPlannerSP:
     self.e2e_set_speed.fill(zoompilot.e2eSetSpeed)
     # zoompilot's vision planner only; 0 tells the ICBM servo there is no lookahead
     zoompilot.sccVAheadMin = float(getattr(self.scc.vision, 'v_ahead_min', 0.))
+    zoompilot.stockGapTFollow = float(self.stock_gap.t_follow or 0.)
+    zoompilot.stockGapRoom = float(self.stock_gap.room)
+    zoompilot.radarStopRoom = float(self.radar_stop.bonus[0])
+    self.roll_in.fill(zoompilot.rollIn)
     self.stop_sign.fill(zoompilot.stopSign)
 
     pm.send('longitudinalPlanSP', plan_sp_send)

@@ -20,7 +20,7 @@ SELECT_COMPARE_FIELDS = {
 }
 SMOOTH_FIELDS = ['yaw_rate', 'roll']
 JUNK_IDX = 100
-CONSISTENT_SPIKES_COUNT = 10
+CONSISTENT_SPIKES_COUNT = 52  # locationd's INPUT_INVALID_LIMIT at the 104 Hz sensor rate
 
 
 class Scenario(Enum):
@@ -166,8 +166,8 @@ class TestLocationdScenarios(OpenpilotTestCase):
     Expected Result: inputsOK becomes False after N of bad measurements
     """
     _, replayed_data = run_scenarios(Scenario.GYRO_CONSISTENT_SPIKES)
-    assert np.diff(replayed_data['inputs_flag'])[501] == -1.0
-    assert np.diff(replayed_data['inputs_flag'])[708] == 1.0
+    assert np.diff(replayed_data['inputs_flag'])[509] == -1.0
+    assert np.diff(replayed_data['inputs_flag'])[716] == 1.0
 
   def test_accel_off(self):
     """
@@ -207,8 +207,8 @@ class TestLocationdScenarios(OpenpilotTestCase):
     Expected Result: inputsOK becomes False after N of bad measurements
     """
     _, replayed_data = run_scenarios(Scenario.SENSOR_TIMING_CONSISTENT_SPIKES)
-    assert np.diff(replayed_data['inputs_flag'])[501] == -1.0
-    assert np.diff(replayed_data['inputs_flag'])[707] == 1.0
+    assert np.diff(replayed_data['inputs_flag'])[509] == -1.0
+    assert np.diff(replayed_data['inputs_flag'])[716] == 1.0
 
   def test_camodo_drop(self):
     """
@@ -227,8 +227,9 @@ class TestLocationdScenarios(OpenpilotTestCase):
     """
     Test: consistent invalid cameraOdometry messages in the middle of the segment
     Expected Result:
-      - inputsOK: False from the second drop, True again ~10 secs after the last one
+      - inputsOK: False from the tenth drop, True again ~10 secs after the last one
     """
     _, replayed_data = run_scenarios(Scenario.CAMODO_CONSISTENT_DROPS)
-    assert np.diff(replayed_data['inputs_flag'])[500] == -1.0
-    assert np.diff(replayed_data['inputs_flag'])[709] == 1.0
+    # the 0.5 s invalid input limit (openpilot #39601): ten dropped frames to trip, not two
+    assert np.diff(replayed_data['inputs_flag'])[508] == -1.0
+    assert np.diff(replayed_data['inputs_flag'])[750] == 1.0

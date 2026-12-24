@@ -154,7 +154,9 @@ class ModelsLayout(Widget):
       desc += f"<br>{tr('Live Steer Delay:')} {ui_state.sm['lateralDelay'].lateralDelay:.3f} s"
     elif ui_state.CP is not None:
       sw = float(ui_state.params.get("LagdToggleDelay", return_default=True))
-      cp = ui_state.CP.steerActuatorDelay
+      # an angle EPS reports its firmware's own delay, which lagd uses in place of CarParams' (livedelay/firmware_lag.py)
+      firmware_delay = ui_state.sm['carStateSP'].zoompilot.angleEps.steerActuatorDelay
+      cp = firmware_delay if firmware_delay > 0. else ui_state.CP.steerActuatorDelay
       desc += f"<br>{tr('Actuator Delay:')} {cp:.2f} s + {tr('Software Delay:')} {sw:.2f} s = {tr('Total Delay:')} {cp + sw:.2f} s"
     self.delay_control.set_description(desc)
 

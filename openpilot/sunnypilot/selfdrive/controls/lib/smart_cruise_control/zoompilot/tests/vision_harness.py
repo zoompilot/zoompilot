@@ -93,6 +93,13 @@ def vehicle_params(roll: float | None = None):
   return vp.vehicleParameters
 
 
+def car_state(left_blinker: bool = False, right_blinker: bool = False):
+  cs = messaging.new_message('carState')
+  cs.carState.leftBlinker = left_blinker
+  cs.carState.rightBlinker = right_blinker
+  return cs.carState
+
+
 def curve_at(d_curve: float, kappa: float = CURVE_KAPPA):
   return lambda s: kappa if s >= d_curve else 0.
 
@@ -136,7 +143,7 @@ class VisionCase:
     controls_state = messaging.new_message('controlsState')
     controls_state.controlsState.curvature = float(cur_curvature)
     return {'modelV2': model_for_road(v, kappa_fn, v_model, attenuate, big).modelV2,
-            'controlsState': controls_state.controlsState, 'vehicleParameters': vehicle_params(roll)}
+            'controlsState': controls_state.controlsState, 'vehicleParameters': vehicle_params(roll), 'carState': car_state()}
 
   def run_road(self, v: float, kappa_fn, n: int = 3, cur_curvature: float = 0.,
                v_model: float | None = None, setpoint: float = SETPOINT,

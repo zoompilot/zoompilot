@@ -1,3 +1,93 @@
+zoompilot v2026.12.20
+=====================
+* Mazda angle mode (experimental): less drift in highway curves (refit steer ratio).
+* Slow for Curves no longer brakes for a turn you signal, or right after it.
+* Lane turn desire
+  * No longer plans a second turn mid-turn.
+  * Steer against a turn planned too early to stop it.
+* Cloud: drive reports include lane turns, to build a replacement for sunnypilot's lane turn desire.
+
+zoompilot v2026.12.19
+=====================
+* Mazda alpha longitudinal, Radar Active
+  * Fewer cruise faults, including the radar dropping cruise on PW67 PCMs.
+  * Tapping the gas at a stop no longer creeps toward the car ahead. It brakes right away.
+  * A stopped car stays stopped if openpilot disengages while the radar is still in ACC.
+  * One bus error no longer pauses Radar Active.
+  * Radar Active verified on PYKB PCMs.
+  * Radar Active calibrates fresh every drive on SHBT, SH07 and SH08 PCMs (2.2 diesel), since they move their timing each start.
+* Mazda alpha longitudinal: dash bars 2 and 3 are both standard personality now, 4 is relaxed.
+* Mazda angle steering EPS firmware (experimental)
+  * Flashes angle EPS V5.2: holds lane center better at highway speeds.
+  * Fewer false "not steering" alerts.
+* Cloud: drive list shows your local time and counts bookmarks.
+
+zoompilot v2026.12.17
+=====================
+* Mazda alpha longitudinal
+  * Added calibration for Radar Active to settle cruise faults across PCMs. Only required on the first drive after install.
+  * PX2H, PX2D and PW8G PCMs need no calibration.
+  * Radar Race Test added to Developer Settings. Results are sent to me to confirm radar support for all Mazdas.
+* Mazda angle steering EPS firmware (experimental)
+  * You can flash EPS from comma 3X now.
+  * Flashing works on cars that don't report a VIN.
+  * Steer by angle setting on comma 3X and in sunnylink.
+* New Cloud menu: Firehose and sunnylink live here now.
+  * Send a Route: securely send me a route (no video) directly from comma.
+  * Routes list their faults and alerts.
+  * Shows a Support Name to give on Discord when you ask for help.
+  * Reports car fingerprint to zoompilot (no VIN or personal info).
+  * Mazda drives report steering, Radar Active and fault stats to zoompilot (no video or location).
+* Switching from main to develop should be more reliable.
+
+zoompilot v2026.12.15
+=====================
+* Mazda alpha longitudinal
+  * Radar Active toggle indicates if your PCM is untested (let me know if it works for your car)
+  * Radar Active tested on various 2018-2025 CX5 PCMs
+  * CTS/TJA are disabled when radar active to avoid stock camera malfunction error
+  * No false BRAKE! warning when creeping up to a wall.
+* Mazda angle steering EPS firmware (experimental)
+  * Flashes angle EPS V5.1
+  * Improved flashing speeds and UX
+* openpilot 1.0
+* sunnypilot synced 2026-12-14
+  * Toyota: Enhanced Blind Spot Monitoring toggle.
+  * Settings backups in sunnylink work again.
+  * sunnylink reconnects right away after a network change.
+
+zoompilot v2026.12.13
+=====================
+* Mazda alpha longitudinal: new Radar Method setting, Radar Active
+  * Keeps radar enabled with longitudinal. Radar Disabled stays the default until better tested.
+  * Offered on every Mazda with alpha longitudinal, not just a few engine computers.
+  * Ready the moment the car starts, no wait to initialize.
+  * Four following distances, set with the dash's distance bars and tuned to match stock MRCC.
+  * 1 bar is the aggressive personality, 2 standard, 3 and 4 relaxed.
+  * Below 7 mph, creeps from openpilot's 6 m stop to MRCC's 4 m behind a stopped car.
+  * The radar's collision warning and emergency braking show on the comma screen.
+  * Emergency braking (AEB) is not validated yet, but I expect it to work.
+  * Syncs dash with openpilot's lead car detection.
+* Mazda alpha longitudinal, either radar method
+  * Smoother gas and braking, from decoding the engine computer and brake controller firmwares.
+  * Smoother into and out of Auto Hold.
+  * The camera's Smart City Brake Support (SCBS) warning shows on the comma screen.
+  * Alerts when the car drops out of cruise on its own.
+* Mazda angle steering EPS firmware (experimental)
+  * Developer settings has an EPS firmware page to back up, flash and restore the EPS.
+  * Restore puts the stock firmware back.
+* Synced with openpilot and sunnypilot of 2026-12-11.
+* openpilot
+  * Lane change no longer starts on its own when you engage with a hand already pushing the wheel.
+  * comma 4: stays on the home screen after a quick restart of the car; home and camera swipe is back to its old speed.
+  * comma 3X: driving personality descriptions fixed.
+* sunnypilot
+  * Holds a stop steadily instead of letting go on a brief blip in the plan.
+  * Torque steering options only show on cars that steer by torque.
+* jetlink
+  * Faster and more reliable model downloads, with better progress display and a cancel button.
+  * Models keep downloading while you drive, on Wi-Fi or cellular.
+
 zoompilot v2026.12.09-24
 ========================
 * Synced with openpilot of 2026-12-04 and sunnypilot of 2026-12-03; updating installs AGNOS 20.8.

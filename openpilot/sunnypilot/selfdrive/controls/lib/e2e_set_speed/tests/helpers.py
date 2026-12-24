@@ -20,13 +20,15 @@ def plan_ramp(v_ego: float, drop: float) -> np.ndarray:
 
 
 def build_sm(v_ego: float, plan_v=None, yaw_rate=0., gas=False, brake=False, should_stop=False,
-             hard_brake=False, force_decel=False, lane_change=False, lead=None) -> dict:
+             hard_brake=False, force_decel=False, lane_change=False, lead=None, blinker=False) -> dict:
   """Readers for the four services the controller reads. plan_v and yaw_rate take a scalar or a
-  33-point trajectory on the model's T_IDXS. lead: (dRel, vRel) of a present leadOne."""
+  33-point trajectory on the model's T_IDXS. lead: (dRel, vRel) of a present leadOne, or
+  a dict of its fields."""
   cs = messaging.new_message('carState')
   cs.carState.vEgo = v_ego
   cs.carState.gasPressed = gas
   cs.carState.brakePressed = brake
+  cs.carState.leftBlinker = blinker
 
   md = messaging.new_message('modelV2')
   vel = np.full(len(T_IDXS), v_ego) if plan_v is None else np.broadcast_to(np.asarray(plan_v, dtype=float), T_IDXS.shape)
@@ -38,8 +40,9 @@ def build_sm(v_ego: float, plan_v=None, yaw_rate=0., gas=False, brake=False, sho
 
   rs = messaging.new_message('radarState')
   if lead is not None:
-    rs.radarState.leadOne.present = True
-    rs.radarState.leadOne.dRel, rs.radarState.leadOne.vRel = (float(x) for x in lead)
+    if not isinstance(lead, dict):
+      lead = {'dRel': float(lead[0]), 'vRel': float(lead[1])}
+    rs.radarState.leadOne = {'present': True, **lead}
 
   ctrl = messaging.new_message('controlsState')
   ctrl.controlsState.forceDecel = force_decel

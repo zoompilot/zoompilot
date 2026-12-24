@@ -17,6 +17,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.sunnypilot.common.ignition import get_ignition_state
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_HW
+from openpilot.sunnypilot.system.eps_flash.page import eps_page_holds as eps_page_holds, offroad_page_holds
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
 from openpilot.common.hardware import HARDWARE, COMMA_HARDWARE
 from openpilot.common.basedir import BASEDIR
@@ -269,8 +270,9 @@ def hardware_thread(end_event, hw_queue) -> None:
     pandaStates = sm['pandaStates']
     peripheralState = sm['peripheralState']
 
-    # handle requests to cycle system started state
-    if ext.update(started_ts is not None, onroad_conditions["ignition"]):
+    # handle requests to cycle system started state; the EPS firmware page holds offroad once its hand-back is done
+    eps_page = offroad_page_holds(params, time.monotonic())
+    if ext.update(started_ts is not None, onroad_conditions["ignition"], eps_page):
       offroad_cycle_count = sm.frame
     onroad_conditions["not_onroad_cycle"] = (sm.frame - offroad_cycle_count) >= ONROAD_CYCLE_TIME * SERVICE_LIST['pandaStates'].frequency
 
@@ -377,6 +379,14 @@ def hardware_thread(end_event, hw_queue) -> None:
     startup_conditions["device_temp_engageable"] = thermal_status < ThermalStatus.overheated
 
     startup_conditions["not_flashing_chestnut"] = not chestnut.flashing
+    startup_conditions["not_flashing_eps"] = not params.get_bool("EpsFlashSession")
+    # the parked radar race test has the panda in Mazda's probe mode (pandad.cc, RaceProbeSession)
+    startup_conditions["not_probing_race"] = not params.get_bool("RaceProbeSession")
+    # the EPS firmware page holds the device offroad while it is on screen (its heartbeat, at most 3 s old)
+    # also an onroad condition: opened while parked onroad, the page takes the device offroad like Force Offroad
+    # (startup conditions are only read before the start)
+    startup_conditions["not_on_eps_page"] = not ext.eps_page_held
+    onroad_conditions["not_on_eps_page"] = not ext.eps_page_held
 
     # user-forced status
     offroad_mode = params.get_bool("OffroadMode")

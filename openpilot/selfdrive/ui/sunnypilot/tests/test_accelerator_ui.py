@@ -443,7 +443,7 @@ class TestTiciModelsPanel(UITest):
     self.ui_state.chestnut_present = False
     with jetlink(present=True, enabled=True), mock.patch.object(jetlink_adapter, 'model_state', return_value='ready'):
       layout = self._layout()
-      assert layout._bundle_to_node(bundle, noted=True).data['display_name'] == "Cinque Terre V3 · ready on Jetson"
+      assert layout._bundle_to_node(bundle, noted=True).data['display_name'] == "Cinque Terre V3 · ready on device"
       assert layout._bundle_to_node(bundle).data['display_name'] == "Cinque Terre V3"
 
   def test_the_note_says_what_the_switch_is_waiting_for(self):
@@ -554,6 +554,22 @@ class TestTiciModelsPanel(UITest):
     action = item.action_item
     rect = action.minus_btn_rect if button == "-" else action.plus_btn_rect
     action._handle_mouse_release(rl.Vector2(rect.x + rect.width / 2, rect.y + rect.height / 2))
+
+  def test_fixed_delay_shows_the_firmware_delay(self):
+    # with Live off, the actuator delay shown is the one lagd uses: an angle EPS firmware's own once reported, CarParams'
+    # until then
+    from opendbc.car.structs import car
+    self.params.put("LagdToggleDelay", 0.1, block=True)
+    layout = self._layout()
+    saved = self.ui_state.sm, self.ui_state.CP
+    self.addCleanup(lambda: (setattr(self.ui_state, "sm", saved[0]), setattr(self.ui_state, "CP", saved[1])))
+    self.ui_state.CP = car.CarParams(steerActuatorDelay=0.33)
+    for reported, shown in ((0.2, "0.20 s + Software Delay: 0.10 s = Total Delay: 0.30 s"),
+                            (0.0, "0.33 s + Software Delay: 0.10 s = Total Delay: 0.43 s")):
+      angle_eps = SimpleNamespace(steerActuatorDelay=reported)
+      self.ui_state.sm = {"carStateSP": SimpleNamespace(zoompilot=SimpleNamespace(angleEps=angle_eps))}
+      layout._update_lagd_description(False)
+      assert layout.delay_control.description.endswith(f"Actuator Delay: {shown}"), layout.delay_control.description
 
   def test_lane_turn_and_steer_delay_fold_their_toggles_in(self):
     self.ui_state.is_metric = False

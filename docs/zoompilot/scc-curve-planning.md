@@ -289,6 +289,23 @@ or less (columns as in the route sim table below):
 2.0 s is the shortest latch that brings straight-road slowdowns under the old servo's; the
 longer ones buy two more clean straights for more arrivals over the curve speed.
 
+### Signalled turns
+
+Given a turn desire (Lane Turn Desire) the model plans the turn, and the big models hold their
+turn state in `modelV2.meta.desireState` for seconds after the blinker goes off: over 3 s in
+half of Fairy Tale 2's desire windows, against 9% without the desire. The path drawn on the
+straight road past the turn is then still the turn, and the near field braked for it. In the
+2026-12-19 support report (route `00000316`) the plan went to `entering` at 22-28 km/h on a
+48 km/h set twice, once on the approach with the desire on and once for 2 s after the blinker
+went off, and the driver pressed the gas both times.
+
+A turn state above `_TURN_STATE_MIN = 0.5` on the side of a blinker seen within
+`_TURN_SIGNAL_T = 10 s` takes the read out: the solver resets and nothing is published. The
+driver paces a turn they signal. A turn state with no blinker behind it is the road and is
+planned as before, as is a blinker with no turn state (the approach above 20 mph, before the
+desire arms). Over 100 h of the owner's drives the gate held about 1 s above 30 mph and cut
+79 s of the plan; the driver was on the gas for 0.3 s of that.
+
 ## `publish_ramp` and the op-long budget
 
 The plan `aTarget` wire means two different things. On stock ACC it is not an actuator
@@ -473,6 +490,7 @@ for every brand with a measured plant (`icbm.md`).
 | `_KAPPA_BIAS_D` / `_GAIN` | 0..110 m -> 1.0..1.5 | ratio 1.00 / 0.79 / 0.30 at 30 / 80 / 130 m, cap where replay stops buying apexes | route 135, 26 apexes |
 | `_KAPPA_BIAS_V_BP` | 22.4 to 26.8 m/s | fitted on a 30 to 50 mph road | route 135 |
 | `_ESCALATION_V_BP` | 22.4 to 26.8 m/s set speed | near-field ceiling fades to the budget; at 60+ escalation bought 1 hot curve in 13 for p10 -0.99 vs -0.73 | route sim |
+| `_TURN_STATE_MIN` / `_TURN_SIGNAL_T` | 0.5 / 10 s | model turn state on the side of a recent blinker; big-model linger after the desire reached the 10 s scan window | owner 224 desire drives; route `00000316` |
 | `_HOLD_V_MAX` / `_HOLD_SEEN_T` | 22.4 m/s / 2.0 s | far read flickers below 50 mph; latch sweep above | route sim, 149 curves, 228 straights |
 | `_CONFIRM_V_BP` / `_CONFIRM_T` (map) | 20.1 to 22.4 m/s -> 0 to 2.5 s | phantoms up to 2.1 s (one 6 s), real 5.0-12.6 s; drops 7 of 10 phantoms, tightest real slack 0.58 s | 6.2 h map on, 65 episodes |
 | `_OP_LONG_A_BUDGET` | 1.2 m/s^2 | `A_CRUISE_MIN` | upstream |

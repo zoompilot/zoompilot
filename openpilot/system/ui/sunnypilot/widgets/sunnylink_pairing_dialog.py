@@ -7,6 +7,8 @@ See the LICENSE.md file in the root directory for more details.
 import base64
 
 import raylib_nb as rl
+from openpilot.common.params import Params
+from openpilot.common.qrcode import make_texture
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.widgets.pairing_dialog import PairingDialog
@@ -24,8 +26,19 @@ class SunnylinkPairingDialog(PairingDialog):
 
   def __init__(self, sponsor_pairing: bool = False):
     PairingDialog.__init__(self)
+    self.params = Params()
     self._sponsor_pairing = sponsor_pairing
     self._is_paired_prev = ui_state.sunnylink_state.is_paired()
+
+  def _generate_qr_code(self) -> None:
+    # PairingDialog now asks prime_state for comma connect's URL; this dialog shows sunnylink's
+    try:
+      if self.qr_texture and self.qr_texture.id != 0:
+        rl.unload_texture(self.qr_texture)
+      self.qr_texture = make_texture(self._get_pairing_url())
+    except Exception:
+      cloudlog.exception("QR code generation failed")
+      self.qr_texture = None
 
   def _get_pairing_url(self) -> str:
     qr_string = "https://github.com/sponsors/sunnyhaibin"

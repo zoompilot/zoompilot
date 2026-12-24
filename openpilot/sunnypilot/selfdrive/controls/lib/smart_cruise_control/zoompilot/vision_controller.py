@@ -14,6 +14,7 @@ docs/zoompilot/scc-curve-planning.md for tuning data and design details.
 import numpy as np
 
 import openpilot.cereal.messaging as messaging
+from openpilot.cereal import log
 from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
@@ -100,6 +101,15 @@ _NEAR_T_BIG = 4.0  # s
 
 _V_FLOOR = 0.5  # m/s; model velocity floor when converting yaw rate to curvature
 
+# A turn the driver signals is theirs to pace. Given a turn desire (Lane Turn Desire) the model
+# plans the turn and holds its turn state for seconds after the blinker goes off (big models:
+# over 3 s in half the windows), so the path it draws on the straight road past the turn is
+# still the turn, and braking for it slowed a car that was driving on (support report
+# 2026-12-19). A turn state on the side of a blinker seen within _TURN_SIGNAL_T takes the curve
+# read out; one with no blinker behind it is the road bending and is planned as before.
+_TURN_STATE_MIN = 0.5
+_TURN_SIGNAL_T = 10.  # s
+
 # UI state thresholds do not affect control output.
 _TURNING_LAT_ACC_TH = 1.6  # current lat acc above this displays as turning
 _LEAVING_LAT_ACC_TH = 1.3  # turning displays as leaving below this
@@ -144,6 +154,8 @@ class SmartCruiseControlVision(VisionProfile, UpstreamVision):
   def __init__(self, CP):
     super().__init__()
     self.limits = get_planning_limits(CP)
+    self.signal_age = [_TURN_SIGNAL_T, _TURN_SIGNAL_T]  # s since each blinker (left, right) was last on
+    self.signalled_turn = False
     self._reset_solver()
     self.a_out = 0.
 
@@ -164,8 +176,20 @@ class SmartCruiseControlVision(VisionProfile, UpstreamVision):
     self.seen_frames = 0  # consecutive frames a bend has bound
     self.max_pred_lat_acc = 0.
 
+  def _signalled_turn(self, sm: messaging.SubMaster) -> bool:
+    """The model is in a turn state on the side of a recent blinker."""
+    desire_state = sm['modelV2'].meta.desireState
+    if len(desire_state) <= max(log.Desire.turnLeft, log.Desire.turnRight):
+      return False
+    return any(desire_state[d] > _TURN_STATE_MIN and age < _TURN_SIGNAL_T
+               for d, age in ((log.Desire.turnLeft, self.signal_age[0]), (log.Desire.turnRight, self.signal_age[1])))
+
   def _update_calculations(self, sm: messaging.SubMaster) -> None:
+    cs = sm['carState']
+    self.signal_age = [0. if cs.leftBlinker else self.signal_age[0] + DT_MDL,
+                       0. if cs.rightBlinker else self.signal_age[1] + DT_MDL]
     if not self.long_enabled or not self.enabled:
+      self.signalled_turn = False
       self._reset_solver()
       return
 
@@ -180,6 +204,10 @@ class SmartCruiseControlVision(VisionProfile, UpstreamVision):
       return
 
     self.current_lat_acc = self.v_ego ** 2 * abs(sm['controlsState'].curvature)
+    self.signalled_turn = self._signalled_turn(sm)
+    if self.signalled_turn:
+      self._reset_solver()
+      return
 
     # Derive speed-independent curvature from model geometry.
     kappa = rate_z / np.maximum(vel, _V_FLOOR)

@@ -9,7 +9,7 @@ import time
 import numpy as np
 
 from opendbc.sunnypilot.car.lateral_tune import get_steer_rail_schedule
-from opendbc.sunnypilot.car.stock_ecu import OWNED, TAKEOVER_BRANDS, StockEcuState
+from opendbc.sunnypilot.car.stock_ecu import OWNED, StockEcuState, takes_over_every_drive
 from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.demand import needs_icbm
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.icbm_latch import icbm_active
@@ -90,23 +90,22 @@ class UIStateZP:
 
   @property
   def long_engaged(self) -> bool:
-    """openpilot is driving longitudinal right now. Not under MADS lateral-only, and not on a car
-    whose stock radar is still in charge (Mazda alpha long before the takeover blocks engaging)."""
+    """openpilot is driving longitudinal right now. Not under MADS lateral-only."""
     return self.has_longitudinal_control and self.cruise_engaged
 
   @property
   def stock_ecu_owned(self) -> bool:
-    """No stock ECU that openpilot longitudinal stands in for is still in charge (Mazda's radar
-    before the takeover, or handed back)."""
+    """No stock ECU that openpilot longitudinal stands in for is still in charge (before a takeover,
+    or handed back)."""
     if self.started and self.received_since_started('carStateSP'):
       return str(self.sm['carStateSP'].zoompilot.stockEcu) in OWNED
     # offroad and until card's first report: a car that takes over every drive has not yet, and
     # any other keeps its longitudinal UI through ignition as upstream does
-    return self.CP is None or self.CP.brand not in TAKEOVER_BRANDS
+    return self.CP is None or not takes_over_every_drive(self.CP)
 
   @property
   def stock_cruise_on(self) -> bool:
-    """The car's own cruise is engaged ahead of the takeover (Mazda's MRCC, which holds it off)."""
+    """The car's own cruise is engaged ahead of a takeover, which holds it off."""
     return (self.started and self.received_since_started('carStateSP') and
             str(self.sm['carStateSP'].zoompilot.stockEcu) == StockEcuState.STOCK_CRUISE_ON)
 
@@ -131,9 +130,20 @@ class UIStateZP:
       self.set_speed_assist(not self.speed_assist)
 
   def set_alpha_longitudinal(self, on: bool) -> None:
-    """The setting, offroad or disengaged onroad. card reads it at fingerprint, so onroad it
-    cycles the onroad state; hardwared holds that cycle for any stock ECU hand-back first."""
-    self.params.put_bool("AlphaLongitudinalEnabled", on, block=True)
+    self.set_car_setup_param("AlphaLongitudinalEnabled", on)
+    # rows that follow the switch (Set Speed Assist, the Mazda radar method) follow it on this frame, not at
+    # the next update_params
+    if self.CP is not None and self.CP.alphaLongitudinalAvailable:
+      self.has_longitudinal_control = on
+
+  def set_car_setup_param(self, key: str, value: bool | int) -> None:
+    """A setting card reads at fingerprint, offroad or disengaged onroad. Onroad it cycles the
+    onroad state; hardwared holds that cycle for any stock ECU hand-back first."""
+    self.params.put(key, value, block=True)
+    self.request_car_setup_cycle()
+
+  def request_car_setup_cycle(self) -> None:
+    """card reads car setup at fingerprint: onroad a change cycles the onroad state."""
     if self.started:
       self.params.put_bool("OnroadCycleRequested", True, block=True)
 
@@ -160,6 +170,12 @@ class UIStateZP:
       rail = float(np.interp(self.sm['carState'].vEgo, self._steer_rail_schedule[0], self._steer_rail_schedule[1]))
       torque = min(1.0, max(-1.0, torque / rail))
     self.torque_utilization = torque
+
+  @property
+  def eps_torque_reported(self) -> bool:
+    """carOutput's torque is what the EPS delivers against a rail, whatever the steer control type: an angle EPS
+    that reports it (Mazda's) shows that on the torque bar rather than the lateral accel estimate."""
+    return self._steer_rail_schedule is not None
 
   @property
   def jetlink_view(self):

@@ -5,8 +5,9 @@ This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 
-# Until openpilot longitudinal owns the stock ECU it stands in for (Mazda's radar), the onroad UI
-# is the lateral-only one: the speed dial instead of the car and distance bars, no lead chevron.
+# Until openpilot longitudinal owns the stock ECU it stands in for, the onroad UI is the lateral-only
+# one: the speed dial instead of the car and distance bars, no lead chevron. The takeover cases run on
+# Mazda's radar teardown.
 
 import inspect
 from types import SimpleNamespace
@@ -16,15 +17,19 @@ import pytest
 
 import openpilot.cereal.messaging as messaging
 from opendbc.car import structs
-from opendbc.sunnypilot.car.stock_ecu import StockEcuState
+from opendbc.car.mazda.values import MazdaFlags
+from opendbc.sunnypilot.car.stock_ecu import StockEcuState, takes_over_every_drive
 from openpilot.selfdrive.ui.mici.onroad import model_renderer as mici_model_renderer
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer as MiciModelRenderer
 from openpilot.selfdrive.ui.onroad import model_renderer
 from openpilot.selfdrive.ui.ui_state import ui_state
 
+TAKEOVER = "takeover"  # Mazda on the radar teardown
 
-def _set(monkeypatch, *, state="notNeeded", has_long=True, started=True, received=True, brand="mazda"):
-  monkeypatch.setattr(ui_state, 'CP', structs.CarParams(brand=brand))
+
+def _set(monkeypatch, *, state="notNeeded", has_long=True, started=True, received=True, brand=TAKEOVER):
+  CP = structs.CarParams(brand="mazda", flags=int(MazdaFlags.RADAR_TEARDOWN)) if brand == TAKEOVER else structs.CarParams(brand=brand)
+  monkeypatch.setattr(ui_state, 'CP', CP)
   cs_sp = messaging.new_message('carStateSP').carStateSP
   cs_sp.zoompilot.stockEcu = state
   monkeypatch.setattr(ui_state, 'has_longitudinal_control', has_long)
@@ -65,12 +70,25 @@ def test_a_takeover_car_is_lateral_only_offroad_and_until_cards_first_report(mon
   assert not ui_state.long_ready
 
 
+@pytest.mark.parametrize("brand", ["toyota", "mazda"])
 @pytest.mark.parametrize("started", [False, True])
-def test_other_cars_keep_longitudinal_through_ignition(monkeypatch, started):
+def test_other_cars_keep_longitudinal_through_ignition(monkeypatch, started, brand):
   # upstream's indicator holds from offroad into the drive; no dial in between
-  _set(monkeypatch, started=started, received=False, brand="toyota")
+  _set(monkeypatch, started=started, received=False, brand=brand)
   assert ui_state.long_ready
-  _set(monkeypatch, started=started, received=False, brand="toyota", has_long=False)
+  _set(monkeypatch, started=started, received=False, brand=brand, has_long=False)
+  assert not ui_state.long_ready
+
+
+def test_mazda_race_takes_nothing_over():
+  # the radar race leaves Mazda's radar in charge of engagement: nothing to wait for
+  assert not takes_over_every_drive(structs.CarParams(brand="mazda", openpilotLongitudinalControl=True))
+
+
+def test_mazda_radar_teardown_takes_over_every_drive(monkeypatch):
+  # the default silences the radar on every drive: offroad, longitudinal is not yet ready
+  assert takes_over_every_drive(structs.CarParams(brand="mazda", flags=int(MazdaFlags.RADAR_TEARDOWN)))
+  _set(monkeypatch, started=False, received=False)
   assert not ui_state.long_ready
 
 

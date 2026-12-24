@@ -1,0 +1,164 @@
+"""
+Copyright (c) 2026-, Zeph Leggett.
+
+This file is part of zoompilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+
+EpsFlashStatus snapshots for the mici and the tizi EPS firmware page tests: every state either page draws. No UI
+imports, so each test module still picks its own UI.
+"""
+from openpilot.sunnypilot.system.eps_flash.session import BACKUP_STEPS, flash_steps
+
+APP_STOCK = {"where": "app", "f188": "KSD5-3210X-C-00", "modified": False}
+APP_M1 = {"where": "app", "f188": "KSD5+3210X+C+00", "modified": True, "verified": True, "image": "m1.json",
+          "build": 0x0A, "cal_id": 0x0101}
+BOOT = {"where": "boot", "f188": "KJ01-3210X-A-00", "d100": 1}
+GATES_OK = {"gates_erase": [], "gates_backup": [], "battery_v": 13.62}
+ENGINE_OFF = ["battery 12.12 V, need 12.5 V (engine running or a charger)"]
+BACKUP = {"backup": {"ts": "20261206-120000", "code_is": "stock", "code_ok": True}}
+
+
+def car(**kw):
+  """epsflashd's car watch: ignition on after a rest, engine never ran."""
+  return {"car": {"ignition": True, "off_s": None, "bus": "unknown", "rested": True, "engine_off_s": 300.0,
+                  "engine_ran": False, "rest_s": 240.0, **kw}}
+LOG = "/data/eps_flash/JM3TEST/logs/20261207-101500_install.log"
+
+
+def steps(seq, upto, state="run", pct=None):
+  """seq with every step before key `upto` done and `upto` in `state`."""
+  out, seen = [], False
+  for k, label in seq:
+    if k == upto:
+      out.append({"k": k, "label": label, "state": state, "pct": pct if state == "run" else None})
+      seen = True
+    else:
+      out.append({"k": k, "label": label, "state": "todo" if seen else "done", "pct": None})
+  return out
+
+
+INSTALL = flash_steps("flash")
+UPDATE = flash_steps("update", n_erase=2, n_write=2)
+# the releases as shipped: a V5 unit (build 0x12) with V5.1 (0x13) offered
+APP_V5 = {"where": "app", "f188": "KSD5+3210X+C+00", "modified": True, "recognized": True, "build": 0x12,
+          "result_sha256": "24c06ac3a230df0dc0bae04d8a3a9d646e0a591a7581f057142e5b1497a1595c"}
+UPDATE_OFFERS = {"backup": True, "restore": True, "update": True, "update_to": 0x13,
+                 "patch": {"result_sha256": "cedbe5c7e45751ba2728418f7c1aca81946921bae673f5edb8c6c5b306616df1"}}
+RESTORE = flash_steps("restore")
+PLAIN = ["Checking the EPS before erasing.", "Checks passed, erasing.", "Part 1 of 3 written and checked."]
+
+STATES = {
+  "reading": {"busy": True, "state": "running", "action": "identify"},
+  "ignition_off": {"identity": None, "gates_erase": ["onroad: turn on Force Offroad first", "ignition off"],
+                   "gates_backup": ["onroad: turn on Force Offroad first", "ignition off"]},
+  "stock_no_backup": {"identity": APP_STOCK, **GATES_OK, "offers": {"backup": True}},
+  "stock_no_backup_parked_off": {"identity": APP_STOCK, "gates_erase": ["ignition off"], "gates_backup": ["ignition off"],
+                                 "offers": {"backup": True}},
+  "backing_up": {"busy": True, "state": "running", "action": "backup", "pct": 31, "log": LOG,
+                 "eta_s": 690, "steps": steps(BACKUP_STEPS, "code1", pct=24)},
+  "backup_compare_failed": {"state": "failed", "action": "backup", "identity": APP_STOCK, **GATES_OK, "log": LOG,
+                            "op": "backup", "op_started": 1_796_638_500.0,
+                            "offers": {"backup": True}, "steps": steps(BACKUP_STEPS, "compare", "fail"),
+                            "plain": ["Read firmware 1 of 2.", "Read firmware 2 of 2.", "The two reads differ: no backup saved."]},
+  "backed_up": {"state": "done", "action": "backup", "identity": APP_STOCK, **GATES_OK, **BACKUP, "log": LOG,
+                "op": "backup", "op_started": 1_796_638_500.0, "steps": steps(BACKUP_STEPS, "", "done"),
+                "offers": {"backup": True, "flash": True},
+                "plain": ["Read firmware 1 of 2.", "Read firmware 2 of 2.", "Read settings 1 of 2.", "Read settings 2 of 2.",
+                          "Backup saved.", "Copy /data/eps_flash off the device."]},
+  "stock_backed_up": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "offers": {"backup": True, "flash": True}},
+  "guide_engine_running": {"identity": APP_STOCK, **BACKUP, "gates_backup": [], "engine": True,
+                           "gates_erase": ["engine running: switch it off, then 4 min"],
+                           "offers": {"backup": True, "flash": True},
+                           **car(rested=False, engine_off_s=None, engine_ran=True)},
+  "guide_car_off_countdown": {"identity": APP_STOCK, **BACKUP, "gates_backup": ["ignition off"],
+                              "gates_erase": ["ignition off"], "offers": {"backup": True, "flash": True},
+                              **car(ignition=False, off_s=37.0, bus="awake", rested=False, engine_off_s=37.0)},
+  "guide_ignition_on_countdown": {"identity": APP_STOCK, **BACKUP, "gates_backup": [],
+                                  "gates_erase": [], "battery_v": 11.6,
+                                  "offers": {"backup": True, "flash": True}, **car(rested=False, engine_off_s=50.0)},
+  "guide_ignition_on": {"identity": APP_STOCK, **BACKUP, "gates_backup": ["ignition off"], "gates_erase": ["ignition off"],
+                        "offers": {"backup": True, "flash": True},
+                        **car(ignition=False, off_s=130.0, engine_off_s=130.0)},
+  "guide_install": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "offers": {"backup": True, "flash": True}, **car()},
+  "stock_engine_off": {"identity": APP_STOCK, "gates_erase": ENGINE_OFF, "gates_backup": [], **BACKUP,
+                       "offers": {"backup": True, "flash": True}},
+  "installing_check": {"busy": True, "state": "running", "action": "install", "pct": 0, "log": LOG,
+                       "steps": steps(INSTALL, "check")},
+  "installing_erase": {"busy": True, "state": "running", "action": "install", "pct": 0, "erasing_started": True,
+                       "log": LOG, "steps": steps(INSTALL, "erase2")},
+  "installing_write": {"busy": True, "state": "running", "action": "install", "pct": 62, "erasing_started": True,
+                       "log": LOG, "steps": steps(INSTALL, "write2", pct=86)},
+  "installing_restart": {"busy": True, "state": "running", "action": "install", "pct": 99, "erasing_started": True,
+                         "log": LOG, "steps": steps(INSTALL, "restart")},
+  "installed": {"state": "done", "action": "install", "log": LOG, "identity": APP_M1, **GATES_OK, **BACKUP,
+                "offers": {"backup": True, "restore": True}, "steps": steps(INSTALL, "final", "done"), "plain": PLAIN},
+  "angle_firmware": {"identity": APP_M1, **GATES_OK, **BACKUP, "offers": {"backup": True, "restore": True}},
+  "stopped_before_erase": {"state": "failed", "action": "install", "identity": APP_STOCK, **GATES_OK, **BACKUP,
+                           "log": LOG, "offers": {"backup": True, "flash": True}, "steps": steps(INSTALL, "check", "fail"),
+                           "plain": ["Checking the EPS before erasing.", "Stopped: nothing changed."]},
+  "stopped_after_erase": {"state": "fatal", "action": "install", "identity": BOOT, **GATES_OK, **BACKUP, "log": LOG,
+                          "interrupted": True, "journal": {"direction": "flash", "phase": "aborted after erase"},
+                          "offers": {"resume": True, "restore": True}, "steps": steps(INSTALL, "write2", "fail"),
+                          "plain": PLAIN + ["Stopped after an erase."]},
+  "unfinished": {"identity": BOOT, **GATES_OK, **BACKUP, "lock": True, "interrupted": True,
+                 "journal": {"direction": "flash", "phase": "aborted after erase"}, "offers": {"resume": True, "restore": True}},
+  "unfinished_engine_off": {"identity": BOOT, "gates_erase": ENGINE_OFF, "gates_backup": [], **BACKUP, "interrupted": True,
+                            "journal": {"direction": "flash", "phase": "aborted after erase"},
+                            "offers": {"resume": True, "restore": True}},
+  "unfinished_lock_refused": {"identity": BOOT, **GATES_OK, **BACKUP, "interrupted": True,
+                              "journal": {"direction": "flash", "phase": "aborted after erase", "lock_refusal": "later"},
+                              "offers": {"repair": True}},
+  "restoring": {"busy": True, "state": "running", "action": "restore_stock", "pct": 40, "erasing_started": True,
+                "log": LOG, "steps": steps(RESTORE, "write2", pct=20)},
+  "restored": {"state": "done", "action": "restore_stock", "identity": APP_STOCK, **GATES_OK, **BACKUP, "log": LOG,
+               "offers": {"backup": True, "flash": True}},
+  "angle_update_available": {"identity": APP_V5, **GATES_OK, **BACKUP, "offers": UPDATE_OFFERS},
+  "angle_update_engine_off": {"identity": APP_V5, "gates_erase": ENGINE_OFF, "gates_backup": [], **BACKUP,
+                              "offers": UPDATE_OFFERS},
+  # the owner's screen, 2026-12-15: angle unit, an update offered, the battery low and the rest not seen
+  "angle_update_low_unrested": {"identity": APP_V5, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
+                                "gates_erase": ["battery 11.40 V, need 11.5 V (charger on)"],
+                                **car(rested=False, engine_off_s=20.0)},
+  "angle_update_unrested": {"identity": APP_V5, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
+                            "gates_erase": [], "battery_v": 12.4,
+                            **car(rested=False, engine_off_s=20.0)},
+  # the comma restarted (an update) with the car parked and the ignition already on: the button at once
+  "angle_update_parked_unknown": {"identity": APP_V5, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
+                                  "gates_erase": [], "battery_v": 12.4, **car(rested=False, rest="unknown")},
+  "stock_install_parked_unknown": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "offers": {"backup": True, "flash": True},
+                                   **car(rested=False, rest="unknown")},
+  "angle_update_car_off": {"identity": APP_V5, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
+                           "gates_erase": ["ignition off"], **car(ignition=False, off_s=37.0, rested=False, engine_off_s=37.0)},
+  "angle_update_car_off_low": {"identity": APP_V5, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
+                               "battery_v": 11.7, "gates_erase": ["ignition off"],
+                               **car(ignition=False, off_s=37.0, rested=False, engine_off_s=37.0)},
+  "angle_update_refused": {"identity": APP_V5, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS, "gates_erase": [],
+                           "state": "failed", "action": "update", "result": {"reason": "programming", "hint": "cycle"},
+                           **car(rested=False, engine_off_s=160.0)},
+  "angle_update_key_refused": {"identity": APP_V5, "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS,
+                               "key_refused": True,
+                               "gates_erase": ["key refused: ignition off 10 min first",
+                                               "battery 11.40 V, need 11.5 V (charger on)",
+                                               ]},
+  "updating_read": {"busy": True, "state": "running", "action": "update", "pct": 0, "log": LOG,
+                    "steps": steps(UPDATE, "held")},
+  "updating_erase": {"busy": True, "state": "running", "action": "update", "pct": 0, "erasing_started": True,
+                     "log": LOG, "steps": steps(UPDATE, "erase2")},
+  "updating_write": {"busy": True, "state": "running", "action": "update", "pct": 70, "erasing_started": True,
+                     "log": LOG, "steps": steps(UPDATE, "write2", pct=40)},
+  "updated": {"state": "done", "action": "update", "log": LOG, "identity": {**APP_M1, "build": 0x0B}, **GATES_OK,
+              **BACKUP, "offers": {"backup": True, "restore": True}, "steps": steps(UPDATE, "final", "done"),
+              "plain": ["Checking the EPS before erasing.", "Checks passed, erasing.", "Part 2 of 3 written and checked.",
+                        "Part 3 of 3 written and checked.", "The EPS restarted.", "All checks match the new firmware."]},
+  "update_stopped_after_erase": {"state": "fatal", "action": "update", "identity": BOOT, **GATES_OK, **BACKUP,
+                                 "log": LOG, "interrupted": True,
+                                 "journal": {"direction": "update", "phase": "aborted after erase"},
+                                 "offers": {"resume": True, "restore": True}, "steps": steps(UPDATE, "write1", "fail")},
+  "update_unfinished": {"identity": BOOT, **GATES_OK, **BACKUP, "interrupted": True,
+                        "journal": {"direction": "update", "phase": "aborted after erase"},
+                        "offers": {"resume": True, "restore": True}},
+  "update_kept_old": {"state": "done", "action": "restore_stock", "log": LOG, "identity": APP_V5, **GATES_OK, **BACKUP,
+                      "journal": {"direction": "repair_old", "phase": "done", "locked": True},
+                      "offers": {"backup": True}},
+  "unknown_firmware": {"identity": {**APP_M1, "verified": False}, **GATES_OK, **BACKUP, "offers": {"backup": True}},
+}
