@@ -159,6 +159,7 @@ def test_a_cut_and_the_way_on_and_back(gui, params, tmp_path, monkeypatch, way):
 def test_a_refusal_before_the_erase_from_the_page(gui, params, tmp_path, monkeypatch):
   """The file goes between the look and the slider: the daemon asks again."""
   from openpilot.sunnypilot.system.eps_flash import release
+  monkeypatch.setattr(release, "V6_RELEASED", False)
   p = Page(tmp_path, monkeypatch)
   os.remove(release.V6_TEST_FILE)
   assert not p.tap("update_v6") and not p.c.eps.tried and p.c.held() == "new"

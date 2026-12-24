@@ -103,7 +103,7 @@ ASSIST_BLOCK = (0xFFF8A47C, 0x18)  # u32 config word, u32 set, u8 mode (bit 0: d
                                    # u32 (set-1) x 0x80 at +0x14
 CONFIG_ERASED = 0xFFFFFF
 STOPPED = "stopped while reading the assist set: nothing erased"
-SET_READS = "assist_reads.json"  # what each V6 update read of the set (raised_set). A record: nothing decides on it, no other kit opens it
+SET_READS = "assist_reads.json"  # what each V6 update read of the set (raised_set). Only the page's V6 button looks at it (_read_other)
 PATCH_DIRS = (os.path.join(os.path.dirname(os.path.abspath(__file__)), "patches"), os.path.join(ROOT, "patches"))
 
 STOCK_SHA256 = "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c"   # KSD5-3210X-C-00 / KJ01-3210X-A-00
@@ -1066,8 +1066,8 @@ def closed(j: dict | None) -> bool:
 
 
 def v6_on_page(identity: dict) -> bool:
-  """Whether the page speaks of V6: the unit runs V5.2, and the owner's file names the very image this software pins."""
-  return trusted(identity) and identity.get("result_sha256") == V6_BASE_SHA256 and not R.V6_RELEASED and R.v6_refusal(V6_RESULT_SHA256) is None
+  """Whether the page speaks of V6: the unit runs V5.2, and V6 is released (or the owner's file names the very image this software pins)."""
+  return trusted(identity) and identity.get("result_sha256") == V6_BASE_SHA256 and R.v6_refusal(V6_RESULT_SHA256) is None
 
 
 def v6_problem(held: str, store: Store, patches: list, hardware: bool) -> str | None:
@@ -1082,7 +1082,7 @@ def v6_problem(held: str, store: Store, patches: list, hardware: bool) -> str | 
   if worn(store) & update_blocks(patches, held, v6_pin()):
     return "worn"
   # a set the backups do not speak against (none on record is fine): the update reads the unit's own (raised_set)
-  set_id = next((s for s in R.V6_QUAL_SETS if not _recorded_other(store, s)), None)
+  set_id = next((s for s in R.V6_QUAL_SETS if not _recorded_other(store, s) and not _read_other(store, s)), None)
   if set_id is None:
     return "set"
   return None if usable_patch(patches, STOCK_SHA256, hardware, held, "R", set_id=set_id)[0] is not None else "image"
@@ -1373,6 +1373,17 @@ def raised_set(ctx: Ctx) -> tuple[int | None, Abort | None]:
   if why:
     return None, Abort(f"no V6 update: assist set: {why}", reason="session" if off else "v6")
   return reads[0], None
+
+
+def _read_other(store: Store, set_id: int) -> bool:
+  """Whether the last V6 update read another set here, twice the same, and no backup has read one since: the page then stops
+  offering V6 to a car it is not made for. The update itself never asks this, it reads the set anew."""
+  reads = _read_json(os.path.join(store.unit_dir, SET_READS), [])
+  last = reads[-1] if isinstance(reads, list) and reads and isinstance(reads[-1], dict) else {}
+  sets = last.get("sets")
+  if not (isinstance(sets, list) and len(sets) == 2 and isinstance(sets[0], int) and sets[0] == sets[1] != set_id):
+    return False
+  return not any(isinstance(e.get("assist_set"), int) and str(e.get("ts")) > str(last.get("ts")) for e in store.backups())
 
 
 def _recorded_other(store: Store, set_id: int) -> str:

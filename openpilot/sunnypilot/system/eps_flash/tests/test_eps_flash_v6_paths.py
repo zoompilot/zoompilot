@@ -219,10 +219,11 @@ def test_without_a_pinned_image_the_command_is_refused_at_once(car, monkeypatch)
   assert view.status(c.d.snapshot())[0] == "No V6 update"
 
 
-def test_v6_is_never_the_pages_ordinary_update(car):
-  """It has a button of its own (test_eps_flash_v6_button.py), which goes with the owner's file."""
+def test_v6_is_never_the_pages_ordinary_update(car, monkeypatch):
+  """It has a button of its own (test_eps_flash_v6_button.py), which goes with the release switch or the owner's file."""
   c = car()
   assert c.page()[1] == ["update_v6", "restore_stock"] and not c.d.snapshot()["offers"]["update"]
+  monkeypatch.setattr(S.R, "V6_RELEASED", False)
   os.remove(S.R.V6_TEST_FILE)
   assert c.page()[1] == ["restore_stock"]
   runs(c, c.img["old"])

@@ -260,6 +260,8 @@ def test_an_error_of_the_transport_still_ends_the_session(car):
 @pytest.mark.parametrize("why", ["no application", "no file", "another image", "no backup", "no disk"])
 def test_what_is_asked_before_or_with_it(car, monkeypatch, why):
   c = car({"assist_set": 5, "assist_sets": [5, 5]})
+  if why in ("no file", "another image"):
+    monkeypatch.setattr(R, "V6_RELEASED", False)
   if why == "no application":
     monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: {"where": "silent"})
     with pytest.raises(S.Abort, match="does not answer") as e:
@@ -290,7 +292,7 @@ def test_what_is_asked_before_or_with_it(car, monkeypatch, why):
   assert bool(c.sent()) is (why == "no disk")
 
 
-def test_the_record_decides_nothing(car):
+def test_the_record_decides_nothing_for_the_update(car):
   c = car()
   path = os.path.join(c.d.store().unit_dir, S.SET_READS)
   S._write_json(path, [{"ts": "t", "sets": [5, 5], "why": None}])

@@ -40,12 +40,14 @@ def v6_test(stock, tmp_path, monkeypatch):
   """The owner's switch file for the pinned image (release.V6_TEST_FILE), V6 not released."""
   f = tmp_path / "v6_test"
   f.write_text(f"{S.V6_RESULT_SHA256}\n")
+  monkeypatch.setattr(R, "V6_RELEASED", False)
   monkeypatch.setattr(R, "V6_TEST_FILE", str(f))
   return f
 
 
 @pytest.fixture
 def no_v6_test(tmp_path, monkeypatch):
+  monkeypatch.setattr(R, "V6_RELEASED", False)
   monkeypatch.setattr(R, "V6_TEST_FILE", str(tmp_path / "absent"))
 
 
@@ -314,5 +316,6 @@ class TestCmd:
     assert cmd.parse(["restore_stock"]).rom is None
 
 
-def test_the_release_switch_stays_off():
-  assert R.V6_RELEASED is False and R.offered(V6) is False
+def test_v6_is_released_by_its_own_button_alone():
+  """Never as Install's or Update's newest: those stay on V5.2, which every set steers with."""
+  assert R.V6_RELEASED is True and R.offered(V6) is False and R.V53_RELEASED is False

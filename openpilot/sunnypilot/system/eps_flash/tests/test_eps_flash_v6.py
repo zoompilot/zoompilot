@@ -101,6 +101,7 @@ def stock(monkeypatch):
 def released(stock, monkeypatch, tmp_path):
   """V5.3 released, and the owner's switch file for V6 (release.V6_TEST_FILE) on the device."""
   monkeypatch.setattr(R, "V53_RELEASED", True)
+  monkeypatch.setattr(R, "V6_RELEASED", False)
   (tmp_path / "v6_test").write_text(f"{S.V6_RESULT_SHA256}\n")
   monkeypatch.setattr(R, "V6_TEST_FILE", str(tmp_path / "v6_test"))
 
@@ -584,9 +585,9 @@ def test_the_kit_blocks_cover_0x10000():
 
 
 def test_no_v6_ships_while_it_has_placeholders():
-  """V6 is unreleased (what the page would offer is not decided, D17a K11), only its pinned image is in the tree, and
+  """V6 is never Install's or Update's image, only its pinned image is in the tree, and
   nothing of it is there while its sha, CAL_ID or byte ranges are placeholders."""
-  assert R.V6_RELEASED is False and not R.offered(V6) and R.OFFERED_NAME in ("V5.2", "V5.3")
+  assert not R.offered(V6) and R.OFFERED_NAME in ("V5.2", "V5.3")
   lines = [p for _, p in S.load_patches((S.PATCH_DIRS[0],))] + S.load_releases()
   v6 = [p for p in lines if (p.get("build") or 0) >= V6]
   assert all(p.get("rom") == "R" for p in v6)

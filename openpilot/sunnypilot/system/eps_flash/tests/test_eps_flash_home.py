@@ -38,7 +38,8 @@ def test_an_update_is_announced_to_a_car_that_runs_ours(car, start, update):
   assert after[1] == view.offered_name(c.d.snapshot()) or start == "stock"       # the page of a stock car offers, the home screen does not ask
 
 
-def test_no_v6_news_without_its_file(car):
+def test_no_v6_news_while_it_is_unreleased_and_has_no_file(car, monkeypatch):
+  monkeypatch.setattr(R, "V6_RELEASED", False)
   c = car()
   os.remove(R.V6_TEST_FILE)
   assert alerts(c) == ((None, None), (None, None))
@@ -73,6 +74,7 @@ def test_the_alerts_are_written_only_when_they_change(car, monkeypatch):
   for t in (100.0, 101.0, 106.0, 112.0):
     c.d.update_alerts(c.d.snapshot(), t)
   assert said == [("Offroad_EpsUnfinished", False, None), ("Offroad_EpsUpdate", True, "V6")]
+  monkeypatch.setattr(R, "V6_RELEASED", False)
   os.remove(R.V6_TEST_FILE)
   c.d.update_alerts(c.d.snapshot(), 118.0)
   assert said[2:] == [("Offroad_EpsUpdate", False, None)]

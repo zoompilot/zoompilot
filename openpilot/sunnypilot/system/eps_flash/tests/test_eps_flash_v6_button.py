@@ -47,7 +47,8 @@ def test_it_is_there_on_v52_with_everything_right(car):
 
 
 @pytest.mark.parametrize("said", [None, "", "yes", "ab" * 32, "stock", "new", "short", "a folder"])
-def test_without_the_very_images_sha_the_page_is_as_it_was(car, said):
+def test_unreleased_and_without_the_very_images_sha_the_page_is_as_it_was(car, monkeypatch, said):
+  monkeypatch.setattr(R, "V6_RELEASED", False)
   c = car()
   os.remove(R.V6_TEST_FILE)
   if said == "a folder":
@@ -96,11 +97,38 @@ def test_a_read_that_found_something_else_gets_neither(car, monkeypatch):
   assert "v6" not in offer() and "v6_why" not in offer()
 
 
-def test_the_released_switch_opens_no_button(car, monkeypatch):
-  """What the page would offer then is not decided."""
+def test_released_it_needs_no_file(car):
   c = car()
-  monkeypatch.setattr(R, "V6_RELEASED", True)
+  os.remove(R.V6_TEST_FILE)
+  assert R.V6_RELEASED and look(c)[:2] == (True, None)
+
+
+def test_a_stock_unit_installs_v52_first(car):
+  c = car("stock")
+  os.remove(R.V6_TEST_FILE)
   assert look(c)[:2] == (False, None)
+  assert c.tap("install") and c.held() == "new"
+
+
+@pytest.mark.parametrize("sets,backup_ts,word", [([8, 8], None, "set"), ([5, 5], None, None), ([8, 5], None, None), ([None, None], None, None),
+                                                 ([8, 8], "20261225-000000", None)])
+def test_a_set_the_update_refused_takes_the_button_away(car, sets, backup_ts, word):
+  """Until a later backup reads another one."""
+  c = car()
+  st = c.d.store()
+  backups = [{k: v for k, v in e.items() if not k.startswith("assist")} for e in st.backups()]
+  if backup_ts:
+    backups[-1] = {**backups[-1], "ts": backup_ts, "assist_sets": [5, 5], "assist_set": 5}
+  S._write_json(st.backup_path, backups)
+  S._write_json(os.path.join(st.unit_dir, S.SET_READS), [{"ts": "20261224-120000", "sets": sets, "why": "x"}])
+  assert look(c)[:2] == (word is None, word)
+
+
+@pytest.mark.parametrize("junk", [{}, [], ["x"], [{"sets": 8}], [{"sets": [8]}], [{}]])
+def test_a_damaged_record_of_set_reads_changes_nothing(car, junk):
+  c = car()
+  S._write_json(os.path.join(c.d.store().unit_dir, S.SET_READS), junk)
+  assert look(c)[:2] == (True, None)
 
 
 def spoil(c, monkeypatch, why):

@@ -12,15 +12,15 @@ V53_RELEASED: the one switch for V5.3 (EPS build 0x15, cal_target_r9g). Flip it 
 the proof suite has passed, the owner has signed the decision file, the for-car build reproduces the frozen image's
 sha256 (session.V53_RESULT_SHA256), and patches/angle_15_r9g.json was made from that car build.
 
-V6 (EPS build 0x16) is one raised image for the owner's test car (D17a). It is taken only by a command of
-its own (rom R: eps_flash/cmd.py --rom R, or the page's "update to V6") on a V5.2 unit, and only while V6_TEST_FILE holds the sha256 of the very image this
-software pins: the owner's yes is for one image, never for the next one. V6_RELEASED would drop the need for that file; what the
-page would then offer is not decided (D17a K11), so it stays False. Nothing confirmed for V5.3 counts here.
+V6 (EPS build 0x16) is one raised image. It is taken only by a command of its own (rom R: the page's "update to V6", or
+eps_flash/cmd.py --rom R) on a V5.2 unit whose calibration set is in V6_QUAL_SETS. Install on a stock unit stays V5.2, and every other set
+stays on it (D17a K11). V6_RELEASED (2026-12-24) offers that button to every such car. While it is False, only V6_TEST_FILE opens
+it, and only with the sha256 of the very image this software pins. Nothing confirmed for V5.3 counts here.
 """
 from opendbc.car.mazda.angle import V53_BUILD, V6_BUILD
 
 V53_RELEASED = False
-V6_RELEASED = False
+V6_RELEASED = True
 
 # The calibration sets V6 is offered for, only when the update itself read the same set twice (session.raised_set): the
 # owner's car's. Every other set, or an unread one, stays on V5.2.
@@ -31,7 +31,7 @@ V6_QUAL_SETS = (5,)
 # pinned (session.v6_pin), and a test keeps V6 unpinned and any V6 patch out of patches/.
 V6_PLACEHOLDERS = False
 
-# made by the owner by hand: the image's sha256 (64 characters) and nothing else
+# asked for only while V6_RELEASED is False, made by the owner by hand: the image's sha256 (64 characters) and nothing else
 V6_TEST_FILE = "/data/eps_flash/v6_test"
 
 # the release the flash tool offers and the onroad alert asks for (selfdrived events_zp EPS_UPDATE_TEXT)
@@ -39,7 +39,7 @@ OFFERED_NAME = "V5.3" if V53_RELEASED else "V5.2"
 
 
 def offered(build: int) -> bool:
-  """Whether a patch of this build may be offered for install or update. V6 never: it is asked for by command (v6_refusal)."""
+  """Whether a patch of this build may be offered for install or update. V6 never: it has a button of its own (v6_refusal)."""
   return build < V6_BUILD and (V53_RELEASED or build < V53_BUILD)
 
 

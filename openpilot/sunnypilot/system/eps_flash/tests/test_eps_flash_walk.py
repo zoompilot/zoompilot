@@ -19,7 +19,7 @@ import random
 
 import pytest
 
-from openpilot.sunnypilot.system.eps_flash import patch as P, release as R, session as S, view
+from openpilot.sunnypilot.system.eps_flash import patch as P, release as R, session as S, v6_refusals as V6R, view
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import KIT, Car
 
 FULL = os.environ.get("EPS_WALK") == "full"
@@ -103,6 +103,8 @@ NO_BUTTON = {
 
 
 class WalkStore(S.Store):
+  unit_dir = "/nonexistent"      # no record of V6's erases or set reads
+
   def __init__(self, dumps, journal, cycles, blocked, hold=False):
     self._d, self._j, self._c, self._b, self._h = dumps, journal, cycles, blocked, hold
 
@@ -168,6 +170,7 @@ def scrambled(x):
 def test_every_page_has_a_way_on_or_says_why(monkeypatch):
   monkeypatch.setattr(R, "V53_RELEASED", R.V53_RELEASED)
   monkeypatch.setattr(S, "RETRY_MARKED", S.RETRY_MARKED)
+  monkeypatch.setattr(V6R, "journal", lambda store: store.journal())      # read from the disk otherwise
   seen, n = pages()
   bad, none, drawn = [], collections.Counter(), 0
   for i, o, j, lock, d, name, count in seen.values():
