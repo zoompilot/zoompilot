@@ -1016,5 +1016,35 @@ def test_a_late_pull_back_of_the_point_is_no_grab_and_release():
   rows, ssa, x = _late_pullback_stop()
   assert ssa.state == State.HOLDING
   ours = rows[:, 3][~np.isnan(rows[:, 3])]
-  assert ours.min() > -1.6                     # no firmer curve picked to make the pulled-back point
-  assert 60.0 - 3.0 - 0.3 <= x <= 60.0 + 0.3   # lands between the pulled-back point and the first one
+  assert ours.min() > -2.0                     # no A_JOIN_MAX curve picked to make the pulled-back point
+  assert 60.0 - 3.0 - 0.3 <= x <= 60.0 - 3.0 + 1.0  # lands at (or just past) the pulled-back point
+
+
+def _under_the_curve_ending(v=4.5, rem=9.1, a_car=-1.2, ask=-1.7):
+  """drive 00000044, 225 s: braking firmly (-1.7 asked, -1.2 landing) 9 m out at 4.5 m/s, the sign out of view; the car
+  answers 0.35 s late with 86% of the ask, so it keeps slowing after the ask eases and falls under the curve."""
+  ssa = _tracked_sign(6.0, 30.0)
+  ssa.odom = ssa.target_s - rem
+  ssa.braking, ssa.a_prev = True, ask
+  hist, asks = [ask] * 7, []
+  for _ in range(400):
+    out = ssa.update(True, True, v, v < 0.05, False, plan(v, None), no_lead(), a_ego=a_car)
+    cmd = out[0] if out else 0.0
+    if ssa.state == State.HOLDING:
+      cmd = min(cmd, -0.55)
+    hist.append(cmd)
+    a_car = 0.86 * hist.pop(0)
+    v = max(v + a_car * DT, 0.0)
+    if out and ssa.state == State.TRACKING and ssa.remaining > 0.5:
+      asks.append(out[0])
+    if v == 0.0 and ssa.state == State.HOLDING:
+      break
+  return np.array(asks), ssa
+
+
+def test_slower_than_the_curve_is_a_steady_ask_not_a_pulse():
+  for v, rem in ((4.5, 9.1), (3.5, 7.0), (5.5, 12.0), (2.5, 5.0)):
+    a, ssa = _under_the_curve_ending(v, rem)
+    assert ssa.state == State.HOLDING and abs(ssa.remaining) < 0.6, (v, ssa.remaining)
+    first_ease = int(np.argmax(np.diff(a) > 1e-4)) + 1  # once it has started easing off from the takeover...
+    assert a[first_ease:].max() < -0.2, (v, np.round(a[::4], 2))  # ...it never lets go to nothing and grabs again

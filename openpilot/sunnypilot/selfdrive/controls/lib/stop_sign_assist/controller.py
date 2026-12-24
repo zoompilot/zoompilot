@@ -109,10 +109,12 @@ STOP_MARGIN_DEFAULT = 0.0  # m before the line (the model's slowest point); the 
 REFINE_ALPHA_FAR, REFINE_ALPHA_NEAR = 0.1, 0.5  # low-pass when refining; closer estimates are trusted more
 REFINE_NEAR_X, REFINE_FAR_X = 15.0, 70.0
 REFINE_MAX_JUMP = 12.0     # m, ignore refinements that disagree more than this
-# Once a sign's stop is being braked for, the point may still move on freely, but closer only as far as the gentle
-# A_MAIN curve still reaches from where the car will be. The model's estimate typically pulls back 1-3 m in the last
-# 20 m (drives 0000001c/1d); following it meant a firmer curve (-1.6 to -2.5 m/s^2) and then the tail's let-off to
-# -0.7: a grab and release at every stop, and the stop landing short.
+# Once a sign's stop is being braked for, the point may still move on freely, but closer only as far as a curve of
+# A_REFINE still reaches from where the car will be. The model's estimate typically pulls back 1-3 m in the last
+# 20 m (drives 0000001c/1d); followed all the way it picked curves to A_JOIN_MAX (-2.5 m/s^2 asked), a grab. Held to
+# the gentle A_MAIN curve instead (drive 00000044) only the moves on stuck: the point ratcheted 5-15 m on with the
+# estimate's noise and stops ran over the line.
+A_REFINE = 1.6             # m/s^2
 OVERSHOOT_ABORT = 3.0      # m past the target while still moving -> give up
 TARGET_MAX_AGE = 30.0      # s of driving (not waiting stopped), latch expires if we never get there
 COOLDOWN_DIST = 20.0       # m after a completed stop with no re-trigger
@@ -158,6 +160,7 @@ TRACK_GAIN = 1.0           # 1/s, speed error (at the predicted speed) to accel
 V_BEHIND = 0.0             # m/s over the curve: take over as soon as the car reaches it (the model's own
                            # slowdown isn't enough); waiting any longer makes the catch-up firm
 TAIL_UNDER = 0.3           # m/s: on the tail and no slower than this under the curve, never brake softer than it
+REQ_CREEP = (0.1, 0.25)    # m/s^2: needing less braking than this to stop at the point, a slow car is crept in instead
 TAIL_SETTLE = 0.3          # m the tail aims past the point: it never brakes softer than itself, so it settles
                            # about this much early, landing on the point
 TAIL_FIRM_MAX = (1.25, 1.6)  # x the tail's braking at most when short of room, at standstill / at V_FADE: a few
@@ -583,7 +586,7 @@ class StopSignAssist:
           refined = self.target_s + alpha * (new_s - self.target_s)
           if refined < self.target_s and self.braking and self.kind == Kind.SIGN:
             v_pred = max(v_ego + a_ego * self.lag, 0.0)
-            reach = self.odom + v_ego * self.lag + profile_distance(v_pred, max(self.a_main, A_MAIN)) - SIGN_FORWARD
+            reach = self.odom + v_ego * self.lag + profile_distance(v_pred, max(self.a_main, A_REFINE)) - SIGN_FORWARD
             refined = max(refined, min(self.target_s, reach))
           self.target_s = refined
         if dip.kind == Kind.SIGN:
@@ -704,15 +707,25 @@ class StopSignAssist:
           need = (v_pred ** 2 - V_FADE ** 2) / (2.0 * max(d_pred - FADE_D, 0.5))
           self.a_main = float(np.clip(need, self.a_main, A_JOIN_MAX))
         v_ref, slope = stop_profile(d_pred, self.a_main)
-        if d <= FADE_D and v_ego >= stop_profile(d)[0] - TAIL_UNDER:
+        # Along the curve, plus feedback. Slower than the curve, feedback alone eased off toward nothing and the car,
+        # answering ~0.35 s late, fell back onto the curve and got grabbed again: a pulse every second over the last
+        # few feet (drive 00000044, 225 s: -1.7, -0.8, -0.1, -0.7, -0.1, -0.65). There it brakes just enough to stop
+        # at the point from here instead, a steady ask; only a car so slow that hardly any braking is needed is
+        # left to the feedback, which creeps it in.
+        a_fb = -slope * v_pred + TRACK_GAIN * (v_ref - v_pred)
+        a_req = v_pred ** 2 / (2.0 * max(d_pred + TAIL_SETTLE, 0.05))
+        w_req = float(np.clip((a_req - REQ_CREEP[0]) / (REQ_CREEP[1] - REQ_CREEP[0]), 0.0, 1.0))
+        a = w_req * min(a_fb, -a_req) + (1.0 - w_req) * a_fb
+        if d <= FADE_D:
           # on the tail: its braking for this speed, firmer in proportion if short of room (from where the car
           # will be once this lands), never softer. Speed feedback here chases a curve that drops steeply in the
           # last inches into a jab; letting go would roll the last inches and get grabbed again by the hold.
+          # Under the tail it blends into the steady ask above over TAIL_UNDER, not at a step.
           short = tail_distance(v_pred) / max(d_pred + TAIL_SETTLE, 0.05)
           firm_max = float(np.interp(v_ego, [0.0, V_FADE], TAIL_FIRM_MAX))
-          a = -tail_accel(v_ego) * float(np.clip(short, 1.0, firm_max))
-        else:
-          a = -slope * v_pred + TRACK_GAIN * (v_ref - v_pred)  # along the curve, plus feedback
+          a_tail = -tail_accel(v_ego) * float(np.clip(short, 1.0, firm_max))
+          w_tail = float(np.clip((v_ego - stop_profile(d)[0] + 2.0 * TAIL_UNDER) / TAIL_UNDER, 0.0, 1.0))
+          a = w_tail * a_tail + (1.0 - w_tail) * a
         if self.a_prev is None:
           self.a_prev = min(a_ego, 0.0)  # take over from what the car is doing, then build at J_BUILD
         # Never throttle into the stop: on the tail or at the point while still moving it coasts at most. (With a
