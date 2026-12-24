@@ -109,6 +109,10 @@ STOP_MARGIN_DEFAULT = 0.0  # m before the line (the model's slowest point); the 
 REFINE_ALPHA_FAR, REFINE_ALPHA_NEAR = 0.1, 0.5  # low-pass when refining; closer estimates are trusted more
 REFINE_NEAR_X, REFINE_FAR_X = 15.0, 70.0
 REFINE_MAX_JUMP = 12.0     # m, ignore refinements that disagree more than this
+# Once a sign's stop is being braked for, the point may still move on freely, but closer only as far as the gentle
+# A_MAIN curve still reaches from where the car will be. The model's estimate typically pulls back 1-3 m in the last
+# 20 m (drives 0000001c/1d); following it meant a firmer curve (-1.6 to -2.5 m/s^2) and then the tail's let-off to
+# -0.7: a grab and release at every stop, and the stop landing short.
 OVERSHOOT_ABORT = 3.0      # m past the target while still moving -> give up
 TARGET_MAX_AGE = 30.0      # s of driving (not waiting stopped), latch expires if we never get there
 COOLDOWN_DIST = 20.0       # m after a completed stop with no re-trigger
@@ -202,6 +206,14 @@ def stop_profile(d: float, a_main: float = A_MAIN) -> tuple[float, float]:
     return v, a_main / v
   v = float(np.interp(d, _TAIL_D, _TAIL_V))
   return v, tail_accel(v) / max(v, 0.05)
+
+
+def profile_distance(v: float, a_main: float = A_MAIN) -> float:
+  """Inverse of stop_profile: the distance before the stop point at which the curve has speed v."""
+  v = max(v, 0.0)
+  if v <= V_FADE:
+    return float(np.interp(v, _TAIL_V, _TAIL_D))
+  return FADE_D + (v ** 2 - V_FADE ** 2) / (2.0 * a_main)
 
 
 def format_stop_distance(ft: int, metric: bool) -> str:
@@ -568,7 +580,12 @@ class StopSignAssist:
         new_s = self.odom + dip.x - self.stop_margin
         if abs(new_s - self.target_s) < REFINE_MAX_JUMP:
           alpha = float(np.interp(dip.x, [REFINE_NEAR_X, REFINE_FAR_X], [REFINE_ALPHA_NEAR, REFINE_ALPHA_FAR]))
-          self.target_s += alpha * (new_s - self.target_s)
+          refined = self.target_s + alpha * (new_s - self.target_s)
+          if refined < self.target_s and self.braking and self.kind == Kind.SIGN:
+            v_pred = max(v_ego + a_ego * self.lag, 0.0)
+            reach = self.odom + v_ego * self.lag + profile_distance(v_pred, max(self.a_main, A_MAIN)) - SIGN_FORWARD
+            refined = max(refined, min(self.target_s, reach))
+          self.target_s = refined
         if dip.kind == Kind.SIGN:
           self.kind = Kind.SIGN  # once a rolling stop shows, it's a sign for good
         self.proven = self.proven or dip.kind is not None

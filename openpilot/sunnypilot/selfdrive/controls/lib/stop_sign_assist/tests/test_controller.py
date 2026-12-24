@@ -988,3 +988,33 @@ def test_the_lead_planner_stops_closer_in_a_queue_and_no_harder():
     assert 1.3 < stock - closer < QUEUE_GAP_SHORTEN + 0.01
     assert closer > 2.0
     assert a_closer >= a_stock - 0.05
+
+
+def _late_pullback_stop(pull=3.0, line=60.0):
+  """A sign stop the model sees all the way in, whose stop point pulls back `pull` m once it's 20 m out (drives
+  0000001c/1d: 1-3 m in the last 20 m). Car answers 0.35 s late with 86% of the ask, as the ID.4 does."""
+  ssa = StopSignAssist(DT, lag=0.35)
+  x, v, a_car, hist, rows = 0.0, 11.0, 0.0, [0.0] * 7, []
+  for _ in range(900):
+    d_model = line - x - (pull if line - x < 20.0 else 0.0)
+    out = ssa.update(True, True, v, v < 0.05, False, plan(v, d_model if d_model > 4.0 else None), no_lead(), a_ego=a_car)
+    a_stock = -(v ** 2 - ROLL_V ** 2) / (2 * max(d_model, 0.5)) if d_model > 4.0 and v > ROLL_V else 0.0
+    cmd = min(a_stock, out[0]) if out else a_stock
+    if ssa.state == State.HOLDING:
+      cmd = min(cmd, -0.55)
+    hist.append(cmd)
+    a_car = 0.86 * hist.pop(0)
+    v = max(v + a_car * DT, 0.0)
+    x += v * DT
+    rows.append((x, v, cmd, out[0] if out else np.nan))
+    if v == 0.0 and ssa.state == State.HOLDING:
+      break
+  return np.array(rows), ssa, x
+
+
+def test_a_late_pull_back_of_the_point_is_no_grab_and_release():
+  rows, ssa, x = _late_pullback_stop()
+  assert ssa.state == State.HOLDING
+  ours = rows[:, 3][~np.isnan(rows[:, 3])]
+  assert ours.min() > -1.6                     # no firmer curve picked to make the pulled-back point
+  assert 60.0 - 3.0 - 0.3 <= x <= 60.0 + 0.3   # lands between the pulled-back point and the first one
