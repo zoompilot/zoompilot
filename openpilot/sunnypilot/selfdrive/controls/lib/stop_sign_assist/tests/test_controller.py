@@ -1048,3 +1048,52 @@ def test_slower_than_the_curve_is_a_steady_ask_not_a_pulse():
     assert ssa.state == State.HOLDING and abs(ssa.remaining) < 0.6, (v, ssa.remaining)
     first_ease = int(np.argmax(np.diff(a) > 1e-4)) + 1  # once it has started easing off from the takeover...
     assert a[first_ease:].max() < -0.2, (v, np.round(a[::4], 2))  # ...it never lets go to nothing and grabs again
+
+
+def _noisy_stop(seed, v0, line):
+  """A sign stop whose estimated point wanders ~1 m frame to frame, as the model's does, with aEgo noise; the car
+  answers 0.35 s late with 86% of the ask. Returns the asks while tracking and where the car stopped vs the line."""
+  rng = np.random.default_rng(seed)
+  ssa = StopSignAssist(DT, lag=0.35)
+  x, v, a_car, hist, asks, n = 0.0, v0, 0.0, [-0.8] * 7, [], 0.0
+  for _ in range(900):
+    n = 0.9 * n + rng.normal(0.0, 0.44)
+    d_model = line - x + n
+    out = ssa.update(True, True, v, v < 0.05, False, plan(v, d_model if line - x > 6.0 else None), no_lead(),
+                     a_ego=a_car + rng.normal(0.0, 0.1))
+    a_stock = -0.8 if line - x > 6.0 and v > ROLL_V else 0.0
+    cmd = min(a_stock, out[0]) if out else a_stock
+    if ssa.state == State.HOLDING:
+      cmd = min(cmd, -0.55)
+    hist.append(cmd)
+    a_car = 0.86 * hist.pop(0)
+    v = max(v + a_car * DT, 0.0)
+    x += v * DT
+    if out and ssa.state == State.TRACKING:
+      asks.append(out[0])
+    if v == 0.0 and ssa.state == State.HOLDING:
+      break
+  return np.array(asks), x - line, ssa
+
+
+def _pulses(asks):
+  """Firm-ease-firm swings over 0.25 s steps bigger than 0.15 m/s^2 each way."""
+  d = np.diff(asks[::5])
+  return int(np.sum((d[1:] * d[:-1] < 0) & (np.minimum(abs(d[1:]), abs(d[:-1])) > 0.15)))
+
+
+def test_a_stop_spotted_late_is_one_firm_squeeze():
+  # drive 00000045, 167 s: spotted 75 ft out at 19 mph; the ask swung -1.9, -1.3, -1.9, -0.8, -0.5, -0.8 and the driver
+  # took over. Replayed with the point's jitter: ~1.1 swings a stop, up to 4 (before the steady late ask and smoothing).
+  runs = [_noisy_stop(seed, 8.5, 26.0) for seed in range(12)]
+  assert all(ssa.state == State.HOLDING for _, _, ssa in runs)
+  assert np.mean([_pulses(a) for a, _, _ in runs]) < 0.5
+  assert all(abs(err) < 2.0 for _, err, _ in runs)
+
+
+def test_the_points_jitter_doesnt_pulse_a_normal_stop():
+  # replayed: ~2.8 swings a stop at 25 mph, up to 7, while near estimates were trusted at 0.5 a frame
+  runs = [_noisy_stop(seed, 11.0, 70.0) for seed in range(12)]
+  assert all(ssa.state == State.HOLDING for _, _, ssa in runs)
+  assert np.mean([_pulses(a) for a, _, _ in runs]) < 1.0
+  assert all(abs(err) < 1.5 for _, err, _ in runs)

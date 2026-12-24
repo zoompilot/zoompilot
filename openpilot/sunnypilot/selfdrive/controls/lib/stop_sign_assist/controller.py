@@ -107,7 +107,10 @@ CONFIRM_MAX = 12
 
 # --- target tracking ---------------------------------------------------------
 STOP_MARGIN_DEFAULT = 0.0  # m before the line (the model's slowest point); the Stop Position setting sets it
-REFINE_ALPHA_FAR, REFINE_ALPHA_NEAR = 0.1, 0.5  # low-pass when refining; closer estimates are trusted more
+REFINE_ALPHA_FAR, REFINE_ALPHA_NEAR = 0.1, 0.1  # per-frame low-pass when refining (~0.5 s). Near estimates were trusted
+                           # at 0.5, which passed the estimate's frame-to-frame jitter straight into the braking ask
+                           # (pulses at the end of most stops, drives 00000044/45); replayed, 0.1 halves them to thirds
+                           # and lands as close
 REFINE_NEAR_X, REFINE_FAR_X = 15.0, 70.0
 REFINE_MAX_JUMP = 12.0     # m, ignore refinements that disagree more than this
 # Once a sign's stop is being braked for, the point may still move on freely, but closer only as far as a curve of
@@ -178,6 +181,13 @@ SOFTEN_NEAR = 2.0          # m before the tail: easing is for the stop's ending,
 A_JOIN_MAX = 2.3           # m/s^2, the firmest main curve a late join may pick
 JOIN_MIN_D = 2.0           # m before the tail a late join may still be picked: closer, the room left is a few feet
                            # and ~1 mph of speed noise would read as needing A_JOIN_MAX (the tail handles it)
+# A stop first braked for already over the curve, inside LATE_SPOT_AGE of being seen (drive 00000045, 167 s: spotted
+# 75 ft out at 19 mph): the main phase asks what reaching V_FADE at FADE_D needs from here, a steady ask, instead of
+# the picked curve plus feedback, which swung -1.9, -1.3, -1.9, -0.8 as the point and the car's late answer moved.
+# NEED_ROOM: m before the tail it hands back to the curve over. Not for a late pull-back of a stop seen in time:
+# replayed, it landed those 4 ft past the pulled-back point instead of 2.
+LATE_SPOT_AGE = 1.0        # s
+NEED_ROOM = (0.5, 2.0)     # m
 JOIN_BEHIND = 0.6          # m/s over the picked curve before it's picked again (only ever firmer)
 J_BUILD = 1.5              # m/s^3, how fast this feature's braking may firm up...
 J_BUILD_LATE = 3.0         # m/s^3 ...on a late join (a firmer curve picked): at 1.5 it takes a second to reach the
@@ -415,6 +425,7 @@ class StopSignAssist:
     self.a_prev = None             # last frame's accel when this feature was braking, for the jerk limit
     self.braking = False           # main braking engaged for this stop
     self.a_main = A_MAIN           # this stop's main-curve decel: A_MAIN, or firmer when joined late
+    self.spotted_late = False      # first braked for already over the curve: a stop seen too late for it
     self.lead_tainted = False      # a car ahead near the stop point: the remembered point may be its bumper
     self.tainted_s = 0.0           # the remembered point when a lead was first seen near it
     self.lead_line_s = None        # where the line looked to be from a car stopped at it (its front bumper)
@@ -538,6 +549,7 @@ class StopSignAssist:
         self.braking = False
         self.a_prev = None
         self.a_main = A_MAIN
+        self.spotted_late = False
         self.lead_tainted = lead_present(lead) and lead.dRel < dip.x + LEAD_YIELD_D
         self.tainted_s = self.target_s
         self.lead_line_s = None
@@ -707,6 +719,7 @@ class StopSignAssist:
           # 26 mph) asked the 2.5 limit for 3 s, then eased off as the car fell under it.
           need = (v_pred ** 2 - V_FADE ** 2) / (2.0 * max(d_pred - FADE_D, 0.5))
           self.a_main = float(np.clip(need, self.a_main, A_JOIN_MAX))
+          self.spotted_late = self.spotted_late or self.target_age < LATE_SPOT_AGE
         v_ref, slope = stop_profile(d_pred, self.a_main)
         # Along the curve, plus feedback. Slower than the curve, feedback alone eased off toward nothing and the car,
         # answering ~0.35 s late, fell back onto the curve and got grabbed again: a pulse every second over the last
@@ -717,6 +730,10 @@ class StopSignAssist:
         a_req = v_pred ** 2 / (2.0 * max(d_pred + TAIL_SETTLE, 0.05))
         w_req = float(np.clip((a_req - REQ_CREEP[0]) / (REQ_CREEP[1] - REQ_CREEP[0]), 0.0, 1.0))
         a = w_req * min(a_fb, -a_req) + (1.0 - w_req) * a_fb
+        if self.spotted_late and v_pred > V_FADE and d_pred > FADE_D + NEED_ROOM[0]:
+          need = (v_pred ** 2 - V_FADE ** 2) / (2.0 * (d_pred - FADE_D))
+          w_need = float(np.clip((d_pred - FADE_D - NEED_ROOM[0]) / (NEED_ROOM[1] - NEED_ROOM[0]), 0.0, 1.0))
+          a = w_need * -min(need, A_JOIN_MAX) + (1.0 - w_need) * a
         if d <= FADE_D:
           # on the tail: its braking for this speed, firmer in proportion if short of room (from where the car
           # will be once this lands), never softer. Speed feedback here chases a curve that drops steeply in the
