@@ -165,6 +165,8 @@ V_BEHIND = 0.0             # m/s over the curve: take over as soon as the car re
                            # slowdown isn't enough); waiting any longer makes the catch-up firm
 TAIL_UNDER = 0.3           # m/s: on the tail and no slower than this under the curve, never brake softer than it
 REQ_CREEP = (0.1, 0.25)    # m/s^2: needing less braking than this to stop at the point, a slow car is crept in instead
+ROLLING_V = 0.05           # m/s: moving at all
+TAIL_EARLY = 0.15           # m short of the point the slowest rolling arrival may stop (under STOP_DONE)
 TAIL_SETTLE = 0.3          # m the tail aims past the point: it never brakes softer than itself, so it settles
                            # about this much early, landing on the point
 TAIL_FIRM_MAX = (1.25, 1.6)  # x the tail's braking at most when short of room, at standstill / at V_FADE: a few
@@ -744,6 +746,13 @@ class StopSignAssist:
           a_tail = -tail_accel(v_ego) * float(np.clip(short, 1.0, firm_max))
           w_tail = float(np.clip((v_ego - stop_profile(d)[0] + 2.0 * TAIL_UNDER) / TAIL_UNDER, 0.0, 1.0))
           a = w_tail * a_tail + (1.0 - w_tail) * a
+          if v_ego > ROLLING_V:
+            # still rolling in the last feet, slower than the tail: never let go to creep it in. Arriving at ~2 mph a
+            # metre out, the creep blend eased to nothing, rolled a foot and was grabbed by the hold (drive 00000046,
+            # 404 s: -0.4, -0.1, 0.0, then -0.56). Keep at least what stops it TAIL_EARLY short of the point; a stop
+            # that close counts (STOP_DONE), and the hold takes it from there without a step the car can feel. Never firmer
+            # than the hold's own A_END: this only replaces a let-go, it doesn't add a stop.
+            a = min(a, -min(v_pred ** 2 / (2.0 * max(d_pred - TAIL_EARLY, 0.05)), A_END))
         if self.a_prev is None:
           self.a_prev = min(a_ego, 0.0)  # take over from what the car is doing, then build at J_BUILD
         # Never throttle into the stop: on the tail or at the point while still moving it coasts at most. (With a

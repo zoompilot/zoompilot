@@ -1097,3 +1097,31 @@ def test_the_points_jitter_doesnt_pulse_a_normal_stop():
   assert all(ssa.state == State.HOLDING for _, _, ssa in runs)
   assert np.mean([_pulses(a) for a, _, _ in runs]) < 1.0
   assert all(abs(err) < 1.5 for _, err, _ in runs)
+
+
+def test_a_slow_arrival_at_the_line_isnt_let_go_and_grabbed():
+  # drive 00000046, 404 s: ~2 mph a metre out, under the tail; the ask eased -0.4, -0.1, 0.0 to creep it in, the car
+  # rolled a foot and the hold grabbed it at -0.56. Replayed, the creep blend let go to 0 (once +0.25) and re-grabbed
+  # up to 0.66 m/s^2.
+  for v, rem in ((0.8, 1.0), (1.0, 1.5), (0.6, 0.8), (0.9, 1.2)):
+    ssa = _tracked_sign(6.0, 30.0)
+    ssa.odom = ssa.target_s - rem
+    ssa.braking, ssa.a_prev = True, -0.8
+    a_car, hist, asks = -0.8, [-0.8] * 7, []
+    for _ in range(200):
+      out = ssa.update(True, True, v, v < 0.05, False, plan(v, None), no_lead(), a_ego=a_car)
+      cmd = out[0] if out else 0.0
+      if ssa.state == State.HOLDING:
+        cmd = min(cmd, -0.55)
+      hist.append(cmd)
+      a_car = 0.86 * hist.pop(0)
+      v = max(v + a_car * DT, 0.0)
+      if ssa.state == State.TRACKING:
+        asks.append(cmd)
+      if v == 0.0 and ssa.state == State.HOLDING:
+        break
+    a = np.array(asks)
+    assert ssa.state == State.HOLDING and ssa.remaining < 0.5, (rem, ssa.remaining)
+    assert a.max() <= 0.0, rem                                    # never throttles into the line
+    eased = int(np.argmax(a))                                     # the softest it got...
+    assert a[eased] - a[eased:].min() <= 0.35, (rem, np.round(a[::3], 2))  # ...then no grab back from it
