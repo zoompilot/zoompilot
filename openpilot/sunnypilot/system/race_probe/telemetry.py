@@ -24,7 +24,7 @@ RHYTHM_FIELDS = ("cal_renew", "cal_runs", "read_over")
 DRIVE = struct.Struct("<IIHHHHHHHH")   # and once more: what the drive did, since the panda took the race up
 DRIVE_FIELDS = ("echo_frames", "echo_stale", "hold_slips", "sender_early", "sender_jitter", "gap_max", "hold_cut",
                 "hold_lead", "hold_span_max", "hold_far")
-GUARD = struct.Struct("<4H")   # and once more: a guard for build 0x13's 0x6B2 feedback, in logs up to 2026-12-21. 0 since
+GUARD = struct.Struct("<4H")   # and once more: the angle EPS feedback guard (race_bus_hold.h)
 GUARD_FIELDS = ("guard_skips", "guard_kept", "guard_late", "guard_gap_max")
 KEEP = struct.Struct("<4H")    # and once more: frames a hold keeps in their place (race_bus_hold.h keep_addrs)
 KEEP_FIELDS = ("keep_waits", "keep_late", "keep_caught", "keep_yields")
