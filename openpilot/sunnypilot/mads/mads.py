@@ -281,7 +281,7 @@ class ModularAssistiveDrivingSystem:
       elif not self.selfdrive.enabled and self.selfdrive.enabled_prev:
         self.events_sp.zp.add(EventNameZP.longitudinalDisableChime)
 
-  def update(self, CS: structs.CarState):
+  def update(self, CS: structs.CarState, *, handback: bool = False):
     if not self.enabled_toggle:
       return
 
@@ -290,7 +290,7 @@ class ModularAssistiveDrivingSystem:
     self.update_events(CS)
 
     if not self.CP.passive and self.selfdrive.initialized:
-      self.enabled, self.active = self.state_machine.update()
+      self.enabled, self.active = self.state_machine.update(handback=handback)
 
     self.lateral_held = ((self.state_machine.state == State.paused and self.events_sp.zp.has(EventNameZP.stockLkasOff)) or
                          (self.enabled and self.events_sp.zp.has(EventNameZP.stockLkasArming)))

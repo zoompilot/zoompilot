@@ -80,6 +80,12 @@ BLOCKED_PARAMS = {
   "LateralExcitationMode",  # developer test modes: offroad-only on the device, manager stops their daemon mid-run
   "LateralManeuverMode",
   "OnroadCycleRequested",      # Prevent remote cycle trigger
+  "IsEngaged",
+  "IsOffroad",
+  "ControlsReady",
+  "StockEcuHandBackRequest",  # lifecycle records, never settings
+  "StockEcuHandBackResult",
+  "StockEcuHandBackFailed",
   "ParamsVersion",         # Device-managed version counter
 }
 
@@ -105,8 +111,7 @@ ONROAD_CYCLE_PARAMS = {
   "ToyotaTSS2Smooth",
 }
 
-# Written offroad only. IsEngaged follows selfdriveState alone, so it misses MADS-only lateral, and a cycle
-# then drops steering mid-drive; onroad the device's own toggle, which checks MADS too, is the way.
+# Remote mode changes stay offroad only. IsEngaged is a snapshot, not authorization to cycle.
 OFFROAD_ONLY_PARAMS = {
   "MazdaEpsAngleMode",  # the angle EPS's steering mode, read at fingerprint
   "MazdaRadarMode",  # alpha long's radar mode, read at fingerprint

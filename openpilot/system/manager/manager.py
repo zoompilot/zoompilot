@@ -135,7 +135,8 @@ def manager_thread() -> None:
     ignore.append("pandad")
   ignore += [x for x in os.getenv("BLOCK", "").split(",") if len(x) > 0]
 
-  sm = messaging.SubMaster(['deviceState', 'carParams', 'pandaStates'], poll='deviceState')
+  sm = messaging.SubMaster(['deviceState', 'carParams', 'pandaStates', 'selfdriveState', 'selfdriveStateSP',
+                            'carControl', 'carControlSP', 'carOutput', 'carStateSP'], poll='deviceState')
   pm = messaging.PubMaster(['managerState'])
 
   params.put_bool("IsOffroad", True, block=True)
@@ -143,8 +144,7 @@ def manager_thread() -> None:
 
   started_prev = False
   ignition_prev = False
-  # a stop with no cancel: proceeds on any hand-back answer, or after the bound with none
-  stop_gate = StockEcuHandBackGate(params)
+  stop_gate = StockEcuHandBackGate(params, sm)
   eps_flash_hold_logged = False
 
   while True:
@@ -193,8 +193,9 @@ def manager_thread() -> None:
     for param in ("DoUninstall", "DoShutdown", "DoReboot"):
       if params.get_bool(param):
         shutdown = True
-        params.put("LastManagerExitReason", f"{param} {datetime.datetime.now()}", block=True)
-        cloudlog.warning(f"Shutting down manager - {param} set")
+        if not stop_gate.pending:
+          params.put("LastManagerExitReason", f"{param} {datetime.datetime.now()}", block=True)
+          cloudlog.warning(f"Shutting down manager - {param} set")
 
     # an EPS flash session must not be cut by a reboot or power-off: the EPS could be left without its application
     if shutdown and params.get_bool("EpsFlashSession"):
@@ -203,8 +204,9 @@ def manager_thread() -> None:
         eps_flash_hold_logged = True
       continue
 
-    # a stop taken while onroad waits for the stock ECU hand-back, bounded
-    if shutdown and stop_gate.ready(started):
+    if not shutdown:
+      stop_gate.reset()
+    elif stop_gate.ready(started, mandatory=True):
       break
 
 

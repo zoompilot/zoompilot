@@ -29,6 +29,7 @@ from openpilot.common.hardware import HARDWARE
 from openpilot.sunnypilot.mads.mads import ModularAssistiveDrivingSystem
 from openpilot.sunnypilot import get_sanitize_int_param
 from openpilot.sunnypilot.selfdrive.car.car_specific import CarSpecificEventsSP
+from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import HandBackLock
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.controller import IntelligentCruiseButtonManagement
 from openpilot.sunnypilot.selfdrive.selfdrived.button_state_tracker import ButtonStateTracker
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
@@ -189,6 +190,7 @@ class SelfdriveD:
 
     self.button_state_tracker = ButtonStateTracker()
     self.selfdrived_zp = SelfdrivedZP(self.CP, self.params)
+    self.handback = HandBackLock()
 
   def update_events(self, CS):
     """Compute onroadEvents from carState"""
@@ -649,6 +651,8 @@ class SelfdriveD:
     mads.active = self.mads.active
     mads.available = self.mads.enabled_toggle
     ss_sp.zoompilot.madsLateralHeld = self.mads.lateral_held
+    ss_sp.zoompilot.handBackId = self.handback.granted
+    ss_sp.zoompilot.controlsLive = self.sm.alive['carOutput'] and self.sm.alive['carControl']
     ss_sp.zoompilot.icbmHold = self.icbm.fast_active
 
     icbm = ss_sp.intelligentCruiseButtonManagement
@@ -672,10 +676,13 @@ class SelfdriveD:
   def step(self):
     CS = self.data_sample()
     self.update_events(CS)
+    self.handback.update(self.enabled or self.mads.enabled, self.sm)
+    if self.handback.granted:
+      self.events.add(EventName.carNotReady)
     if not self.CP.passive and self.initialized:
       self.enabled, self.active = self.state_machine.update(self.engagement_events)
     if not self.CP.notCar:
-      self.mads.update(CS)
+      self.mads.update(CS, handback=bool(self.handback.granted))
     self.update_alerts(CS)
 
     self.button_state_tracker.update(CS)
@@ -696,6 +703,7 @@ class SelfdriveD:
         self.personality = self._personality_param = personality
 
       self.mads.read_params()
+      self.handback.update_params(self.params)
       time.sleep(0.1)
 
   def run(self):

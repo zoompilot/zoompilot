@@ -6,6 +6,38 @@ See the LICENSE.md file in the root directory for more details.
 
 Test doubles shared by the sunnypilot overlay tests.
 """
+from types import SimpleNamespace
+
+from opendbc.car import structs
+
+
+class FakeControls(dict):
+  """Current, disengaged publishers unless a trace overrides them. No card by default."""
+
+  def __init__(self, clock, params=None):
+    super().__init__(selfdriveState=SimpleNamespace(enabled=False),
+                     selfdriveStateSP=SimpleNamespace(mads=structs.ModularAssistiveDrivingSystem(),
+                                                      zoompilot=SimpleNamespace(handBackId=0, controlsLive=False)),
+                     carControl=structs.CarControl(), carControlSP=structs.CarControlSP(),
+                     carStateSP=SimpleNamespace(zoompilot=SimpleNamespace(stockEcu="notNeeded", stockCruiseClear=True)))
+    self.clock = clock
+    self.params = params
+    self.valid = dict.fromkeys(self, True)
+    self.seen = self.valid.copy()
+    self.alive = dict(self.valid, carOutput=False)
+    self.delayed = set()
+
+  def __getitem__(self, service):
+    msg = super().__getitem__(service)
+    if service == "selfdriveStateSP" and self.params is not None:
+      # Isolated consumer/server tests assume selfdrived granted the current request.
+      record = self.params.get("StockEcuHandBackRequest")
+      msg.zoompilot.handBackId = record["id"] if record else 0
+    return msg
+
+  @property
+  def logMonoTime(self):
+    return {k: int((self.clock() - (1. if k in self.delayed else 0.)) * 1e9) for k in self}
 
 
 class FakeParams:

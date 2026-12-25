@@ -204,7 +204,8 @@ def hw_state_thread(end_event, hw_queue):
 def hardware_thread(end_event, hw_queue) -> None:
   system_stats = LinuxSystemStats() if sys.platform == "linux" else None
   pm = messaging.PubMaster(['deviceState'])
-  sm = messaging.SubMaster(["peripheralState", "gpsLocationExternal", "selfdriveState", "pandaStates", "chestnutState"], poll="pandaStates")
+  sm = messaging.SubMaster(["peripheralState", "gpsLocationExternal", "selfdriveState", "pandaStates", "chestnutState",
+                            "selfdriveStateSP", "carControl", "carControlSP", "carOutput", "carStateSP"], poll="pandaStates")
 
   count = 0
 
@@ -243,7 +244,7 @@ def hardware_thread(end_event, hw_queue) -> None:
   offroad_cycle_count = 0
 
   params = Params()
-  ext = HardwaredExt(params)
+  ext = HardwaredExt(params, sm)
   power_monitor = PowerMonitoring()
 
   uptime_offroad: float = params.get("UptimeOffroad", return_default=True)
@@ -411,8 +412,8 @@ def hardware_thread(end_event, hw_queue) -> None:
       params.put_bool("IsEngaged", False, block=True)
       engaged_prev = False
 
-    if sm.updated['selfdriveState']:
-      engaged = sm['selfdriveState'].enabled
+    if sm.updated['selfdriveState'] or sm.updated['selfdriveStateSP']:
+      engaged = should_start and (sm['selfdriveState'].enabled or sm['selfdriveStateSP'].mads.enabled)
       if engaged != engaged_prev:
         params.put_bool("IsEngaged", engaged, block=True)
         engaged_prev = engaged

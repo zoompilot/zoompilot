@@ -8,7 +8,7 @@ from opendbc.car import structs
 from opendbc.sunnypilot.car.stock_ecu import StockEcuState
 from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import (FAILED_KEY, HANDBACK_WAIT_T, REQUEST_KEY, RESULT_KEY,
                                                                    StockEcuHandBackGate, StockEcuHandBackServer)
-from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeClock, FakeParams, answer
+from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeClock, FakeControls, FakeParams, answer
 
 RESTORED, FAILED, NOT_NEEDED = StockEcuState.RESTORED, StockEcuState.FAILED, StockEcuState.NOT_NEEDED
 
@@ -16,7 +16,7 @@ RESTORED, FAILED, NOT_NEEDED = StockEcuState.RESTORED, StockEcuState.FAILED, Sto
 def _gate(**values):
   params = FakeParams(**values)
   clock = FakeClock()
-  gate = StockEcuHandBackGate(params, now=clock)
+  gate = StockEcuHandBackGate(params, FakeControls(clock, params), now=clock)
   return gate, params, clock
 
 
@@ -55,7 +55,7 @@ class TestStockEcuHandBackGate:
     # a reboot pressed while forced offroad is already waiting: one hand-back, both proceed on it
     hw, params, _ = _gate()
     hw.ready(started=True)
-    mgr = StockEcuHandBackGate(params, now=FakeClock())
+    mgr = StockEcuHandBackGate(params, hw.sm, now=hw.now)
     assert not mgr.ready(started=True)
     assert params.get(REQUEST_KEY) == {"id": 1}
     answer(params, RESTORED)
@@ -65,7 +65,7 @@ class TestStockEcuHandBackGate:
     # manager's shutdown joined forced offroad's request, then the user powered back on
     hw, params, _ = _gate()
     hw.ready(started=True, hold_on_failure=True)
-    mgr = StockEcuHandBackGate(params, now=FakeClock())
+    mgr = StockEcuHandBackGate(params, hw.sm, now=hw.now)
     mgr.ready(started=True)
     mgr.reset()
     assert params.get(REQUEST_KEY) == {"id": 1} and hw.pending
@@ -76,7 +76,7 @@ class TestStockEcuHandBackGate:
     # forced offroad withdrawn (exit button) while manager's shutdown waits on the same request
     hw, params, _ = _gate()
     hw.ready(started=True, hold_on_failure=True)
-    mgr = StockEcuHandBackGate(params, now=FakeClock())
+    mgr = StockEcuHandBackGate(params, hw.sm, now=hw.now)
     mgr.ready(started=True)
     hw.reset()
     assert params.get(REQUEST_KEY) is None
@@ -147,18 +147,26 @@ def _server(request_id=1):
   params = FakeParams()
   if request_id is not None:
     params.put(REQUEST_KEY, {"id": request_id})
-  server = StockEcuHandBackServer(params)
+  clock = FakeClock()
+  server = StockEcuHandBackServer(params, FakeControls(clock, params), now=clock)
   server.update_params()
   return server, params
 
 
 def _step(server, state=StockEcuState.STARTING, enabled=False):
   cc_sp = structs.CarControlSP()
-  server.update(enabled, state, cc_sp)
+  server.update(enabled, state, cc_sp, cruise_clear=True)
   return cc_sp
 
 
 class TestStockEcuHandBackServer:
+  def test_not_needed_waits_for_disengagement(self):
+    server, params = _server()
+    _step(server, NOT_NEEDED, enabled=True)
+    assert params.get(RESULT_KEY) is None
+    _step(server, NOT_NEEDED)
+    assert params.get(RESULT_KEY)["outcome"] == "notNeeded"
+
   def test_nothing_to_hand_back_answers_not_needed_at_once(self):
     server, params = _server()
     cc_sp = _step(server, NOT_NEEDED)

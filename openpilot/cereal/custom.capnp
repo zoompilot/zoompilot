@@ -560,6 +560,9 @@ struct SelfdriveStateZP @0xde02074862680d1d {
   icbmHold @1 :Bool;
   # The retired ExperimentalMode param (chill mode went 2026-11); older logs only.
   experimentalModeDEPRECATED @2 :Bool = true;
+  # Both state machines are disabled and refusing entry for this hand-back request.
+  handBackId @3 :UInt64;
+  controlsLive @4 :Bool;  # independent witness of card and controlsd, not engagement
 }
 
 struct CarParamsZP @0x89825c62ea259087 {
@@ -864,6 +867,8 @@ struct CarStateZP @0xc879af11c43cb400 {
   # Why the radar race's monitor (Mazda carstate update_race) says the race is lost, while it does: the PCM's
   # radar-cruise inhibit, its echo showing the radar's command, or a frozen echo. none otherwise and on other cars.
   raceLost @9 :RaceLost;
+  # A normal software stop needs positive confirmation from card, not just a CANCEL press.
+  stockCruiseClear @10 :Bool;
 
   struct CoastModel {
     # a known gear: the line below means something

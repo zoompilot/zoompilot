@@ -69,7 +69,7 @@ class StateMachine:
     gears = GEARS_ALLOW_PAUSED_STARTING if model_starting else GEARS_ALLOW_PAUSED
     return bool(self._events.contains_in_list(gears) or paused_silent(self._events_sp))
 
-  def update(self):
+  def update(self, *, handback: bool = False):
     # soft disable timer and current alert types are from the state machine of openpilot
     # decrement the soft disable timer at every step, as it's reset on
     # entrance in SOFT_DISABLING state
@@ -142,7 +142,8 @@ class StateMachine:
     elif self.state == State.disabled:
       if self.check_contains(ET.ENABLE):
         if self.check_contains(ET.NO_ENTRY):
-          if self.check_contains_in_list():
+          # Paused is still enabled: a brake release could silently resume steering.
+          if not handback and self.check_contains_in_list():
             self.state = State.paused
           self.add_current_alert_types(ET.NO_ENTRY)
 

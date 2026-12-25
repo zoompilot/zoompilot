@@ -144,7 +144,9 @@ correlated request/result pair (`StockEcuHandBackRequest` `{id}`, `StockEcuHandB
 toggles) and `OffroadModeRequested` (forced offroad), manager holds `DoReboot` / `DoShutdown` / `DoUninstall`; a second consumer joins an
 open request. Forced offroad proceeds only on restored or notNeeded and stays open on failed
 (neutral replacement traffic continues, a late recovery completes it, the exit button withdraws
-it); every other stop proceeds on any answer; either proceeds after 15 s with no answer at all. `OffroadMode` is written by hardwared alone, because pandad reads it and drops the panda's
+it); cycles and manager stops proceed on any answer. Neither an answer nor the 15 s recovery
+bound overrides live engagement, including paused MADS. See the [transition contract](force-offroad-alpha-transition.md#lifecycle-records)
+for missing data and controller loss. `OffroadMode` is written by hardwared alone, because pandad reads it and drops the panda's
 ignition within 100 ms; remote writes are blocked and the sunnylink toggle is bound to the
 request param. These stops are served moving or not, since they happen either way: route 0000020c
 handed the radar back at 117.7 km/h in 0.63 s (request 569.566, `06 50 01` 569.572, stock
