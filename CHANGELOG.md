@@ -1,9 +1,20 @@
-zoompilot v2026.12.21
+zoompilot v2026.12.24
 =====================
+* Mazda longitudinal is now the default
+  * New installs on CX-5 2022+, CX-8, CX-9 2021+, and Mazda 3 and 6 with a 2022+ EPS. No alpha toggle needed.
+  * Already installed? Your setting is kept. Turn off Use Mazda Cruise to try it, or turn it on for stock MRCC.
+  * Uses Radar Active, so radar and emergency braking (AEB) stay on. AEB is still not validated.
+  * If Radar Active keeps faulting on your car, it switches to Radar Disabled, which has no radar AEB.
+  * Fewer cruise faults, and Radar Active works on the 2.2 diesel again.
+  * Lead car icon on the dash no longer flickers.
 * Mazda angle steering EPS firmware (experimental)
-  * Restore stock can rescue an EPS that refuses part of a flash.
-  * Updating and restoring are faster.
-  * Steering stays off if the EPS has angle firmware openpilot doesn't recognize.
+  * Flashes angle EPS V6 on the US CX-5: up to 39% more steering torque, mostly 30 to 50 mph. Needs V5.2 first.
+  * Other Mazdas stay on V5.2.
+  * New EPS firmware page, with faster flashing and restore.
+  * Warns you to hold the wheel if the EPS stops steering.
+* Mazda angle mode: less drift in highway curves on CX-9, CX-8 and Mazda 3.
+* Mazda: fixed a steering fault at startup.
+* Lane turn desire: turns in too early less often with a big model.
 
 zoompilot v2026.12.20
 =====================
