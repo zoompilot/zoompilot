@@ -603,7 +603,7 @@ class GuiApplication(GuiApplicationExt):
         if not self._should_render:
           if PC:
             rl.poll_input_events()
-          time.sleep(1 / self._target_fps)
+          time.sleep(1 / min(self._target_fps, _DEFAULT_FPS))  # zoompilot: no faster than stock with the screen off
           yield False, 0.0, 0.0
           continue
 

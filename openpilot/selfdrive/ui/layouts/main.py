@@ -11,6 +11,8 @@ from openpilot.selfdrive.ui.onroad.augmented_road_view import AugmentedRoadView
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.selfdrive.ui.layouts.onboarding import OnboardingWindow
 from openpilot.selfdrive.ui.body.layouts.onroad import BodyLayout
+from openpilot.selfdrive.ui.onroad.cameraview import CameraView
+from openpilot.system.ui.sunnypilot.lib.application import MENU_FPS
 
 if gui_app.sunnypilot_ui():
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.settings import SettingsLayoutSP as SettingsLayout
@@ -31,6 +33,12 @@ class MainLayout(Widget):
 
     self._pm = messaging.PubMaster(['bookmarkButton', 'userBookmark'])
 
+    # zoompilot: the stock rate for the camera views, MENU_FPS for the rest. Each widget is built at the rate it
+    # draws at, as its animations keep the time step they are made with
+    self._camera_fps = gui_app.target_fps
+    onroad_layout = AugmentedRoadView()
+    gui_app.set_target_fps(MENU_FPS)
+
     self._sidebar = Sidebar()
     self._current_mode = MainState.HOME
     self._prev_onroad = False
@@ -42,7 +50,7 @@ class MainLayout(Widget):
     self._layouts: dict[MainState, Widget] = {
       MainState.HOME: self._home_layout,
       MainState.SETTINGS: self._settings_layout,
-      MainState.ONROAD: AugmentedRoadView(),
+      MainState.ONROAD: onroad_layout,
     }
 
     self._sidebar_rect = rl.Rectangle(0, 0, 0, 0)
@@ -52,11 +60,18 @@ class MainLayout(Widget):
     self._setup_callbacks()
 
     gui_app.push_widget(self)
+    gui_app.add_nav_stack_tick(self._update_fps)
 
     # Start onboarding if terms or training not completed, make sure to push after self
     self._onboarding_window = OnboardingWindow()
     if not self._onboarding_window.completed:
       gui_app.push_widget(self._onboarding_window)
+
+  def _update_fps(self):
+    # the cameras run at 20 Hz: a camera view gains nothing from more frames, and takes the most time to draw
+    top = gui_app.get_active_widget()
+    camera = isinstance(top, CameraView) or (top is self and self._current_mode == MainState.ONROAD)
+    gui_app.set_target_fps(self._camera_fps if camera else MENU_FPS)
 
   def _render(self, _):
     self._handle_onroad_transition()
@@ -109,6 +124,7 @@ class MainLayout(Widget):
     if layout != self._current_mode:
       self._layouts[self._current_mode].hide_event()
       self._current_mode = layout
+      self._update_fps()  # before show_event, which counts its timers in frames
       self._layouts[self._current_mode].show_event()
 
   def open_settings(self, panel_type: PanelType):
