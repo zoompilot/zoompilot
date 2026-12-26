@@ -129,6 +129,21 @@ class TestMultiParamValueMapping:
     assert w.value == ALC_LABELS[AutoLaneChangeMode.OFF]
     assert params.get("AutoLaneChangeTimer") == AutoLaneChangeMode.OFF
 
+  def test_speed_limit_source_tap_stores_every_option(self, params):
+    # the options are Policy members; Params raised on them, and the UI went down with it
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.cruise import SL_SOURCE_LABELS
+    from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import BigMultiParamToggleSP
+    from openpilot.system.ui.lib.application import MousePos
+
+    sources = list(SL_SOURCE_LABELS)
+    params.put("SpeedLimitPolicy", int(sources[0]), block=True)
+    w = BigMultiParamToggleSP("t", "SpeedLimitPolicy", list(SL_SOURCE_LABELS.values()), values=sources)
+    w.refresh()
+    for source in sources[1:] + sources[:1]:
+      w._handle_mouse_release(MousePos(0, 0))
+      assert params.get("SpeedLimitPolicy") == source
+      assert w.value == SL_SOURCE_LABELS[source]
+
   def test_blocked_option_is_skipped(self, params):
     """Speed limit assist needs ICBM: while engaged with ICBM off a tap steps over it."""
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.cruise import SL_MODE_ASSIST, SL_MODE_LABELS
