@@ -8,6 +8,7 @@ import raylib_nb as rl
 
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.sunnypilot.onroad.blind_spot_indicators import BlindSpotIndicators
+from openpilot.selfdrive.ui.sunnypilot.onroad.tire_alert import TireAlertMici
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 
@@ -15,6 +16,7 @@ class HudRendererSP(HudRenderer):
   def __init__(self):
     super().__init__()
     self.blind_spot_indicators = BlindSpotIndicators()
+    self._tire_alert = TireAlertMici()
     self._sp_engaged: bool = False
 
   def _update_state(self) -> None:
@@ -27,7 +29,13 @@ class HudRendererSP(HudRenderer):
     self._sp_engaged = sp_engaged
 
   def _render(self, rect: rl.Rectangle) -> None:
+    # zoompilot: the view allows the top icons only while no alert is up, and draws the alert before this
+    top_icons = self._can_draw_top_icons
+    self._tire_alert.update(alert_up=not top_icons)
+    self._tire_alert.render(rect)
+    self._can_draw_top_icons = top_icons and not self._tire_alert.banner_up  # the set speed would land on the banner
     super()._render(rect)
+    self._can_draw_top_icons = top_icons
     self.blind_spot_indicators.render(rect)
 
   def left_blind_spot_detected(self) -> bool:

@@ -4,8 +4,8 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-The comma 3X's Tires panel: what the summary says in each state, that it draws, and that the color
-swatches store a tap.
+The comma 3X's Tires panel and driving alert: what the summary says in each state, that it draws, that
+the color swatches store a tap, and that the alert keeps to the corner away from the driver monitor.
 """
 import os
 from types import SimpleNamespace
@@ -77,3 +77,29 @@ def test_the_panel_sits_between_vehicle_and_developer_once_the_car_has_sensors(p
     monkeypatch.setattr(ui_state, "tires_page", shown)
     render(layout, 2160, 1080)
     assert [i.is_visible for i in layout._nav_items if i.panel_type == settings.PanelType.TIRES] == [shown]
+
+
+@pytest.mark.parametrize("rhd", [False, True])
+def test_the_alert_stays_clear_of_the_driver_monitor(params, monkeypatch, rhd):
+  import raylib_nb as rl
+  from openpilot.selfdrive.ui.sunnypilot.onroad.driver_state import driver_monitor_rect
+  from openpilot.selfdrive.ui.sunnypilot.onroad import tire_alert
+  from openpilot.selfdrive.ui.ui_state import ui_state
+
+  monkeypatch.setattr(ui_state, "sm", {"driverMonitoringState": SimpleNamespace(isRHD=rhd)})
+  monkeypatch.setattr(ui_state, "developer_ui", 0)
+  ui_state.tires.state = state(36, 36, 28, 35)
+  boxes = []
+  draw = rl.draw_rectangle_rounded
+  monkeypatch.setattr(tire_alert.rl, "draw_rectangle_rounded", lambda rec, *a: (boxes.append(rec), draw(rec, *a)))
+
+  rect = rl.Rectangle(30, 30, 2100, 1020)
+  alert = tire_alert.TireAlertTizi()
+  alert._draw_corner(rect, ui_state.tires.state, 1.0)
+  corner = boxes[0]
+  boxes.clear()
+  alert._draw_banner(rect, ui_state.tires.state, 1.0)
+  monitor = driver_monitor_rect(rect, rhd)
+  for box in (corner, boxes[0]):
+    assert not rl.check_collision_recs(box, monitor)
+    assert rect.x <= box.x and box.x + box.width <= rect.x + rect.width and box.y + box.height <= rect.y + rect.height
