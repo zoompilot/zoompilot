@@ -33,6 +33,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.radar_stop import RadarStopBonu
 from openpilot.sunnypilot.selfdrive.controls.lib.roll_in import RollIn
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_gap import StockGap
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_hold import StopHold
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import StopSignAssist
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.models.helpers import get_active_bundle
 
@@ -60,6 +61,7 @@ class LongitudinalPlannerSP:
   def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParamsSP, mpc):
     self.events_sp = EventsSP()
     self.e2e_set_speed = E2ESetSpeedController()
+    self.stop_sign = StopSignAssist(DT_MDL, params=self.e2e_set_speed.params, lag=CP.longitudinalActuatorDelay + DT_MDL)
     self.scc = make_smart_cruise_control(CP)
     self.CP = CP
     self.CP_SP = CP_SP
@@ -202,6 +204,24 @@ class LongitudinalPlannerSP:
     return self.roll_in.update(self.v_ego, sm['radarState'].leadOne, self.radar_stop.agreed[0], float(self.radar_stop.bonus[0]),
                                sm['modelV2'], a_e2e, should_stop_model, float(a_mpc))
 
+  def update_stop_sign(self, sm: messaging.SubMaster, reset_state: bool) -> tuple[float, bool] | None:
+    """Stop Sign Assist's candidate for the host's minimum, or None while it asks for nothing.
+    Only under openpilot longitudinal: ICBM can't hold a car at a standstill."""
+    CS = sm['carState']
+    return self.stop_sign.update(enabled=self.stop_sign.toggle and self.CP.openpilotLongitudinalControl,
+                                 long_active=not reset_state, engaged=sm['carControl'].enabled,
+                                 v_ego=CS.vEgo, standstill=CS.standstill, gas_pressed=CS.gasPressed,
+                                 model=sm['modelV2'], lead=sm['radarState'].leadOne, a_ego=CS.aEgo,
+                                 lead_two=sm['radarState'].leadTwo, force_decel=bool(sm['controlsState'].forceDecel))
+
+  def queue_gap_shorten(self) -> float:
+    """Stop Sign Assist: how much closer the lead planner stops behind a queued car (last frame's; 0 when off)."""
+    return self.stop_sign.gap_shorten if self.CP.openpilotLongitudinalControl else 0.0
+
+  def soften_e2e_for_stop(self, a_e2e: float, should_stop_e2e: bool) -> tuple[float, bool]:
+    """While Stop Sign Assist brings the car to a stop, the model's own braking may be eased toward its curve."""
+    return self.stop_sign.soften_model(a_e2e, should_stop_e2e)
+
   def _update_curve_speed(self) -> None:
     # with Smart Cruise Control vision on, curve slowdown is its job, not upstream's e2e curve offset
     scc_curves = self.scc.vision.enabled and self.openpilot_longitudinal
@@ -224,6 +244,7 @@ class LongitudinalPlannerSP:
     self.events_sp.clear()
     # before the host's boost gate reads e2e_set_speed.enabled
     self.e2e_set_speed.refresh()
+    self.stop_sign.refresh()
 
     self.e2e_alerts_helper.update(sm, self.events_sp)
 
@@ -290,5 +311,6 @@ class LongitudinalPlannerSP:
     zoompilot.stockGapRoom = float(self.stock_gap.room)
     zoompilot.radarStopRoom = float(self.radar_stop.bonus[0])
     self.roll_in.fill(zoompilot.rollIn)
+    self.stop_sign.fill(zoompilot.stopSign)
 
     pm.send('longitudinalPlanSP', plan_sp_send)

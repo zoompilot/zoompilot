@@ -20,6 +20,9 @@ from openpilot.system.ui.lib.application import gui_app
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.helpers import icbm_moves_speed_limits
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.source_auto import AUTO, car_shows_limit
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import (DISTANCE_MAX_FT, DISTANCE_MIN_FT, DISTANCE_PARAM,
+                                                                                  format_stop_distance)
+from openpilot.system.ui.sunnypilot.lib.switch import Switch
 
 SL_MODE_LABELS = [tr("off"), tr("info"), tr("warn"), tr("assist")]
 SL_SOURCE_LABELS = {AUTO: tr("auto"), Policy.car_state_only: tr("car"), Policy.map_data_only: tr("map")}
@@ -27,6 +30,11 @@ SL_MODE_OFF = 0
 SL_MODE_WARN = 2
 SL_MODE_ASSIST = 3
 ACC_LONG_PRESS_MAP = {1: 1, 2: 5, 3: 10}
+
+
+def stop_distance_label(ft: int) -> str:
+  """StopSignDistance is whole feet; shown in meters on metric."""
+  return format_stop_distance(ft, ui_state.is_metric)
 
 
 def _offset_unit():
@@ -69,6 +77,14 @@ class CruiseLayoutMici(NavScroller):
     self._curve_speed = BigMultiParamToggleSP(tr("curve speed"), "CurveSpeedProfile", [tr("gentle"), tr("normal"), tr("sporty")],
                                               description=tr("How fast slow for curves takes turns.\n" +
                                                              "Gentle slows more. Sporty slows less."))
+    # StopSignAssist is the picker's off, as lane turn desires does it
+    self._stop_sign = BigParamOption(tr("stop signs"), DISTANCE_PARAM, min_value=DISTANCE_MIN_FT, max_value=DISTANCE_MAX_FT,
+                                     label_callback=stop_distance_label, picker_label_callback=stop_distance_label,
+                                     switch=Switch("StopSignAssist", False, tr("off")),
+                                     description=tr("Full stops instead of rolling through, this far back from the line.\n" +
+                                                    "0 stops at it, 5 ft stops short, -3 ft creeps 3 ft past.\n" +
+                                                    "Remembers the stop after the sign leaves view.\n" +
+                                                    "In slow queues, stops closer behind the car ahead."))
     self._custom_acc_btn = BigButtonSP(tr("custom increments"))
     self._speed_limit_btn = BigButtonSP(tr("speed limit"))
 
@@ -78,6 +94,7 @@ class CruiseLayoutMici(NavScroller):
     self._scroller.add_widgets([
       *self._alpha_long.items,
       self._scc_v_toggle, self._scc_m_toggle, self._curve_speed,
+      self._stop_sign,
       self._speed_limit_btn, self._custom_acc_btn,
     ])
 
@@ -124,6 +141,7 @@ class CruiseLayoutMici(NavScroller):
     self._scc_v_toggle.refresh()
     self._scc_m_toggle.refresh()
     self._curve_speed.refresh()
+    self._stop_sign.refresh()
 
     cp_ready = ui_state.CP is not None and ui_state.CP_SP is not None
     has_long = cp_ready and ui_state.has_longitudinal_control
@@ -131,6 +149,8 @@ class CruiseLayoutMici(NavScroller):
 
     for toggle in (self._scc_v_toggle, self._scc_m_toggle):
       toggle.set_superseded(not (has_long or has_icbm))
+    # needs openpilot longitudinal: ICBM can't hold the car at a stop
+    self._stop_sign.set_enabled(has_long)
     # nothing reads it with both curve features off
     self._curve_speed.set_superseded(not (has_long or has_icbm) or not (self._scc_v_toggle._checked or self._scc_m_toggle._checked))
     # has_long and has_icbm are False until CP is ready, so CP is not read before then
