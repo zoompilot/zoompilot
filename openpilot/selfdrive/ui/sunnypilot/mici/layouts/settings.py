@@ -17,6 +17,7 @@ from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models import ModelsLayoutMi
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.software import SoftwareLayoutSP
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.steering import SteeringLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.sunnylink import SunnylinkLayoutMici
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.tire_pressure import TirePressureLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.trips import TripsLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.visuals import VisualsLayoutMici
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -64,6 +65,7 @@ class SettingsLayoutSP(OP.SettingsLayout):
       (tr("display"),   DisplayLayoutMici,   gui_app.texture(f"{SP_ICON}/icon_display.png", 64, 64)),
       (tr("visuals"),   VisualsLayoutMici,   gui_app.texture(f"{SP_ICON}/icon_visuals.png", 64, 64)),
       (tr("trips"),     TripsLayoutMici,     gui_app.texture(f"{SP_ICON}/icon_trips.png", 64, 64)),
+      (tr("tires"),     TirePressureLayoutMici, gui_app.texture("icons_mici/wheel.png", 64, 64)),
     ]
 
     sp_buttons = []
@@ -71,6 +73,8 @@ class SettingsLayoutSP(OP.SettingsLayout):
       panel = panel_cls()
       btn = SettingsBigButton(label, "", icon)
       btn.set_click_callback(lambda p=panel: gui_app.push_widget(p))
+      if panel_cls is TirePressureLayoutMici:
+        btn.set_visible(lambda: ui_state.tires_page)
       sp_buttons.append(btn)
 
     sunnylink_panel = SunnylinkLayoutMici()

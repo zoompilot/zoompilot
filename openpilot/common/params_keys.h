@@ -355,6 +355,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"StockEcuHandBackRequest", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, JSON}},
     {"StockEcuHandBackResult", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, JSON}},
     {"StockEcuHandBackFailed", {CLEAR_ON_IGNITION_ON, BOOL}},  // an onroad cycle went ahead on a failed hand-back: stock cruise is down until ignition
+    {"TireCarColor", {PERSISTENT | BACKUP, INT, "0"}},  // the car drawn on the tire pressure page: an index into CAR_COLORS (ui/sunnypilot/tires.py)
+    {"TireSensorsCar", {PERSISTENT, STRING}},  // the car that last returned a tire pressure (VIN or platform): its settings show the tire page
     {"TorqueControlTuneBig", {PERSISTENT | BACKUP, FLOAT, "1.0"}},  // big-model tune
 
     // Accelerators: what runs the large model. See sunnypilot/jetlink_adapter/.

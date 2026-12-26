@@ -125,6 +125,17 @@ def fill_coast_model(coast_model, car_state) -> None:
   coast_model.observerFrozen = bool(coast.observer_frozen)
 
 
+def fill_tpms(tpms, car_state) -> None:
+  """CarStateZP.tpms from a carstate that reads the tire pressures (tpms_readings is not None); untouched
+  otherwise. The values stay in the module's DID order. Read by attribute: nothing brand-specific is imported here."""
+  readings = getattr(car_state, "tpms_readings", None)
+  if readings is None:
+    return
+  tpms.pressuresKpa = [float(v) for v in readings.pressures_kpa]
+  tpms.tempsC = [float(v) for v in readings.temps_c]
+  tpms.readCount = int(readings.read_count) & 0xFFFFFFFF
+
+
 class CardExt:
   """sunnypilot's per-frame hooks into card, one object so card.py carries one-line call sites.
 
@@ -178,6 +189,8 @@ class CardExt:
     fill_angle_eps(CS_SP.zoompilot.angleEps, self.car_state, self.controller)
     # the PCM's coast line, on the brands whose carstate models it (logged only)
     fill_coast_model(CS_SP.zoompilot.coastModel, self.car_state)
+    # the tire pressures, on the brands whose carstate reads them
+    fill_tpms(CS_SP.zoompilot.tpms, self.car_state)
 
   @property
   def stock_ecu_state(self) -> StockEcuState:
