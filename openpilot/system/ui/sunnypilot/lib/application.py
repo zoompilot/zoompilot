@@ -9,14 +9,22 @@ import os
 import numpy as np
 import raylib_nb as rl
 
+from openpilot.common.hardware import COMMA_HARDWARE
+
 SHOW_MOUSE_COORDS = os.getenv("SHOW_MOUSE_COORDS") == "1"
 SUNNYPILOT_UI = os.getenv("SUNNYPILOT_UI", "1") == "1"
+OFFSCREEN = os.getenv("OFFSCREEN") == "1"
+
+PANEL_FPS = 60  # the panels' refresh rate
+# the big UI's rate on every screen without a camera view. FPS still sets one rate for everything
+MENU_FPS = int(os.getenv("UI_MENU_FPS", os.getenv("FPS", str(PANEL_FPS))))
 
 
 class GuiApplicationExt:
   _width: int
   _scale: float
   _scaled_width: int
+  _target_fps: int
 
   def __init__(self):
     self._show_mouse_coords = SHOW_MOUSE_COORDS
@@ -44,6 +52,16 @@ class GuiApplicationExt:
 
   def set_show_mouse_coords(self, show: bool):
     self._show_mouse_coords = show
+
+  def set_target_fps(self, fps: int) -> None:
+    """Change the frame rate while running. A widget built after this animates at the new rate: its filters
+    take their time step from target_fps when they are made."""
+    if fps == self._target_fps:
+      return
+    self._target_fps = fps
+    if not OFFSCREEN:
+      # at the panel's rate the vblank paces the frames: a timer beside it drifts and drops some
+      rl.set_target_fps(0 if COMMA_HARDWARE and fps >= PANEL_FPS else fps)
 
   def grayscale_texture(self, asset_path: str, width: int, height: int) -> rl.Texture:
     """texture(), in greyscale with its alpha kept: a control that is on but greyed out."""
