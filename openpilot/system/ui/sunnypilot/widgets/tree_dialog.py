@@ -209,7 +209,7 @@ class TreeOptionDialog(MultiOptionDialog):
 
   def _render(self, rect):
     dialog_content_rect = rl.Rectangle(rect.x + 50, rect.y + 50, rect.width - 100, rect.height - 100)
-    rl.draw_rectangle_rounded(dialog_content_rect, 0.02, 20, rl.BLACK)
+    # zoompilot: no black panel behind it, as the big UI draws only the top widget, over a black screen
 
     # Title on the left
     title_rect = rl.Rectangle(dialog_content_rect.x + 50, dialog_content_rect.y + 50, dialog_content_rect.width * 0.5, 70)
@@ -264,7 +264,8 @@ class TreeOptionDialog(MultiOptionDialog):
     for index, option_text in enumerate(self.options):
       self.option_buttons[index].selected = (option_text == self.selection)
       self.option_buttons[index].set_button_style(ButtonStyle.PRIMARY if option_text == self.selection else ButtonStyle.NORMAL)
-      self.option_buttons[index].set_rect(rl.Rectangle(0, 0, options_area_rect.width, 135))
+      if self.option_buttons[index].rect.width != options_area_rect.width:  # drawing it indents it
+        self.option_buttons[index].set_rect(rl.Rectangle(0, 0, options_area_rect.width, 135))
     self.scroller.render(options_area_rect)
 
     button_width = (dialog_content_rect.width - 150) / 2

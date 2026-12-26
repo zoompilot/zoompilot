@@ -141,3 +141,48 @@ def test_settings_are_drawn_without_a_clear(gui, layout, monkeypatch):
   clears.clear()
   next(gui.render())
   assert not clears
+
+
+@pytest.fixture
+def branches(gui, params):
+  """The branch picker's dialog, its folder of 100 branches open."""
+  from openpilot.system.ui.sunnypilot.widgets.tree_dialog import TreeFolder, TreeNode, TreeOptionDialog
+  nodes = [TreeNode(f"branch-{i}", {"display_name": f"branch-{i}"}) for i in range(100)]
+  dialog = TreeOptionDialog("Select a branch", [TreeFolder("", [TreeNode("master", {"display_name": "master"})]), TreeFolder("All", nodes)], "master")
+  dialog._toggle_folder(dialog.folders[1])
+  dialog.scroller.scroll_panel.set_offset(0)
+  gui.push_widget(dialog)
+  yield dialog
+  gui._nav_stack.clear()
+
+
+def test_a_long_list_draws_only_the_rows_in_view(gui, branches, monkeypatch):
+  from openpilot.system.ui.sunnypilot.widgets.tree_dialog import TreeItemWidget
+  drawn = []
+  real = TreeItemWidget._render
+  monkeypatch.setattr(TreeItemWidget, "_render", lambda self, rect: (drawn.append(self.text), real(self, rect))[1])
+  next(gui.render())
+  assert len(branches.visible_items) == 102 and 3 <= len(drawn) <= 6
+  assert drawn[:3] == ["master", "- All", "branch-0"]
+  drawn.clear()
+  branches.scroller.scroll_panel.set_offset(-160 * 52)  # a row is 135 and 25 between
+  next(gui.render())
+  assert "branch-50" in drawn and "branch-0" not in drawn and len(drawn) <= 6
+
+
+def test_a_tap_after_scrolling_picks_the_row_under_it(gui, branches, monkeypatch):
+  import time
+  from openpilot.system.ui.lib.application import MouseEvent, MousePos
+  events = []
+  monkeypatch.setattr(gui._mouse, "_handle_mouse_event", lambda: None)
+  monkeypatch.setattr(gui._mouse, "get_events", lambda: [events.pop(0)] if events else [])
+  branches.scroller.scroll_panel.set_offset(-160 * 52)
+  frames = gui.render()
+  for _ in range(3):
+    next(frames)
+  row = next(item for item in branches.visible_items if item.text == "branch-51")
+  pos = MousePos(row.rect.x + 300, row.rect.y + row.rect.height / 2)
+  events += [MouseEvent(pos, 0, True, False, True, time.monotonic()), MouseEvent(pos, 0, False, True, False, time.monotonic())]
+  for _ in range(3):
+    next(frames)
+  assert branches.selection_ref == "branch-51"
