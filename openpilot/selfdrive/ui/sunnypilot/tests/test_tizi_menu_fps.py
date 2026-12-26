@@ -4,7 +4,8 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-The big UI's frame rate: MENU_FPS on every screen but the camera views, which keep the stock rate. And the settings
+The big UI's frame rate: MENU_FPS on every screen but the camera views, which keep the stock rate, as does a menu
+nobody has touched for a while. And the settings
 paint the whole screen without a clear, which is what lets them hold it.
 Its own module, as the big UI is chosen at import.
 """
@@ -66,6 +67,40 @@ def test_cabin_camera_preview_keeps_the_camera_rate(gui, layout, monkeypatch):
   monkeypatch.undo()
   layout._update_fps()
   assert gui.target_fps == MENU_FPS
+
+
+def test_an_untouched_menu_drops_to_the_stock_rate(gui, layout, monkeypatch):
+  from openpilot.selfdrive.ui.layouts import main
+  from openpilot.selfdrive.ui.layouts.main import MainState
+  from openpilot.system.ui.lib.application import MouseEvent, MousePos
+  from openpilot.system.ui.sunnypilot.lib.application import MENU_FPS, MENU_IDLE
+  now = [layout._last_touch]
+  monkeypatch.setattr(main.time, "monotonic", lambda: now[0])
+
+  def rate_after(seconds, touched=False):
+    now[0] += seconds
+    events = [MouseEvent(MousePos(0, 0), 0, True, False, True, now[0])] if touched else []
+    monkeypatch.setattr(gui, "_mouse_events", events)
+    layout._update_fps()
+    return gui.target_fps
+  assert rate_after(MENU_IDLE - 0.1) == MENU_FPS
+  assert rate_after(0.2) == CAMERA_FPS
+  assert rate_after(60, touched=True) == MENU_FPS  # from the frame that sees the touch
+  assert rate_after(MENU_IDLE - 0.1) == MENU_FPS
+  layout._set_current_layout(MainState.ONROAD)
+  assert rate_after(0, touched=True) == CAMERA_FPS  # a touch does not speed up the driving view
+
+
+def test_a_flicked_list_stops_before_the_rate_drops(gui, layout):
+  import raylib_nb as rl
+  from openpilot.system.ui.lib.scroll_panel import GuiScrollPanel
+  from openpilot.system.ui.sunnypilot.lib.application import MENU_FPS, MENU_IDLE
+  panel = GuiScrollPanel()
+  panel._velocity_filter_y.x = -10000.  # px/s, a hard flick
+  bounds, content = rl.Rectangle(0, 0, 1000, 1000), rl.Rectangle(0, 0, 1000, 100000)
+  for _ in range(int(MENU_IDLE * MENU_FPS)):
+    panel._update_state(bounds, content)
+  assert panel._velocity_filter_y.x == 0
 
 
 @pytest.mark.parametrize("fps", [20, 60])

@@ -18,6 +18,7 @@ OFFSCREEN = os.getenv("OFFSCREEN") == "1"
 PANEL_FPS = 60  # the panels' refresh rate
 # the big UI's rate on every screen without a camera view. FPS still sets one rate for everything
 MENU_FPS = int(os.getenv("UI_MENU_FPS", os.getenv("FPS", str(PANEL_FPS))))
+MENU_IDLE = 3.0  # s after the last touch that the menus keep MENU_FPS, longer than a flicked list coasts
 
 
 class GuiApplicationExt:
