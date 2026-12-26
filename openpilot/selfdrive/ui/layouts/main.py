@@ -73,8 +73,16 @@ class MainLayout(Widget):
     camera = isinstance(top, CameraView) or (top is self and self._current_mode == MainState.ONROAD)
     gui_app.set_target_fps(self._camera_fps if camera else MENU_FPS)
 
+  @property
+  def paints_background(self) -> bool:
+    return True
+
   def _render(self, _):
     self._handle_onroad_transition()
+    # zoompilot: settings paint the whole screen themselves; clearing it first is a third of their drawing.
+    # decided here, as the transition above can change the layout
+    if self._current_mode != MainState.SETTINGS or self._sidebar.is_visible:
+      rl.clear_background(rl.BLACK)
     self._render_main_content()
 
   def _setup_callbacks(self):

@@ -4,7 +4,8 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-The big UI's frame rate: MENU_FPS on every screen but the camera views, which keep the stock rate.
+The big UI's frame rate: MENU_FPS on every screen but the camera views, which keep the stock rate. And the settings
+paint the whole screen without a clear, which is what lets them hold it.
 Its own module, as the big UI is chosen at import.
 """
 import os
@@ -98,3 +99,45 @@ def test_no_faster_than_stock_with_the_screen_off(gui, monkeypatch):
   monkeypatch.setattr(application.time, "sleep", naps.append)
   next(gui.render())
   assert naps == [pytest.approx(1 / 20)]
+
+
+def _frame_over(gui, layout, color):
+  """A frame drawn over a screen filled with color, as over the last frame in a buffer."""
+  import raylib_nb as rl
+  rl.begin_drawing()
+  rl.clear_background(color)
+  rl.rl_push_matrix()
+  rl.rl_scalef(gui._scale, gui._scale, 1.0)
+  layout.render(rl.Rectangle(0, 0, gui.width, gui.height))
+  screen = rl.cpu.screen().copy()
+  rl.rl_pop_matrix()
+  rl.end_drawing()
+  return screen
+
+
+def test_nothing_of_the_last_frame_shows(gui, layout, monkeypatch):
+  import raylib_nb as rl
+  from openpilot.selfdrive.ui.layouts.main import MainState
+  from openpilot.selfdrive.ui.ui_state import ui_state
+  monkeypatch.setattr(ui_state, "always_offroad", False, raising=False)
+  for mode in (MainState.HOME, MainState.SETTINGS):
+    layout._set_current_layout(mode)
+    layout._sidebar.set_visible(mode == MainState.HOME)
+    _frame_over(gui, layout, rl.BLACK)  # settle
+    assert (_frame_over(gui, layout, rl.MAGENTA) == _frame_over(gui, layout, rl.BLACK)).all(), mode
+
+
+def test_settings_are_drawn_without_a_clear(gui, layout, monkeypatch):
+  import raylib_nb as rl
+  from openpilot.selfdrive.ui.layouts.settings.settings import PanelType
+  from openpilot.selfdrive.ui.ui_state import ui_state
+  monkeypatch.setattr(ui_state, "always_offroad", False, raising=False)
+  clears = []
+  real = rl.clear_background
+  monkeypatch.setattr(rl, "clear_background", lambda color: (clears.append(color), real(color)))
+  next(gui.render())
+  assert clears, "home is cleared"
+  layout.open_settings(PanelType.DEVICE)
+  clears.clear()
+  next(gui.render())
+  assert not clears

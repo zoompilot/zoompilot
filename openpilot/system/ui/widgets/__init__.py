@@ -90,6 +90,11 @@ class Widget(abc.ABC):
     return False
 
   @property
+  def paints_background(self) -> bool:
+    # zoompilot: if so, it draws every pixel of the screen itself, and the app skips the clear before it
+    return False
+
+  @property
   def is_visible(self) -> bool:
     return self._is_visible() if callable(self._is_visible) else self._is_visible
 

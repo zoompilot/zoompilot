@@ -608,7 +608,6 @@ class GuiApplication(GuiApplicationExt):
           continue
 
         rl.begin_drawing()
-        rl.clear_background(rl.BLACK)
 
         if self._scale != 1.0:
           rl.rl_push_matrix()
@@ -622,6 +621,8 @@ class GuiApplication(GuiApplicationExt):
         widgets = self._nav_stack[-self._nav_stack_widgets_to_render:]
         if widgets and widgets[-1].covers_screen:
           widgets = widgets[-1:]
+        if not (widgets and widgets[0].paints_background):
+          rl.clear_background(rl.BLACK)
         for widget in widgets:
           widget.render(rl.Rectangle(0, 0, self.width, self.height))
 
