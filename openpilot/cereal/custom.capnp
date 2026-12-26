@@ -864,6 +864,20 @@ struct CarStateZP @0xc879af11c43cb400 {
   # Why the radar race's monitor (Mazda carstate update_race) says the race is lost, while it does: the PCM's
   # radar-cruise inhibit, its echo showing the radar's command, or a frozen echo. none otherwise and on other cars.
   raceLost @9 :RaceLost;
+  # Tire pressures and air temperatures read from the car over diagnostics (opendbc
+  # sunnypilot/car/mazda/tpms.py), on the brands whose carstate reads them. Default on every other car.
+  tpms @10 :Tpms;
+
+  struct Tpms {
+    # In the order of the module's DIDs, not by wheel: slot i is pressure DID 0x2A05+i and temperature
+    # DID 0x2A0A+i. Which wheel each DID reads is not known yet (opendbc tpms.DID_TO_WHEEL). kPa and
+    # degrees C; 0 for a slot with no reply yet or no reading. Empty on a car that does not read them.
+    pressuresKpa @0 :List(Float32);
+    tempsC @1 :List(Float32);
+    # positive replies decoded this drive: a reader tells a fresh value from a held one, and a
+    # module that stopped answering, by whether it moves
+    readCount @2 :UInt32;
+  }
 
   struct CoastModel {
     # a known gear: the line below means something
