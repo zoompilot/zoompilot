@@ -41,6 +41,7 @@ jobs:
         # ephemerally; libsafety is compiled by cffi at import, nothing needs the scons tree
         run: uv run --with pytest pytest -q opendbc_repo/opendbc/car/mazda/tests opendbc_repo/opendbc/safety/tests/test_mazda.py
           opendbc_repo/opendbc/sunnypilot/car/tests/test_params_int_fields.py
+          opendbc_repo/opendbc/sunnypilot/car/mazda/tests/test_tpms.py
 
   sync-guard:
     name: sync guard (undefined names, imports, card)
@@ -77,6 +78,20 @@ jobs:
         env:
           RAYLIB_BACKEND: headless
         run: uv run --with pytest pytest -q -p no:cacheprovider openpilot/selfdrive/ui/sunnypilot/tests/test_tizi_settings.py
+      - name: tire pressure log, page and alert
+        # one pytest process per suite: the comma 4 and comma 3X layouts cannot share one
+        env:
+          RAYLIB_BACKEND: headless
+        run: |
+          failed=0
+          for suite in \
+              openpilot/sunnypilot/selfdrive/car/tests/test_tpms_log.py \
+              openpilot/selfdrive/ui/sunnypilot/tests/test_tires.py \
+              openpilot/selfdrive/ui/sunnypilot/tests/test_tizi_tire_pressure.py \
+              openpilot/selfdrive/ui/sunnypilot/mici/tests/test_mici_tire_pressure.py; do
+            uv run --with pytest pytest -q -p no:cacheprovider "$suite" || failed=1
+          done
+          exit "$failed"
 
   jetlink:
     name: jetlink adapter, hook and UI tests
