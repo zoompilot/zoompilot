@@ -16,13 +16,14 @@ from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.demand import needs_icbm
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.icbm_latch import icbm_active
 from openpilot.selfdrive.ui.sunnypilot.onroad.lead_shown import LeadShown
+from openpilot.selfdrive.ui.sunnypilot.tires import TireMonitor, car_color, sensor_car
 
 
 
 class UIStateZP:
   """zoompilot's additions to UIStateSP: jetlink's snapshot and the USB port it holds, the
   torque bar's rail scale, the ICBM start lock, the brand the settings gate on, Set Speed Assist's
-  switch, the home screens' model name and the held lead."""
+  switch, the home screens' model name, the held lead and the tire pressures."""
 
   def __init__(self):
     self.icbm_start_locked: bool = False
@@ -54,6 +55,11 @@ class UIStateZP:
     self._lead_shown = LeadShown()
     # how the car is offered openpilot longitudinal, with its settings as they are now (update_long_offer)
     self.long_offer: LongOffer = LongOffer()
+    # the tire pressures this drive, and the car they are drawn on (TireCarColor)
+    self.tires = TireMonitor()
+    self.tire_car_color: int = 0
+    # this car has returned a tire pressure, on this drive or before (TireSensorsCar): the settings show the page
+    self.tires_page: bool = False
 
   def update(self) -> None:
     # read where sm is updated, so the params thread never touches a message
@@ -63,12 +69,16 @@ class UIStateZP:
     self._update_icbm_start_lock()
     lead = self.sm.alive['longitudinalPlan'] and self.sm['longitudinalPlan'].hasLead
     self.lead_shown = self._lead_shown.update(lead, self.started, time.monotonic())
+    has_tires = self.started and self.received_since_started('carStateSP')
+    self.tires.update((lambda: self.sm['carStateSP'].zoompilot.tpms) if has_tires else None, time.monotonic())
 
   def update_params(self) -> None:
     self.speed_assist = self.params.get_bool("ExperimentalModeSetSpeed")
     self.lane_center = self.params.get_bool("Blendful")
     self.lane_center_gauge = self.params.get_bool("LaneCenterUI")
     self.confidence_ball = self.params.get_bool("ConfidenceBall")
+    self.tire_car_color = car_color(self.params.get("TireCarColor", return_default=True))
+    self._update_tires_page()
     self._steer_rail_schedule = get_steer_rail_schedule(self.CP) if self.CP is not None else None
     # on the 5 Hz params pass, not per frame in a layout; a fitted chestnut owns chestnut_state
     self.jetlink = None if self._device_chestnut_present else jetlink_adapter.status()
@@ -92,6 +102,18 @@ class UIStateZP:
     self.set_car_setup_param(STOCK_CRUISE_PARAM, on)
     # rows that follow longitudinal follow it on this frame, not at the next update_params
     self.update_long_offer()
+
+  def _update_tires_page(self) -> None:
+    """Every Mazda is asked for its tire pressures and only some have the sensors, so the car itself says
+    which: the first real pressure is remembered, and holds until another car is driven."""
+    car = sensor_car(self.CP)
+    if car and self.tires.state.reading and not self.tires_page:
+      self.params.put("TireSensorsCar", car, block=True)
+    self.tires_page = bool(car) and self.params.get("TireSensorsCar") == car
+
+  def set_tire_car_color(self, index: int) -> None:
+    self.tire_car_color = index
+    self.params.put("TireCarColor", index)
 
   def cable_may_be_chestnut(self) -> bool:
     """Upstream takes a cable on the port at the onroad edge for a chestnut still
