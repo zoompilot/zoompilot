@@ -5,7 +5,7 @@ name: zoompilot tests
 # develop and publish from, alongside the Mazda safety tests that pin the controller's steer
 # envelope to the panda's. And the suites that touch jetlink (the jetlink_repo submodule): its
 # adapter, the hooks in hardwared, selfdrived, manager and the model manager, and the UI that
-# shows it. Kept out of tests.yaml so upstream syncs stay clean.
+# shows it, with the screen saver's suite beside them. Kept out of tests.yaml so upstream syncs stay clean.
 # The sync guard catches what an upstream sync breaks in fork code: names it removed or renamed
 # (ruff's undefined-name rules, an import of every module) and card's 100 Hz path. On 2026-12-12 a
 # sync shipped a card NameError and three UI crashes to a car on danger-next, which had no CI.
@@ -117,7 +117,8 @@ jobs:
               openpilot/sunnypilot/models/tests/test_manager_download.py \
               openpilot/sunnypilot/mads/tests/test_mads_state_machine.py \
               openpilot/selfdrive/ui/sunnypilot/tests/test_accelerator_ui.py \
-              openpilot/selfdrive/ui/sunnypilot/tests/test_model_info.py; do
+              openpilot/selfdrive/ui/sunnypilot/tests/test_model_info.py \
+              openpilot/selfdrive/ui/sunnypilot/tests/test_screen_saver.py; do
             uv run --with pytest pytest -q -p no:cacheprovider "$suite" || failed=1
           done
           exit "$failed"

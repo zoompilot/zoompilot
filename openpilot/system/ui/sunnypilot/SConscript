@@ -1,0 +1,9 @@
+Import('env', 'arch')
+
+# the screen saver's picture. It is only ever looked at, so it may be quick rather than exact
+fast = env.Clone()
+fast.Append(CCFLAGS=["-O3", "-ffast-math"])
+if arch == "comma_arm64":
+  # it runs on every core, and waits longest for the four small ones
+  fast.Append(CCFLAGS=["-mtune=cortex-a55", "-Wno-unused-command-line-argument"])
+fast.SharedLibrary('widgets/logo_ribbon', 'widgets/logo_ribbon.cc', LIBS=['pthread'])
