@@ -11,19 +11,35 @@ import raylib_nb as rl
 from openpilot.selfdrive.ui.mici.layouts.home import MiciHomeLayout, HOME_PADDING
 from openpilot.selfdrive.ui.sunnypilot.onroad.speed_assist_badge import LongitudinalIcon, SpeedAssistIcon
 from openpilot.selfdrive.ui.ui_state import ui_state, ChestnutState
-from openpilot.system.ui.lib.application import FontWeight, TextAlignment
-from openpilot.system.ui.widgets.label import UnifiedLabel, gui_label
+from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignment
+from openpilot.system.ui.widgets import Widget
+from openpilot.system.ui.widgets.label import gui_label
 
+BRAND_ASSET = "../../sunnypilot/selfdrive/assets/images/logo_zoompilot.png"
+BRAND_SIZE = (458, 78)
 MODEL_FONT_SIZE = 32
 MODEL_ROW_HEIGHT = 48  # upstream's footer row
 MODEL_ICON_GAP = 24
 MODEL_COLOR = rl.Color(255, 255, 255, int(255 * 0.9 * 0.65))
 
 
+class BrandLogo(Widget):
+  """The logo where upstream has its name in text, as tall as a line of it."""
+  font_size = 88
+
+  def __init__(self):
+    super().__init__()
+    self._logo = gui_app.texture(BRAND_ASSET, *BRAND_SIZE)
+    self.set_rect(rl.Rectangle(0, 0, self._logo.width, self.font_size))
+
+  def _render(self, _):
+    rl.draw_texture_ex(self._logo, rl.Vector2(self._rect.x + 2, self._rect.y + 23), 0.0, 1.0, rl.WHITE)
+
+
 class MiciHomeLayoutSP(MiciHomeLayout):
   def __init__(self):
     super().__init__()
-    self._openpilot_label = UnifiedLabel("zoompilot", font_size=88, font_weight=FontWeight.AUDIOWIDE, max_width=480, wrap_text=False)
+    self._openpilot_label = BrandLogo()
     # upstream's retired long press, which switched experimental mode, switches Set Speed Assist
     self.set_long_press_callback(ui_state.toggle_speed_assist)
     # after the network icon, where upstream showed experimental mode: alpha longitudinal, then
