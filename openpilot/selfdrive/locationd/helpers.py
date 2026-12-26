@@ -67,6 +67,10 @@ class NPQueue:
       self.arr[:-1] = self.arr[1:]
       self.arr[-1] = pt
 
+  def extend(self, pts: np.ndarray) -> None:
+    # copy: a slice would keep the whole stack alive
+    self.arr = np.concatenate([self.arr, pts])[-self.maxlen:].copy()
+
 
 class PointBuckets:
   def __init__(self, x_bounds: list[tuple[float, float]], min_points: Sequence[float], min_points_total: int, points_per_bucket: int, rowsize: int) -> None:

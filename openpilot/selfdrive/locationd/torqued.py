@@ -52,6 +52,13 @@ class TorqueBuckets(PointBuckets):
         self.buckets[(bound_min, bound_max)].append([x, 1.0, y])
         break
 
+  def load_points(self, points):
+    # add_point for every point, in bulk: one at a time took seconds on a full cache
+    x, y = np.array(points, dtype=float).reshape(len(points), 2).T
+    rows = np.column_stack([x, np.ones(len(points)), y])
+    for (bound_min, bound_max), bucket in self.buckets.items():
+      bucket.extend(rows[(x >= bound_min) & (x < bound_max)])
+
 
 class TorqueEstimator(ParameterEstimator, TorqueEstimatorExt):
   def __init__(self, CP, decimated=False, track_all_points=False):
@@ -270,8 +277,6 @@ def write_cache(params: Params, estimator: TorqueEstimator, cp_bytes: bytes, val
 
 
 def main():
-  config_realtime_process([0, 1, 2, 3], 5)
-
   DEBUG = bool(int(os.getenv("DEBUG", "0")))
 
   pm = messaging.PubMaster(['lateralTorqueParameters'])
@@ -280,6 +285,9 @@ def main():
   params = Params()
   cp_bytes = params.get("CarParams", block=True)
   estimator = TorqueEstimator(messaging.log_from_bytes(cp_bytes, car.CarParams))
+
+  # only now: a restore at real-time priority starves the kernel's work on its core, and the video encoder hung on that
+  config_realtime_process([0, 1, 2, 3], 5)
 
   while True:
     sm.update()
