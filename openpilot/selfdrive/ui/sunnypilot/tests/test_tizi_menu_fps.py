@@ -68,6 +68,20 @@ def test_cabin_camera_preview_keeps_the_camera_rate(gui, layout, monkeypatch):
   assert gui.target_fps == MENU_FPS
 
 
+@pytest.mark.parametrize("fps", [20, 60])
+def test_long_labels_scroll_at_the_same_speed_at_any_rate(gui, monkeypatch, fps):
+  import raylib_nb as rl
+  from openpilot.system.ui.widgets.label import ScrollState, UnifiedLabel
+  gui.set_target_fps(fps)
+  label = UnifiedLabel("a value much too long for its row " * 5, font_size=50, scroll=True, wrap_text=False)
+  label._scroll_state = ScrollState.SCROLLING
+  rl.begin_drawing()
+  for _ in range(fps):
+    label.render(rl.Rectangle(0, 0, 400, 100))
+  rl.end_drawing()
+  assert label._scroll_offset == pytest.approx(-48)
+
+
 def test_animations_run_at_the_rate_they_draw_at(layout):
   from openpilot.selfdrive.ui.layouts.main import MainState
   from openpilot.system.ui.sunnypilot.lib.application import MENU_FPS

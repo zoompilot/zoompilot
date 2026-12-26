@@ -560,7 +560,7 @@ class UnifiedLabel(Widget):
             self._scroll_pause_t = None
 
         elif self._scroll_state == ScrollState.SCROLLING:
-          self._scroll_offset -= 0.8 / 60. * gui_app.target_fps
+          self._scroll_offset -= 48 / gui_app.target_fps  # px/s, the same at any frame rate
           # don't fully hide
           if self._scroll_offset <= -size.x - self._rect.width / 3:
             self._scroll_offset = 0
