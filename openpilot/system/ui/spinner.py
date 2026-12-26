@@ -36,7 +36,7 @@ def clamp(value, min_value, max_value):
 class Spinner(Widget):
   def __init__(self):
     super().__init__()
-    self._logo = GlowLogo()
+    self._logo = GlowLogo(TEXTURE_SIZE)
     self._progress: int | None = None
     self._wrapped_lines: list[str] = []
 
@@ -61,7 +61,7 @@ class Spinner(Widget):
     y_pos = center_y + TEXTURE_SIZE / 2.0 + spacing
 
     center = rl.Vector2(rect.width / 2.0, center_y)
-    self._logo.draw(center, TEXTURE_SIZE)
+    self._logo.draw(center)
 
     # Display the progress bar or text based on user input
     if self._progress is not None:

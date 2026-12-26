@@ -12,14 +12,21 @@ from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.lib.multilang import tr, trn
 from openpilot.system.ui.widgets.label import gui_label
 
-BRAND_FONT_SIZE = 48
-BRAND_DESC_SPACING = 12
+BRAND_ASSET = "../../sunnypilot/selfdrive/assets/images/logo_zoompilot.png"
+BRAND_SIZE = (329, 56)
+BRAND_Z_WIDTH = 58  # of that, the Z
+BRAND_DESC_SPACING = 20
+DESC_FONT_SIZE = 48
 MODEL_FONT_SIZE = 32
 MODEL_GAP = 24
 MODEL_COLOR = rl.Color(255, 255, 255, int(255 * 0.65))
 
 
 class HomeLayoutSP(HomeLayout):
+  def __init__(self):
+    super().__init__()
+    self._brand = gui_app.texture(BRAND_ASSET, *BRAND_SIZE)
+
   def _render_header(self):
     font = gui_app.font(FontWeight.MEDIUM)
 
@@ -55,26 +62,29 @@ class HomeLayoutSP(HomeLayout):
     version_right = self.header_rect.x + self.header_rect.width
     version_left = version_right - version_text_width
 
-    brand = "zoompilot"
     description = self.params.get("UpdaterCurrentDescription") or ""
 
     desc_width = 0
     if description:
-      desc_size = measure_text_cached(gui_app.font(FontWeight.NORMAL), description, BRAND_FONT_SIZE)
+      desc_size = measure_text_cached(gui_app.font(FontWeight.NORMAL), description, DESC_FONT_SIZE)
       desc_width = desc_size.x
       desc_rect = rl.Rectangle(version_right - desc_width, self.header_rect.y, desc_width, self.header_rect.height)
-      gui_label(desc_rect, description, BRAND_FONT_SIZE, rl.WHITE, alignment=TextAlignment.RIGHT)
+      gui_label(desc_rect, description, DESC_FONT_SIZE, rl.WHITE, alignment=TextAlignment.RIGHT)
 
-    brand_size = measure_text_cached(gui_app.font(FontWeight.AUDIOWIDE), brand, BRAND_FONT_SIZE)
     spacing = BRAND_DESC_SPACING if description else 0
-    brand_x = version_right - desc_width - spacing - brand_size.x
-    brand_rect = rl.Rectangle(max(version_left, brand_x), self.header_rect.y, brand_size.x, self.header_rect.height)
-    gui_label(brand_rect, brand, BRAND_FONT_SIZE, rl.WHITE, font_weight=FontWeight.AUDIOWIDE)
+    room = version_right - desc_width - spacing - version_left
+    # beside a long description that shares the row with the notifications, only the Z, or nothing
+    brand_width = next((w for w in (self._brand.width, BRAND_Z_WIDTH) if w <= room), 0)
+    brand_x = round(version_left + room - brand_width)
+    # the bottom of the name's letters is on the description's baseline
+    brand_y = round(self.header_rect.y + self.header_rect.height / 2 - 29)
+    src, dst = (rl.Rectangle(x, y, brand_width, self._brand.height) for x, y in ((0, 0), (brand_x, brand_y)))
+    rl.draw_texture_pro(self._brand, src, dst, rl.Vector2(0, 0), 0.0, rl.WHITE)
 
     # the model's short name shares the fixed-height header row, left of the brand; it elides
     # rather than overlap it
     if ui_state.home_model_name:
-      model_right = brand_rect.x - MODEL_GAP
+      model_right = brand_x - MODEL_GAP
       model_rect = rl.Rectangle(version_left, self.header_rect.y,
                                 model_right - version_left, self.header_rect.height)
       if model_rect.width > 0:

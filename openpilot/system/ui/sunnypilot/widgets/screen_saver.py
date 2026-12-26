@@ -4,17 +4,18 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
-import os
 import random
 import time
 
 import raylib_nb as rl
 
-from openpilot.common.hardware import HARDWARE
 from openpilot.common.params import Params
-from openpilot.system.ui.lib.application import gui_app, FontWeight
-from openpilot.system.ui.lib.text_measure import measure_text_cached
+from openpilot.common.swaglog import cloudlog
+from openpilot.system.ui.lib.application import gui_app
+from openpilot.system.ui.sunnypilot.widgets.logo_ribbon import HUES, LogoRibbon
 from openpilot.system.ui.widgets import Widget
+
+FADE_IN = 1.5  # s from black to full brightness
 
 
 class ScreenSaverSP(Widget):
@@ -22,21 +23,15 @@ class ScreenSaverSP(Widget):
     super().__init__()
     self.set_rect(rl.Rectangle(0, 0, gui_app.width, gui_app.height))
     self._params = params or Params()
-    self._is_mici = HARDWARE.get_device_type() == 'mici' or (HARDWARE.get_device_type() == "pc" and os.getenv("BIG") != "1")
-
-    self.x = 0.0
-    self.y = 100.0
-    self.vx = 120.0 if self._is_mici else 300.0
-    self.vy = 70.0 if self._is_mici else 200.0
-    self._hue = 150
-    self.color = rl.color_from_hsv(self._hue, 1, 1)
-
-    self.text = "zoompilot"
-    self.font_size = 50 if self._is_mici else 200
-    self._start_time = None
+    self._picture: LogoRibbon | None = None  # only held while showing
+    self._last_draw = 0.0
+    self._start_time: float | None = None
     self._dismiss = False
     self._screensaver_timeout = 300
-    self._hit_last_frame = False
+
+  @property
+  def covers_screen(self) -> bool:
+    return True
 
   @property
   def is_active(self) -> bool:
@@ -56,6 +51,7 @@ class ScreenSaverSP(Widget):
     super().hide_event()
     self._dismiss = False
     self._start_time = None
+    self._picture = None
 
   def _handle_mouse_release(self, mouse_pos):
     self._dismiss = True
@@ -65,55 +61,33 @@ class ScreenSaverSP(Widget):
 
   def _update_state(self):
     super()._update_state()
-
-    self.font = gui_app.font(FontWeight.AUDIOWIDE)
-    text_size = measure_text_cached(self.font, self.text, self.font_size, 0)
-    self.logo_width = text_size.x
-    self.logo_height = text_size.y
-
     if self._start_time and time.monotonic() - self._start_time > self._screensaver_timeout:
       self._dismiss = True
       self._start_time = None
 
-    dt = rl.get_frame_time()
-
-    self.x += self.vx * dt
-    self.y += self.vy * dt
-
-    hit_x = hit_y = False
-    if self.x + self.logo_width > self.rect.width:
-      self.vx *= -1
-      self.x = self.rect.width - self.logo_width
-      hit_x = True
-    elif self.x < 0:
-      self.vx *= -1
-      self.x = 0
-      hit_x = True
-
-    if self.y + self.logo_height > self.rect.height:
-      self.vy *= -1
-      self.y = self.rect.height - self.logo_height
-      hit_y = True
-    elif self.y < 0:
-      self.vy *= -1
-      self.y = 0
-      hit_y = True
-
-    hit = hit_x or hit_y
-    if hit and not self._hit_last_frame:
-      while self._hue_dist((new_hue := random.randint(0, 360)), self._hue) < 120:
-        pass
-      self._hue = new_hue
-      self.color = rl.color_from_hsv(self._hue, 1, 1)
-    self._hit_last_frame = hit
-
-  @staticmethod
-  def _hue_dist(a, b):
-    d = abs(a - b)
-    return min(d, 360 - d)
-
   def _render(self, rect: rl.Rectangle):
     self.set_rect(rect)
-    rl.clear_background(rl.BLACK)
-    rl.draw_text_ex(self.font, self.text, rl.Vector2(int(self.x), int(self.y)), self.font_size, 0, self.color)
+    if self._start_time is None:  # done, and about to be closed
+      rl.clear_background(rl.BLACK)
+      return -1
+
+    now = time.monotonic()
+    if self._picture is None:
+      # the ribbon never repeats, so each run starts somewhere else along its drift, and in any of its colors
+      try:
+        self._picture = LogoRibbon(int(rect.width), int(rect.height), random.uniform(0, 3600), random.randrange(len(HUES)))
+      except (OSError, AttributeError):  # its library is missing or stale. The screen goes dark as it would without a saver
+        cloudlog.exception("screen saver can't draw")
+        self._dismiss = True
+        self._start_time = None
+        rl.clear_background(rl.BLACK)
+        return -1
+      self._start_time = self._last_draw = now
+    t = now - self._start_time
+    self._picture.update(t, min(now - self._last_draw, 0.5))
+    self._last_draw = now
+    self._picture.draw(t)
+
+    if t < FADE_IN:
+      rl.draw_rectangle_rec(rect, rl.Color(0, 0, 0, int(255 * (1 - t / FADE_IN))))
     return -1
