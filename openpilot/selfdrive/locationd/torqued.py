@@ -34,6 +34,7 @@ LAT_ACC_THRESHOLD = 1
 STEER_BUCKET_BOUNDS = [(-0.5, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0), (0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.5)]
 MIN_BUCKET_POINTS = np.array([100, 300, 500, 500, 500, 500, 300, 100])
 MIN_ENGAGE_BUFFER = 2  # secs
+CACHE_FRAMES = int(60 / DT_MDL)  # 240 was every 12 s: the loop runs at deviceMotion's 20 Hz
 
 VERSION = 1  # bump this to invalidate old parameter caches
 ALLOWED_CARS = ['toyota', 'hyundai', 'rivian', 'honda', 'volkswagen']
@@ -267,6 +268,15 @@ def cache_car_params(params: Params) -> bytes | None:
   return params.get("LiveTorqueCarParams") or params.get("CarParamsPrevRoute")
 
 
+def keep_cache_car_params(params: Params) -> None:
+  """Stores the CarParams of a cache from before they were kept beside it, while the previous route's are still its own:
+  a first drive too short to write the cache would leave it with this drive's"""
+  if params.get("LiveTorqueCarParams") is None:
+    cp_bytes = params.get("CarParamsPrevRoute")
+    if cp_bytes is not None:
+      params.put("LiveTorqueCarParams", cp_bytes)
+
+
 def write_cache(params: Params, estimator: TorqueEstimator, cp_bytes: bytes, valid: bool) -> None:
   # a car not steered by torque (an angle EPS image in angle mode) neither writes nor invalidates the torque cache
   if estimator.CP.steerControlType != car.CarParams.SteerControlType.torque:
@@ -284,6 +294,7 @@ def main():
 
   params = Params()
   cp_bytes = params.get("CarParams", block=True)
+  keep_cache_car_params(params)
   estimator = TorqueEstimator(messaging.log_from_bytes(cp_bytes, car.CarParams))
 
   # only now: a restore at real-time priority starves the kernel's work on its core, and the video encoder hung on that
@@ -303,8 +314,8 @@ def main():
     if sm.frame % 5 == 0:
       pm.send('lateralTorqueParameters', estimator.get_msg(valid=sm.all_checks(), with_points=DEBUG))
 
-    # Cache points every 60 seconds while onroad
-    if sm.frame % 240 == 0:
+    # Cache points every 60 seconds while onroad. Not on the first frame: that is the cache just restored
+    if sm.frame > 0 and sm.frame % CACHE_FRAMES == 0:
       write_cache(params, estimator, cp_bytes, sm.all_checks())
 
 

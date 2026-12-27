@@ -7,6 +7,8 @@ See the LICENSE.md file in the root directory for more details.
 The cost of torqued's restore: the points load in bulk, with the result of the per-point loop, and
 before the process goes real-time.
 """
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -137,3 +139,49 @@ def test_main_goes_real_time_after_the_restore(fake_params, monkeypatch):
   with pytest.raises(Done):
     torqued.main()
   assert calls == ["load", "built", ("realtime", [0, 1, 2, 3], 5), "loop"]
+
+
+def test_main_caches_once_a_minute(fake_params, monkeypatch):
+  """Every 240 frames was every 12 s, each a quarter of a second at real-time priority, the first on the frame after
+  the restore."""
+  class Done(Exception):
+    pass
+
+  class FakeSubMaster:
+    frame = -1
+    updated: dict = {}
+
+    def __init__(self, *args, **kwargs):
+      pass
+
+    def update(self):
+      self.frame += 1
+      if self.frame == 150 * 20:
+        raise Done
+      frames.append(self.frame)
+
+    def all_checks(self):
+      return False
+
+  frames, writes = [], []
+  fake_params.put("CarParams", make_cp().to_bytes())
+  monkeypatch.setattr(torqued.messaging, "PubMaster", lambda *args: SimpleNamespace(send=lambda *a: None))
+  monkeypatch.setattr(torqued.messaging, "SubMaster", FakeSubMaster)
+  monkeypatch.setattr(torqued, "config_realtime_process", lambda *args: None)
+  monkeypatch.setattr(torqued.TorqueEstimator, "get_msg", lambda self, **kwargs: None)
+  monkeypatch.setattr(torqued, "write_cache", lambda *args: writes.append(frames[-1]))
+  with pytest.raises(Done):
+    torqued.main()
+  assert writes == [60 * 20, 120 * 20]
+
+
+def test_a_short_drive_leaves_an_old_cache_with_its_own_car(fake_params):
+  """A cache from before LiveTorqueCarParams, a changed tune, and a drive that ends before the first write: the next
+  start must not take the old cache for this car's."""
+  old, new = make_cp(friction=0.1), make_cp(friction=0.2)
+  fake_params.put("LiveTorqueParameters", make_cache().to_bytes())
+  fake_params.put("CarParamsPrevRoute", old.to_bytes())
+  torqued.keep_cache_car_params(fake_params)
+  fake_params.put("CarParamsPrevRoute", new.to_bytes())
+  torqued.keep_cache_car_params(fake_params)
+  assert torqued.cache_car_params(fake_params) == old.to_bytes()

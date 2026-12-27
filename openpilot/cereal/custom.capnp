@@ -541,6 +541,9 @@ struct CustomReserved19 @0xa4f1eb3323f5f582 {
   # cache-only, empty on the published message and in a cache from before 2026-10-21
   speedBinDecays @7 :List(Float32);  # per-bin filter decay
   speedBinLearned @8 :List(Bool);    # the bin has been fit since its last reseed, whatever its points now
+  # cache-only: what speedBinPoints held until 2026-12-26, one little-endian Float32 [steer, lateral accel] array per bin.
+  # As lists of lists a full cache took a quarter of a second to write. speedBinPoints is still read, never written
+  speedBinPointsPacked @9 :List(Data);
 }
 
 # ---- zoompilot -----------------------------------------------------------------------------
