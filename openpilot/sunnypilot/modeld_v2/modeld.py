@@ -42,7 +42,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import config_realtime_process, DT_MDL
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.common.transformations.model import get_warp_matrix
-from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper, TurnDirection
+from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, smooth_value
 
 from openpilot.sunnypilot.modeld_v2.fill_model_msg import fill_model_msg, fill_pose_msg, PublishState, get_curvature_from_output
@@ -56,6 +56,7 @@ from openpilot.sunnypilot.modeld_v2.helpers import load_model
 from openpilot.sunnypilot.modeld_v2.frame_fusion import fused_with_warp
 from openpilot.sunnypilot.modeld_v2.model_adapters import get_model_adapter
 from openpilot.sunnypilot.models.helpers import get_active_bundle
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_erase import LaneTurnErase
 from openpilot.sunnypilot.selfdrive.controls.lib.relc import RoadEdgeLaneChangeController
 from openpilot.sunnypilot import jetlink_adapter
 
@@ -417,8 +418,7 @@ def main(demo=False):
     DH.turn_repulse = min(desire_frames) - 2
   meta_constants = load_meta_constants()
   RELC = RoadEdgeLaneChangeController()
-  turn_clear_pending = False
-  turn_clear_due = False
+  turn_erase = LaneTurnErase()
 
   while True:
     # Keep receiving frames until we are at least 1 frame ahead of previous extra frame
@@ -514,8 +514,7 @@ def main(demo=False):
     model.frame_drop_ratio = frame_drop_ratio
     mt1 = time.perf_counter()
     try:
-      if turn_clear_due:
-        turn_clear_due = False
+      if turn_erase.take():
         # small model first: it takes over if the chestnut clear raises
         for turn_model in filter(None, (small_model, model)):
           # not Jetlink's: its history is on the accelerator, and an error here would drop the big model
@@ -566,13 +565,9 @@ def main(demo=False):
       lane_change_prob = l_lane_change_prob + r_lane_change_prob
       left_edge, right_edge = RELC.update_and_fill(modelv2_send.modelV2, mdv2sp_send.modelDataV2SP, v_ego)
       DH.lane_turn_controller.update_plan(sm['carState'], sm['controlsState'].curvature, modelv2_send.modelV2, mdv2sp_send.modelDataV2SP)
-      turn_active = DH.lane_turn_direction != TurnDirection.none
       DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, left_edge, right_edge)
-      # a re-pulse sent late in a turn outlives it and reads as another turn coming: drop it once the model has finished the turn
-      turn_clear_pending = (turn_clear_pending or turn_active) and DH.lane_turn_direction == TurnDirection.none
-      if turn_clear_pending and desire_state[log.Desire.turnLeft] + desire_state[log.Desire.turnRight] < 0.1:
-        turn_clear_pending = False
-        turn_clear_due = True
+      turn_erase.update(DH.lane_turn_direction, DH.lane_turn_controller.guard.rejected,
+                        desire_state[log.Desire.turnLeft] + desire_state[log.Desire.turnRight])
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       mdv2sp_send.valid = modelv2_send.valid
