@@ -22,7 +22,8 @@ import pytest
 
 from opendbc.car.mazda import angle as A
 from openpilot.sunnypilot.system.eps_flash import block1 as B1, v6_refusals as V6R
-from openpilot.sunnypilot.system.eps_flash import canio, ccp, checksums, epsflashd, page, patch as P, release as R, session as S, uds_flash as U, vbf as V, view
+from openpilot.sunnypilot.system.eps_flash import canio, ccp, checksums, epsflashd, page, patch as P, release as R, session as S, \
+  uds_flash as U, v6_layout as L, vbf as V, view
 
 SIZE = P.SIZE
 
@@ -111,23 +112,25 @@ class TestOffers:
     assert (o["backup"], o["flash"], o["restore"], o["resume"]) == (True, False, False, False)
     assert "back up first" in o["why"]["flash"] and o["no_dump"]
 
-  def test_stock_backup_offers_flash(self, tmp_path, stock, m1):
-    o = S.offers(APP_STOCK, store_with_backup(tmp_path, stock), [("p", P.make(stock, m1, "x"))], hardware=False)
-    assert o["flash"] and not o["restore"] and o["patch"]["result_sha256"] == P.sha256(m1)
+  def test_stock_backup_offers_flash(self, tmp_path, stock, v6):
+    o = S.offers(APP_STOCK, store_with_backup(tmp_path, stock), v6, hardware=False)
+    assert o["flash"] and not o["restore"] and o["patch"]["result_sha256"] == S.V6_RESULT_SHA256
 
-  def test_test_only_patch_never_offered_on_hardware(self, tmp_path, stock, m1):
-    o = S.offers(APP_STOCK, store_with_backup(tmp_path, stock), [("p", P.make(stock, m1, "TEST-ONLY"))], hardware=True)
-    assert not o["flash"]
+  def test_test_only_patch_never_offered_on_hardware(self, tmp_path, stock, v6):
+    o = S.offers(APP_STOCK, store_with_backup(tmp_path, stock), v6, hardware=True)
+    assert v6[1][1]["test_only"] and not o["flash"] and o["no_release"]
+    car = [v6[0], ("v6.json", {**v6[1][1], "test_only": False})]
+    assert S.offers(APP_STOCK, store_with_backup(tmp_path, stock), car, hardware=True)["flash"]
 
   def test_dump_not_stock_never_offers_flash(self, tmp_path, stock, m1):
     other = patched(stock, [(0x20000, b"\x00\x00")])
     o = S.offers(APP_STOCK, store_with_backup(tmp_path, other), [("p", P.make(stock, m1, "x"))], hardware=False)
     assert not o["flash"] and o["no_dump"] and "back up first" in o["why"]["flash"]
 
-  def test_a_dump_counts_by_its_bytes_not_by_its_record(self, tmp_path, stock, m1):
+  def test_a_dump_counts_by_its_bytes_not_by_its_record(self, tmp_path, stock, m1, v6):
     """What a dump is, is decided in one place: the file is the stock image byte for byte (its record may be wrong or gone),
     or it is not (its record may say stock)."""
-    pl = [("p", P.make(stock, m1, "x"))]
+    pl = v6
     st = store_with_backup(tmp_path, stock, ok=False)
     assert S.offers(APP_STOCK, st, pl, hardware=False)["flash"]
     with open(os.path.join(st.dumps, "c1.bin"), "r+b") as f:
@@ -136,7 +139,7 @@ class TestOffers:
     assert st.restore_entry() is None and not S.offers(APP_STOCK, st, pl, hardware=False)["flash"]
     assert [S.dump_kind(x, pl) for x in (P.sha256(stock), P.sha256(m1), "ff" * 32, None)] == ["stock", "release", "other", "other"]
 
-  def test_the_newest_stock_dump_that_reads_back_is_used(self, tmp_path, stock, m1):
+  def test_the_newest_stock_dump_that_reads_back_is_used(self, tmp_path, stock, m1, v6):
     """The advice for another project's firmware, followed: a dump of it, then its own restore, then a dump of stock. And a
     first dump whose file is empty or gone. No dump is ever deleted."""
     st = store_with_backup(tmp_path, patched(m1, [(0x4C000, b"fork")]))
@@ -145,7 +148,7 @@ class TestOffers:
       with open(os.path.join(st.dumps, n), "wb") as f:
         f.write(stock)
       st.add_backup({"ts": n, "code": n, "code_sha256": P.sha256(stock), "code_ok": True})
-    pl = [("p", P.make(stock, m1, "x"))]
+    pl = v6
     assert st.restore_entry()["code"] == "c3.bin" and S.offers(APP_STOCK, st, pl, hardware=False)["flash"]
     open(os.path.join(st.dumps, "c3.bin"), "wb").close()
     assert st.restore_entry()["code"] == "c2.bin"
@@ -203,73 +206,73 @@ def gates(**kw):
 
 
 @pytest.fixture
-def m1b(m1):
-  """A newer release: the same image with a different calibration byte in 0x40000 (and 0x50000's validity area
-  untouched), as patch build 0x0B."""
-  return patched(m1, [(0x4EC10, b"\x5F\x86")])
-
-
-def two_releases(stock, m1, m1b):
-  return [("a.json", P.make(stock, m1, "a", build=0x0A, cal_id=0xF272)),
-          ("b.json", P.make(stock, m1b, "b", build=0x0B, cal_id=0x5F86))]
+def v6(stock, m1, monkeypatch):
+  """A release from before V6 (m1) and V6 (over: V6's own places changed)."""
+  monkeypatch.setattr(B1, "problems", lambda img, stock: [])
+  img = patched(stock, [(0x37ED7, b"+"), *V6_EDITS])
+  monkeypatch.setattr(S, "V6_RESULT_SHA256", P.sha256(img))
+  monkeypatch.setattr(S, "V6_EARLIER_SHA256", ())
+  return [("old.json", P.make(stock, m1, "V5.2", build=0x14, cal_id=0xFA90)), ("v6.json", P.make(stock, img, "V6", build=A.V6_BUILD, cal_id=0x6222, rom="R"))]
 
 
 class TestUpdate:
   def held(self, p):
-    return {**APP_M1, "result_sha256": p["result_sha256"], "build": p["build"]}
+    return {**APP_M1, "f188": p["result_f188"], "result_sha256": p["result_sha256"], "build": p["build"]}
 
-  def test_an_older_release_offers_update_and_restore(self, tmp_path, stock, m1, m1b):
-    pl = two_releases(stock, m1, m1b)
-    o = S.offers(self.held(pl[0][1]), store_with_backup(tmp_path, stock), pl, hardware=False)
-    assert o["update"] and o["update_to"] == 0x0B and o["restore"] and not o["flash"]
-    st = {"identity": self.held(pl[0][1]), "gates_erase": [], "gates_backup": [], "offers": o}
-    assert view.status(st) == ("Angle firmware", "build 0A, update to 0B")
-    assert view.buttons(st) == [("update", True), ("restore_stock", True)]
+  def store(self, tmp_path, stock, p):
+    """The install of p finished."""
+    st = store_with_backup(tmp_path, stock)
+    st.set_journal({"direction": "flash", "phase": "done", "target_sha256": p["result_sha256"], "target_f188": p["result_f188"]})
+    return st
 
-  def test_the_newest_release_offers_restore_only(self, tmp_path, stock, m1, m1b):
-    pl = two_releases(stock, m1, m1b)
-    o = S.offers(self.held(pl[1][1]), store_with_backup(tmp_path, stock), pl, hardware=False)
-    assert not o["update"] and o["why"]["update"] == "already the newest release" and o["restore"]
+  @pytest.mark.parametrize("build", [0x0A, 0x0C, 0x10, 0x11, 0x12, 0x13, 0x14])
+  def test_every_older_release_offers_v6_and_restore(self, tmp_path, stock, v6, build):
+    old = {**v6[0][1], "build": build, "name": "older"}
+    o = S.offers(self.held(old), self.store(tmp_path, stock, old), [("old.json", old), v6[1]], hardware=False)
+    assert o["update"] and o["patch"]["build"] == A.V6_BUILD and o["restore"] and not o["flash"]
+    st = {"identity": self.held(old), "gates_erase": [], "gates_backup": [], "offers": o}
+    assert view.status(st)[1].endswith("update to V6") and view.buttons(st) == [("update", True), ("restore_stock", True)]
 
-  def test_refused_without_a_stock_backup_or_for_an_unknown_image(self, tmp_path, stock, m1, m1b):
-    pl = two_releases(stock, m1, m1b)
-    o = S.offers(self.held(pl[0][1]), S.Store(str(tmp_path / "none"), "V"), pl, hardware=False)
-    assert not o["update"] and o["why"]["update"] == "no verified stock backup of this unit" and o["no_dump"]
-    o = S.offers({**APP_M1, "verified": False}, store_with_backup(tmp_path, stock), pl, hardware=False)
+  def test_v6_offers_restore_only(self, tmp_path, stock, v6):
+    o = S.offers(self.held(v6[1][1]), self.store(tmp_path, stock, v6[1][1]), v6, hardware=False)
+    assert not o["update"] and o["why"]["update"] == "already V6" and o["restore"]
+
+  def test_refused_without_a_stock_backup_or_for_an_unknown_image(self, tmp_path, stock, v6):
+    o = S.offers(self.held(v6[0][1]), S.Store(str(tmp_path / "none"), "V"), v6, hardware=False)
+    assert not o["update"] and o["v6_why"] == "backup" and o["no_dump"]
+    o = S.offers({**APP_M1, "verified": False}, store_with_backup(tmp_path, stock), v6, hardware=False)
     assert not o["update"] and not o["restore"] and o["why"]["update"] == "the EPS holds neither stock nor a known release"
 
-  def test_plan_builds_both_images_from_the_stock_backup_and_writes_only_what_differs(self, tmp_path, stock, m1, m1b):
-    pl = two_releases(stock, m1, m1b)
-    ctx = S.Ctx(SimpleNamespace(hardware=False, sleep=time.sleep), store_with_backup(tmp_path, stock), S.Status(), pl,
+  def test_plan_builds_both_images_from_the_stock_backup(self, tmp_path, stock, m1, v6):
+    ctx = S.Ctx(SimpleNamespace(hardware=False, sleep=time.sleep), store_with_backup(tmp_path, stock), S.Status(), v6,
                 lambda mv, voltage_only=False: [], lambda s: True, lambda: False, lambda on: None)
-    src, tgt, what = S.plan_images(ctx, "update", pl[0][1]["result_sha256"])
-    assert (src, tgt) == (m1, m1b) and what == "update a.json -> b.json"
-    blocks = [a for a in range(0x30000, 0x60000, 0x10000) if src[a:a + 0x10000] != tgt[a:a + 0x10000]]
-    assert blocks == [0x40000]          # plus 0x50000, which the flasher always erases first and writes last
+    old, new = (p["result_sha256"] for _, p in v6)
+    src, tgt, what = S.plan_images(ctx, "update", old)
+    assert src == m1 and P.sha256(tgt) == new and what == "update old.json -> v6.json"
+    assert [a for a in range(0, SIZE, 0x10000) if src[a:a + 0x10000] != tgt[a:a + 0x10000]] == [0x10000, 0x30000, 0x40000, 0x50000]
+    src, tgt, what = S.plan_images(ctx, "flash")
+    assert src == stock and P.sha256(tgt) == new and what == "v6.json"
     with pytest.raises(S.Abort, match="neither stock nor a known release"):
       S.plan_images(ctx, "update", "f" * 64)
     with pytest.raises(S.Abort, match="already holds the newest"):
-      S.plan_images(ctx, "update", pl[1][1]["result_sha256"])
+      S.plan_images(ctx, "update", new)
 
-  def test_after_a_repair_kept_the_old_release_an_update_may_be_tried_once_more(self, tmp_path, monkeypatch, stock, m1, m1b):
-    pl = two_releases(stock, m1, m1b)
+  def test_after_a_repair_kept_the_old_release_there_is_only_the_restore(self, tmp_path, stock, v6):
     st = store_with_backup(tmp_path, stock)
     st.set_journal({"direction": "repair_old", "phase": "done", "locked": True})
-    o = S.offers(self.held(pl[0][1]), st, pl, hardware=False)
-    assert o["update"] and o["restore"] and not o["flash"]              # an old kit's journal counts as one refusal
-    monkeypatch.setattr(S, "RETRY_MARKED", False)
-    o = S.offers(self.held(pl[0][1]), st, pl, hardware=False)
-    assert not o["update"] and o["restore"] and not o["flash"]          # the restore is what can clear the mark
-    assert view.status({"state": "done", "action": "restore_stock", "identity": self.held(pl[0][1]), "offers": o}) == \
+    held = self.held(v6[0][1])
+    o = S.offers(held, st, v6, hardware=False)
+    assert not o["update"] and o["v6_why"] == "record" and o["restore"] and not o["flash"]          # the restore is what can clear the mark
+    assert view.status({"state": "done", "action": "restore_stock", "identity": held, "offers": o}) == \
       ("Stock not restored", "The EPS works, on angle firmware. You can try again.")
-    assert view.status({"state": "done", "action": "restore_stock", "identity": self.held(pl[0][1]), "journal": st.journal()}) == \
+    assert view.status({"state": "done", "action": "restore_stock", "identity": held, "journal": st.journal()}) == \
       ("Stock not restored", "The EPS works. A part of it would not erase.")
 
-  def test_the_newest_build_is_the_install_target(self, stock, m1, m1b):
-    pl = two_releases(stock, m1, m1b)
-    assert S.usable_patch(pl, P.sha256(stock), hardware=False)[0][0] == "b.json"
-    same = [pl[0], ("c.json", {**pl[1][1], "build": 0x0A})]
-    assert S.usable_patch(same, P.sha256(stock), hardware=False)[0] is None
+  def test_only_the_pinned_v6_is_the_target(self, stock, v6):
+    """Not the highest build, and not another file that says it is V6."""
+    planted = [("z.json", {**v6[1][1], "result_sha256": "ab" * 32}), ("later.json", {**v6[1][1], "result_sha256": "cd" * 32, "build": 0x17})]
+    assert S.usable_patch([*planted, *v6], P.sha256(stock), hardware=False)[0][0] == "v6.json"
+    assert S.usable_patch([*planted, v6[0]], P.sha256(stock), hardware=False)[0] is None
 
   def test_finish_after_a_cut_update_resumes_the_update(self):
     j = {"direction": "update", "phase": "erased"}
@@ -298,34 +301,22 @@ class TestReleases:
     assert {p["result_sha256"] for _, p in shipped if not p["test_only"]} <= listed, "a car patch is not in releases.json"
 
   def test_a_release_and_its_patch_share_a_name(self):
-    # the name is what the flasher shows and what the onroad alert asks for (selfdrived events_zp EPS_UPDATE_TEXT: "V5.2")
+    # the name is what the flasher shows and what the onroad alert asks for (selfdrived events_zp EPS_UPDATE_TEXT: "V6")
     patches = {p["result_sha256"]: p["name"] for _, p in S.load_patches(S.PATCH_DIRS[:1])}
     releases = S.load_releases()
     assert all(r["name"] == patches[r["result_sha256"]] for r in releases)
-    assert len({r["name"] for r in releases}) == len(releases)
+    assert len({r["name"] for r in releases if r["build"] != A.V6_BUILD}) == len([r for r in releases if r["build"] != A.V6_BUILD])
     assert {(r["build"], r["name"]) for r in releases} >= {(0x0A, "angle 0A target"), (0x0C, "angle 0C r8q"), (0x10, "V3"), (0x11, "V4"), (0x12, "V5"),
                                                            (0x13, "V5.1"), (0x14, "V5.2")}
 
-  def test_v53_release_is_frozen(self):
-    # FREEZE(V5.3): fails until cal_target_r9g's image hash (session.V53_RESULT_SHA256) and CAL_ID (opendbc
-    # angle.CAL_ID_R9G) are filled in from INTERFACE_CHANGES.md FROZEN, with one releases.json line "V5.3" and one patch
-    # (patches/angle_15_r9g.json, made from that image) that agree with them
-    assert S.V53_RESULT_SHA256 is not None, "V5.3 image not frozen: fill in session.V53_RESULT_SHA256"
-    assert S.V53_RESULT_SHA256 != R9D_TEST_SHA256, "that is cal_target_r9d's test image, superseded by r9g"
-    assert A.CAL_ID_R9G != A.CAL_ID_UNFROZEN, "V5.3 calibration not frozen: fill in opendbc angle.CAL_ID_R9G"
-    v53 = [r for r in S.load_releases() if r["build"] == S.V53_BUILD]
-    assert [(r["name"], r["cal_id"], r["result_sha256"], r["stock_sha256"]) for r in v53] == \
-      [("V5.3", A.CAL_ID_R9G, S.V53_RESULT_SHA256, S.STOCK_SHA256)]
-    patches = [p for _, p in S.load_patches(S.PATCH_DIRS[:1]) if p.get("build") == S.V53_BUILD]
-    assert len(patches) == 1 and P.release_entry(patches[0]) == v53[0] and not patches[0]["test_only"]
-
-  def test_nothing_of_v53_ships_before_its_freeze(self):
-    # until the freeze no V5.3 image, release line or patch, and never r9d's superseded test image
-    shipped = S.load_patches(S.PATCH_DIRS[:1])
-    assert R9D_TEST_SHA256 not in {r["result_sha256"] for r in S.load_releases()} | {p["result_sha256"] for _, p in shipped}
-    if S.V53_RESULT_SHA256 is None:
-      assert not [r for r in S.load_releases() if r["build"] >= S.V53_BUILD]
-      assert not [p for _, p in shipped if _build_of(p) >= S.V53_BUILD]
+  def test_v6_is_the_one_image_offered(self):
+    """One V6 patch is what Install and Update write, by its sha; an earlier V6 stays known, so a car that has it is named and restored."""
+    v6 = {p["result_sha256"]: p for _, p in S.load_patches(S.PATCH_DIRS[:1]) if p["build"] == A.V6_BUILD}
+    listed = [r for r in S.load_releases() if r["build"] == A.V6_BUILD]
+    assert set(v6) == {S.V6_RESULT_SHA256, *S.V6_EARLIER_SHA256} == {r["result_sha256"] for r in listed}
+    assert v6[S.V6_RESULT_SHA256]["name"] == R.OFFERED_NAME == "V6"
+    assert {p["cal_id"] for p in v6.values()} == set(A.CAL_IDS_V6) and v6[S.V6_RESULT_SHA256]["cal_id"] == A.CAL_IDS_V6[0]
+    assert all(p["rom"] == "R" and p["stock_sha256"] == S.STOCK_SHA256 and p["result_f188"] == S.V6_F188 for p in v6.values())
 
   def test_release_entry(self, stock, m1):
     e = P.release_entry(P.make(stock, m1, "car.bin", for_car=True, build=0x0A, cal_id=0xF272))
@@ -1875,7 +1866,7 @@ class TestUnknownRest:
           "result_sha256": "24c06ac3a230df0dc0bae04d8a3a9d646e0a591a7581f057142e5b1497a1595c"}
     car = {"ignition": True, "rested": False, "engine_ran": False, "engine_off_s": 10.0, "rest_s": 240.0}
     st = {"identity": v5, "gates_erase": [], "gates_backup": [], "engine": False,
-          "offers": {"update": True, "update_to": 19}, "car": {**car, "rest": "unknown"}}
+          "offers": {"update": True}, "car": {**car, "rest": "unknown"}}
     c = view.card(st)
     assert (c.title, c.detail) == ("update", "Parked 4 min? Tap update.")
     assert view.card({**st, "car": {**car, "rest": "wait"}}).title == "engine off"
@@ -1887,11 +1878,10 @@ def test_the_page_names_releases_as_released():
   v5 = {"where": "app", "f188": "KSD5+3210X+C+00", "modified": True, "recognized": True, "build": 18,
         "result_sha256": "24c06ac3a230df0dc0bae04d8a3a9d646e0a591a7581f057142e5b1497a1595c"}
   st = {"identity": v5, "gates_erase": [], "gates_backup": [],
-        "offers": {"update": True, "update_to": 19,
-                   "patch": {"result_sha256": "cedbe5c7e45751ba2728418f7c1aca81946921bae673f5edb8c6c5b306616df1"}}}
-  assert view.status(st) == ("Angle firmware", "V5, update to V5.1")
+        "offers": {"update": True, "patch": {"result_sha256": S.V6_RESULT_SHA256}}}
+  assert view.status(st) == ("Angle firmware", "V5, update to V6")
   ours = {(r["build"], r["cal_id"]): r["name"] for r in S.load_releases()}
-  assert [view.release_name(None, *p) for p in ours if p[0] >= 0x10] == ["V3", "V4", "V5", "V5.1", "V5.2", "V5.3", "V6"]
+  assert [view.release_name(None, *p) for p in ours if p[0] >= 0x10] == ["V3", "V4", "V5", "V5.1", "V5.2", "V6", "V6"]
   assert view.release_name(None, 0x0A, 0xF272) is None          # before the numbering: "build 0A"
   assert [view.release_name(build=b) for b in range(0x10, 0x20)] == [None] * 16      # a build number alone names nothing
 
@@ -2077,14 +2067,7 @@ def test_the_page_closes_when_the_car_leaves_park_but_never_under_a_job():
   assert v.running({"busy": True}) and not v.running({"busy": False})
 
 
-# ------------------------------------------------------------------ V5.3 and the car's assist set
-
-R9D_TEST_SHA256 = "d2d3180396b80f85f117b14e461095095f20240c14c88caac356e9fbbff42d2c"   # cal_target_r9d, set_mask 0x130
-
-
-def _build_of(p: dict) -> int:
-  return S._build(p)
-
+# ------------------------------------------------------------------ the car's assist set
 
 def assist_ram(set_id=5, learn=0, cfg=0x123456, mode=1, off_a=None, off_b=None) -> dict:
   """The EPS RAM the backup reads for the assist set (session.ASSIST_LEARN, ASSIST_BLOCK), as the stock decode leaves it."""
@@ -2095,10 +2078,6 @@ def assist_ram(set_id=5, learn=0, cfg=0x123456, mode=1, off_a=None, off_b=None) 
   ram = {S.ASSIST_LEARN: learn}
   ram.update({S.ASSIST_BLOCK[0] + i: b for i, b in enumerate(block)})
   return ram
-
-
-def v53_patches(stock, m1):
-  return [("v53.json", P.make(stock, m1, "V5.3", build=0x15, cal_id=A.CAL_ID_R9G))]
 
 
 def backup_with_set(tmp_path, stock, assist_set, why=None) -> S.Store:
@@ -2112,15 +2091,6 @@ def backup_with_set(tmp_path, stock, assist_set, why=None) -> S.Store:
 
 
 class TestAssistSet:
-  @pytest.fixture(autouse=True)
-  def released(self, monkeypatch):
-    # these test V5.3's install gate itself: as after the release switch (TestReleaseSwitch has the gated state)
-    monkeypatch.setattr(R, "V53_RELEASED", True)
-
-  def test_the_allowed_list_is_the_receivers(self):
-    # every set (owner, 2026-12-20): one constant, shared with the receiver
-    assert S.A.V53_ALLOWED_SETS == A.V53_ALLOWED_SETS == tuple(range(1, 11))
-
   @pytest.mark.parametrize("set_id", range(1, 11))
   def test_backup_reads_and_records_the_set(self, tmp_path, monkeypatch, stock, set_id):
     monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: dict(APP_STOCK))
@@ -2166,44 +2136,29 @@ class TestAssistSet:
     return ctx.status.snapshot()["lines"]
 
   @pytest.mark.parametrize("set_id", range(1, 11))
-  def test_every_set_is_offered_v53_without_a_warning(self, tmp_path, stock, m1, set_id):
+  def test_every_set_is_offered_v6_without_a_warning(self, tmp_path, stock, m1, v6, set_id):
     st = backup_with_set(tmp_path, stock, set_id)
-    pl = v53_patches(stock, m1)
-    o = S.offers(APP_STOCK, st, pl, hardware=False)
-    assert o["flash"] and S.v53_set_warning(st, pl[0][1]) is None
+    assert S.offers(APP_STOCK, st, v6, hardware=False)["flash"] and S.set_warning(st) is None
+    held = {**APP_M1, "result_sha256": v6[0][1]["result_sha256"], "build": 0x14}
+    st.set_journal({"direction": "flash", "phase": "done", "target_sha256": held["result_sha256"]})
+    assert S.offers(held, st, v6, hardware=False)["update"]
     r = Recorder()
-    ctx = ctx_for(tmp_path, r, pl)
+    ctx = ctx_for(tmp_path, r, v6)
     ctx.store = st
     assert not any("assist set" in x for x in self._past_the_check(tmp_path, ctx)) and r.sent == []
 
   @pytest.mark.parametrize("store", ["no_set_field", "unread", "invalid"])
-  def test_an_unread_or_invalid_set_warns_and_installs(self, tmp_path, stock, m1, store):
+  def test_an_unread_or_invalid_set_warns_and_installs(self, tmp_path, stock, v6, store):
     st = (store_with_backup(tmp_path, stock) if store == "no_set_field" else
           backup_with_set(tmp_path, stock, None, "read failed") if store == "unread" else
           backup_with_set(tmp_path, stock, None, "set word 0xb out of range"))
-    pl = v53_patches(stock, m1)
-    o = S.offers(APP_STOCK, st, pl, hardware=False)
+    o = S.offers(APP_STOCK, st, v6, hardware=False)
     assert o["flash"] and not o["why"].get("flash")
     r = Recorder()
-    ctx = ctx_for(tmp_path, r, pl)
+    ctx = ctx_for(tmp_path, r, v6)
     ctx.store = st
     lines = self._past_the_check(tmp_path, ctx)
     assert [x for x in lines if "warning: assist set not read" in x], lines
-
-  def test_the_update_is_offered_whatever_the_set(self, tmp_path, stock, m1, m1b):
-    pl = [("a.json", P.make(stock, m1, "V5.2", build=0x14, cal_id=0xFA90)),
-          ("b.json", P.make(stock, m1b, "V5.3", build=0x15, cal_id=A.CAL_ID_R9G))]
-    held = {**APP_M1, "result_sha256": pl[0][1]["result_sha256"], "build": 0x14}
-    for i, (s_, why) in enumerate(((2, None), (None, "read failed"), (8, None))):
-      o = S.offers(held, backup_with_set(tmp_path / str(i), stock, s_, why), pl, hardware=False)
-      assert o["update"] and o["update_to"] == 0x15
-
-  def test_an_older_release_has_no_set_warning(self, tmp_path, stock, m1):
-    st = backup_with_set(tmp_path, stock, None, "read failed")
-    pl = [("p", P.make(stock, m1, "V5.2", build=0x14, cal_id=0xFA90))]
-    assert S.v53_set_warning(st, pl[0][1]) is None
-    o = S.offers(APP_STOCK, st, pl, hardware=False)
-    assert o["flash"] and "assist_set" not in o
 
   def test_the_newest_read_set_counts(self, tmp_path, stock):
     st = backup_with_set(tmp_path, stock, 5)
@@ -2211,14 +2166,8 @@ class TestAssistSet:
                    "assist_set_why": "read failed"})
     assert S.recorded_assist_set(st) == (5, "")
 
-  def test_no_install_confirmation_for_the_set(self):
-    # the flash-time refusal and its "install anyway" are gone: the daemon and the session take no such flag
-    import inspect
-    assert "set_unknown_ok" not in inspect.signature(S.run_flash).parameters
-    assert not hasattr(S, "v53_set_gate") and not hasattr(epsflashd.Daemon, "set_unknown_ok")
 
-
-# ------------------------------------------------------------------ the V5.3 release switch
+# ------------------------------------------------------------------ the shipped patches
 
 REAL_STOCK = "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c"
 
@@ -2231,46 +2180,43 @@ def real_store(tmp_path, assist_set=5) -> S.Store:
   return st
 
 
-class TestReleaseSwitch:
+class TestShipped:
+  """What a car is offered with the patches as they ship."""
+  OLDER = (0x0A, 0x0C, 0x10, 0x11, 0x12, 0x13, 0x14)
+
   @pytest.fixture
   def shipped(self):
-    """The shipped patches with a V5.3 one: the frozen patches/angle_15_r9g.json, or before the freeze V5.2's runs under
-    V5.3's build and name."""
-    shipped = S.load_patches(S.PATCH_DIRS[:1])
-    if any(p.get("build") == 0x15 for _, p in shipped):
-      return shipped
-    v52 = next(p for _, p in shipped if p.get("build") == 0x14)
-    v53 = {**v52, "name": "V5.3", "build": 0x15, "cal_id": A.CAL_ID_R9G, "result_sha256": "53" * 32}
-    return [*shipped, ("angle_15.json", v53)]
+    return S.load_patches(S.PATCH_DIRS[:1])
 
-  def held(self, shipped, build):
-    p = next(p for _, p in shipped if p.get("build") == build)
-    return {**APP_M1, "result_sha256": p["result_sha256"], "build": build}
+  def held(self, st, shipped, sha):
+    """Runs this release, and its install finished."""
+    p = S.patch_by_result(shipped, sha)[1]
+    st.set_journal({"direction": "flash", "phase": "done", "target_sha256": sha, "target_f188": p["result_f188"]})
+    return {**APP_M1, "f188": p["result_f188"], "result_sha256": sha, "build": p["build"]}
 
-  def test_the_switch_is_off(self):
-    from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import EPS_UPDATE_TEXT
-    assert R.V53_RELEASED is False and R.OFFERED_NAME == "V5.2" and "V5.2" in EPS_UPDATE_TEXT
+  @pytest.mark.parametrize("assist_set", [*range(1, 11), None])
+  def test_stock_and_every_older_release_get_v6(self, tmp_path, shipped, assist_set):
+    want = S.V6_RESULT_SHA256
+    o = S.offers(APP_STOCK, real_store(tmp_path / "s", assist_set), shipped, hardware=False)
+    assert o["flash"] and o["patch"]["result_sha256"] == want
+    older = [p for _, p in shipped if p["build"] != A.V6_BUILD]
+    assert tuple(sorted(p["build"] for p in older)) == self.OLDER
+    for p in older:
+      st = real_store(tmp_path / str(p["build"]), assist_set)
+      o = S.offers(self.held(st, shipped, p["result_sha256"]), st, shipped, hardware=False)
+      assert o["update"] and o["patch"]["result_sha256"] == want and o["restore"], p["name"]
 
-  def test_gated_install_and_update_offer_v52(self, tmp_path, shipped):
-    assert S.usable_patch(shipped, REAL_STOCK, hardware=True)[0][1]["name"] == "V5.2"
+  def test_no_car_gets_a_test_only_image(self, tmp_path, shipped):
+    """A V6 not yet released for cars is offered to none of them, and the page says why. Once its patch is a car's, all of them get it."""
+    car = not S.patch_by_result(shipped, S.V6_RESULT_SHA256)[1]["test_only"]
     o = S.offers(APP_STOCK, real_store(tmp_path), shipped, hardware=True)
-    assert o["flash"] and o["patch"]["name"] == "V5.2"
-    o = S.offers(self.held(shipped, 0x13), real_store(tmp_path / "b"), shipped, hardware=True)
-    assert o["update"] and o["update_to"] == 0x14
+    assert o["flash"] is car and o["no_release"] is not car
 
-  def test_gated_v53_unit_is_recognised_and_never_downgraded(self, tmp_path, shipped):
-    # an EPS already on V5.3 (the owner's test car): restore offered, no "update" back to V5.2
-    o = S.offers(self.held(shipped, 0x15), real_store(tmp_path), shipped, hardware=True)
-    assert not o["update"] and o["why"]["update"] == "already the newest release" and o["restore"]
-
-  def test_released_offers_v53_to_every_car(self, tmp_path, monkeypatch, shipped):
-    monkeypatch.setattr(R, "V53_RELEASED", True)
-    assert S.usable_patch(shipped, REAL_STOCK, hardware=True)[0][1]["name"] == "V5.3"
-    o = S.offers(self.held(shipped, 0x14), real_store(tmp_path), shipped, hardware=True)
-    assert o["update"] and o["update_to"] == 0x15
-    for i, s_ in enumerate((3, None)):
-      o = S.offers(APP_STOCK, real_store(tmp_path / str(i), assist_set=s_), shipped, hardware=True)
-      assert o["flash"] and o["patch"]["name"] == "V5.3"
+  def test_v6_is_never_updated_or_downgraded(self, tmp_path, shipped):
+    for sha in (S.V6_RESULT_SHA256, *S.V6_EARLIER_SHA256):
+      st = real_store(tmp_path / sha[:4])
+      o = S.offers(self.held(st, shipped, sha), st, shipped, hardware=False)
+      assert not o["update"] and o["why"]["update"] == "already V6" and o["restore"]
 
 
 # ------------------------------------------------------------------ a refused erase, against a boot that answers
@@ -2401,16 +2347,29 @@ class FakeIsoTp:
     return r
 
 
+CAL = L.CAL6[0]                # V6's own calibration block
+
+
+V6_EDITS = [(0x1D12C, b"\x12\x34"), (V.PN_AT, b"D"), (0x4C000, b"angle six" * 8), (CAL, b"C60C"), (CAL + 16, b"rows"), (0x5FF80, b"\xAA\xBB")]
+
+
+def v6_over(stock: bytes, into) -> bytes:
+  """V6 as the kit sees it: the monitor's table in block 0x10000, the letter in 0x30000, code and calibration, all in V6's places."""
+  return checksums.fix(patched(stock, [*into, *V6_EDITS]))
+
+
 class Car:
   """A unit, the comma's daemon and its page. tap() is a button; the ignition is cycled before each. What the unit
-  holds is named: "stock", "older", "old", "new" (releases of build 0x13, 0x14 and 0x15) or None."""
+  holds is named: "stock", "older", "old" (releases from before V6), "new" (V6, what the page installs) or None. v6=False: "new" is
+  one more release from before V6, and V6Car adds V6 beside it."""
 
-  def __init__(self, tmp_path, monkeypatch, start: str, released=True):
+  def __init__(self, tmp_path, monkeypatch, start: str, v6=True):
     monkeypatch.setattr(V, "use_image", lambda img: PLAIN)
     monkeypatch.setattr(V, "secrets", lambda: PLAIN)
     monkeypatch.setattr(checksums, "report", lambda img: _report(bytes(img)))
     monkeypatch.setattr(U, "IsoTp", FakeIsoTp)
-    monkeypatch.setattr(R, "V53_RELEASED", released)
+    # the images here are random but for the bytes that matter: V6's own rules for them are TestBlock1Guard's
+    monkeypatch.setattr(B1, "problems", lambda img, stock: [])
     b = bytearray(image(7))
     b[0x37F16:0x37F18], b[0x37ED6:0x37ED8] = b"\xE0C", b"\xE2-"
     b[0x4C000:0x4C200], b[0x51000:0x51100] = b"\xFF" * 0x200, b"\xFF" * 0x100      # blank in stock: the releases' code goes there
@@ -2418,14 +2377,17 @@ class Car:
       b[lo:hi] = b"\xFF" * (hi - lo)
     stock = checksums.fix(bytes(b))
     into = [(0x37ED7, b"+"), (0x48C00, b"\0\x04\xC0\0")]
-    old = checksums.fix(patched(stock, [*into, (0x4C000, b"angle five two" * 8)]))
+    old = checksums.fix(patched(stock, [*into, (0x4C000, b"angle five two" * 8), (0x51000, b"cave" * 20)]))
     older = checksums.fix(patched(stock, [*into, (0x4C000, b"angle five one" * 8)]))
-    new = checksums.fix(patched(stock, [*into, (0x4C000, b"angle five three" * 8), (0x51000, b"cave" * 20)]))
+    new = v6_over(stock, into) if v6 else checksums.fix(patched(stock, [*into, (0x4C000, b"angle five three" * 8)]))
     monkeypatch.setattr(S, "STOCK_SHA256", P.sha256(stock))
     monkeypatch.setattr(S, "STOCK_REST_SHA256", P.sha256(stock[:0x30000]))
     self.img = {"stock": stock, "older": older, "old": old, "new": new}
-    self.patches = [P.make(stock, i, n, for_car=True, build=b, cal_id=cal) for n, i, b, cal in
-                    (("older", older, 0x13, 0xFA90), ("old", old, 0x14, 0xFA90), ("new", new, 0x15, 0x6ADB))]
+    self.patches = [P.make(stock, i, n, for_car=True, build=b, cal_id=cal, rom=rom) for n, i, b, cal, rom in
+                    (("older", older, 0x12, 0x13B7, None), ("old", old, 0x13, 0xFA90, None),
+                     ("new", new, A.V6_BUILD, 0x6222, "R") if v6 else ("new", new, 0x14, 0xFA90, None))]
+    monkeypatch.setattr(S, "V6_RESULT_SHA256", P.sha256(new) if v6 else "")
+    monkeypatch.setattr(S, "V6_EARLIER_SHA256", ())
     monkeypatch.setattr(S, "load_releases", lambda path=S.RELEASES: [P.release_entry(p) for p in self.patches])
     (tmp_path / "patches").mkdir()
     for p in self.patches:
@@ -2484,7 +2446,7 @@ class Car:
     return self.held()
 
 
-START = {"install": "stock", "update": "old", "restore_stock": "new"}
+START = {"install": "stock", "update": "old", "restore_stock": "old"}         # Restore stock from V6: test_eps_flash_v6_refusals.py
 
 
 class TestRefusedErase:
@@ -2498,8 +2460,6 @@ class TestRefusedErase:
   @pytest.mark.parametrize("action", START)
   @pytest.mark.parametrize("block", KIT)
   def test_an_erase_that_failed_half_way_is_tried_once_more(self, car, action, block):
-    if (action, block) == ("update", 0x30000):
-      pytest.skip("the releases share 0x30000: an update never erases it")
     c = car(START[action])
     c.eps.erases = {block: ["half", "ok"]}
     assert not c.tap(action)
@@ -2507,19 +2467,17 @@ class TestRefusedErase:
     # 0x50000 with its end words left goes through the guard driver first (review M1): one erase more
     assert c.eps.tried.count(block) == (3 if block == 0x50000 else 2) and not c.journal().get("locked")
     _, buttons = c.page()                 # and the unit is not left out in the cold: every way on is offered
-    assert buttons == (["install"] if c.held() == "stock" else ["update", "restore_stock"] if c.held() == "old" else ["restore_stock"])
+    assert buttons == (["install"] if c.held() == "stock" else ["restore_stock"])         # V6 over a release only after a clean flash
 
   @pytest.mark.parametrize("action", START)
   @pytest.mark.parametrize("block", KIT)
   def test_a_locked_block_is_never_tried_again_and_the_unit_keeps_its_image(self, car, action, block):
-    if (action, block) == ("update", 0x30000):
-      pytest.skip("the releases share 0x30000: an update never erases it")
     c = car(START[action])
     c.eps.erases = {block: ["locked"]}
     assert not c.tap(action)
     assert c.recover() == START[action]
     assert c.eps.tried.count(block) == 1
-    assert c.page()[0][0] == {"install": "Stock firmware", "update": "V5.2 firmware", "restore_stock": "V5.3 firmware"}[action]
+    assert c.page()[0][0] == ("Stock firmware" if action == "install" else "V5.1 firmware")
     # 0x50000 first: nothing was erased and another try is open; later: no more erases on this unit
     assert bool(c.journal().get("locked")) is (block != 0x50000)
 
@@ -2606,8 +2564,7 @@ class TestRefusedErase:
     assert c.eps.tried.count(0x30000) == 0 and c.journal()["refused"] == ({"0x30000": 1} if bad == 0x30000 else {})
 
   MARKED = [("stock", "install", 0x30000), ("stock", "install", 0x40000), ("stock", "install", 0x50000),
-            ("old", "update", 0x40000), ("old", "update", 0x50000), ("older", "update", 0x40000), ("older", "update", 0x50000),
-            *((s, "restore_stock", b) for s in ("old", "new") for b in KIT)]
+            *((s, a, b) for s in ("old", "older") for a in ("update", "restore_stock") for b in KIT)]
 
   @pytest.mark.parametrize("start,action,block", MARKED)
   @pytest.mark.parametrize("again", ["locked", "half", "ok"])
@@ -2616,10 +2573,13 @@ class TestRefusedErase:
     c.eps.erases = {block: ["locked", again, "ok"]}
     assert not c.tap(action) and c.tap("restore_stock") and c.held() == start
     (_, line), buttons = c.page()
-    part, warned = f"Part {S.PART[block]}", view.confirm(action, c.d.snapshot())
+    part = f"Part {S.PART[block]}"
+    if action == "update":                  # one refusal closes V6 over a release: restore stock first, then install
+      assert buttons == ["restore_stock"] and "no updates" not in line and "refused an erase" in line
+      action = "restore_stock"
+    warned = view.confirm(action, c.d.snapshot())
     assert action in buttons and part in warned and "could leave the car without power steering" in warned and "send us the log" in warned
-    assert line == ("Part 1 refused: tap update. A restore could leave the car without power steering."
-                    if block == 0x30000 and "update" in buttons else f"{part} refused an erase. Trying again could leave the car without power steering.")
+    assert line == f"{part} refused an erase. Trying again could leave the car without power steering."
     assert view.slider(action, c.d.snapshot()) == "risk losing\nsteering"
     if again == "ok":
       assert c.tap(action) and c.held() == ("stock" if action == "restore_stock" else "new") and not c.journal()["refused"]
@@ -2639,18 +2599,21 @@ class TestRefusedErase:
     else:
       assert not c.journal()["refused"]
 
-  def test_a_marked_block_an_update_does_not_need_is_no_bar(self, car):
+  def test_v6_is_no_way_around_a_marked_block(self, car):
+    """V6 writes every part, so over a release with a refusal there is only the restore; and after it V6 can be installed."""
     c = car("old")
     c.eps.erases = {0x30000: ["locked"]}
-    assert not c.tap("restore_stock") and c.tap("restore_stock") and c.tap("update") and c.held() == "new"
-    assert c.journal()["refused"] == {"0x30000": 1} and c.page()[0] == ("V5.3 firmware", view._warning("Part 1", False))
+    assert not c.tap("restore_stock") and c.tap("restore_stock") and c.held() == "old"
+    assert c.page() == (("V5.1 firmware", view._warning("Part 1", False)), ["restore_stock"])
+    c.eps.erases = {}
+    assert c.tap("restore_stock") and c.held() == "stock" and c.tap("install") and c.held() == "new"
 
   def test_the_closed_policy(self, car, monkeypatch):
     monkeypatch.setattr(S, "RETRY_MARKED", False)
     c = car("old")
     c.eps.erases = {0x40000: ["locked"]}
     assert not c.tap("update") and c.tap("restore_stock") and c.held() == "old"
-    assert c.page() == (("V5.2 firmware", "Part 2 refused: no updates. A restore could leave the car without power steering."), ["restore_stock"])
+    assert c.page() == (("V5.1 firmware", "Part 2 refused: no updates. A restore could leave the car without power steering."), ["restore_stock"])
 
   def test_the_mark_outlives_a_cut_restore(self, car):
     c = car("old")
@@ -2692,7 +2655,7 @@ class TestRefusedErase:
     c.eps.on_request = lambda req: self.die(req[:4] == b"\x31\x01\xFF\x01")     # the check itself cut: the same doubt
     assert not c.tap("check") and c.page()[1] == buttons and c.held() == held and c.d.params.get_bool("EpsFlashLock")
     assert c.tap("check") and not c.d.params.get_bool("EpsFlashLock") and len(c.eps.tried) == n
-    assert c.page()[1] == (["restore_stock"] if held == "new" else ["update", "restore_stock"]) and c.held() == held
+    assert c.page()[1] == (["update", "restore_stock"] if (held, when) == ("old", "lock") else ["restore_stock"]) and c.held() == held
 
   @pytest.mark.parametrize("problem,title", [("moving", "Car moving"), ("absent", "No speed signal")])
   @pytest.mark.parametrize("start,action", [("stock", "install"), ("old", "update"), ("old", "restore_stock"), ("old", "check"), ("boot", "restore_stock")])
@@ -2755,7 +2718,8 @@ class TestRefusedErase:
     c.eps.erases = {block: [how.split()[0], "ok"]}
     assert not c.tap("update")
     self.silent(c, monkeypatch)
-    assert self.confirm_and_tap(c, button, parked=False) == (True, False) and len(c.eps.tried) == 1 + (block == 0x40000)      # not confirmed
+    n = len(c.eps.tried)
+    assert self.confirm_and_tap(c, button, parked=False) == (True, False) and len(c.eps.tried) == n      # not confirmed
     asked, ok = self.confirm_and_tap(c, button)
     assert asked and ok and c.held() == {"finish": "new", "cut": "stock"}.get(button if button == "finish" else how, "old")
     log = open(c.d.status.log_path).read()
@@ -2830,9 +2794,9 @@ class TestRefusedErase:
 
   FORK = [(0x14, 0x205E), (0x15, 0xAB6A), (0x16, 0xAB6A), (0x17, 0xA730), (0x18, 0x7B8B), (0x19, 0x0DB3)]
 
-  def fork_unit(self, car, monkeypatch, pair, journal, silent=False, released=True):
+  def fork_unit(self, car, monkeypatch, pair, journal, silent=False):
     """A car whose EPS holds a public fork's image: our F188, our build numbers, its own cal_id."""
-    c = car("old", released=released)
+    c = car("old")
     c.eps.flash[0x4C000:0x4C00B] = b"fork of it "
     c.eps.flash[:] = checksums.fix(bytes(c.eps.flash))
     c.fork = bytes(c.eps.flash)
@@ -2844,9 +2808,8 @@ class TestRefusedErase:
 
   @pytest.mark.parametrize("pair", FORK)
   @pytest.mark.parametrize("journal", [True, False])
-  @pytest.mark.parametrize("released", [True, False])
-  def test_a_forks_image_is_never_taken_for_ours(self, car, monkeypatch, pair, journal, released):
-    c = self.fork_unit(car, monkeypatch, pair, journal, released=released)
+  def test_a_forks_image_is_never_taken_for_ours(self, car, monkeypatch, pair, journal):
+    c = self.fork_unit(car, monkeypatch, pair, journal)
     (title, line), buttons = c.page()                        # our journal says V5.2, the EPS says otherwise
     i, st = c.d.identity, c.d.snapshot()
     assert (i["build"], i["cal_id"], i["recognized"]) == (*pair, False) and "result_sha256" not in i
@@ -2935,9 +2898,9 @@ class TestRefusedErase:
     raw = self.put_journal(c, self.FOREIGN_JOURNALS[n])
     c.boot_comma()
     (title, line), buttons = c.page()
-    # journal 4 is this kit's to read: an update to V5.3 with 0x10000 open, which no Finish of V5.3 would write
-    told = "This version cannot finish it. Restore stock." if n == 4 else "No steering assist until it is finished."
-    assert buttons == ["restore_stock"] and (title, line) == ("Flash unfinished", told)     # before a press
+    # journal 4 is this kit's own: a cut update to V6
+    assert buttons == (["finish"] if n == 4 else []) + ["restore_stock"]                     # before a press
+    assert (title, line) == ("Flash unfinished", "No steering assist until it is finished.")
     assert c.d.params.get_bool("EpsFlashLock") or not isinstance(self.FOREIGN_JOURNALS[n], dict)
     before, held = self.files(c), bytes(c.eps.flash)
     if not what or what == (0x10100,):      # 0x10000 is this kit's too: put back like the other three
@@ -2947,7 +2910,7 @@ class TestRefusedErase:
     for _ in range(3):
       assert not c.tap("restore_stock") and self.files(c) == before and bytes(c.eps.flash) == held and not c.eps.tried
       want = view.PART_CARD if what == (0x10100,) else view.FOREIGN_CARD
-      assert view.status(c.d.snapshot())[1] == want and c.page() == (("No steering assist", want), ["restore_stock"])
+      assert view.status(c.d.snapshot())[1] == want and c.page() == (("No steering assist", want), (["finish"] if n == 4 else []) + ["restore_stock"])
       assert c.d.params.get_bool("EpsFlashLock")
     assert (S.NEWER if want == view.PART_CARD else S.FOREIGN) in view.log_lines(c.d.status.snapshot()) + [S.NEWER, S.FOREIGN]
     c.eps.flash[:] = c.img["old"][:0x30000] + bytes(c.eps.flash[0x30000:])          # the other tool put its part back: asked again
@@ -3063,6 +3026,11 @@ class TestRefusedErase:
       c.d.params.put_bool("EpsFlashLock", action == "check")
       c.d.identity = None
       c.page()
+      if action == "update":                 # V6 starts over a release only from a journal of ours
+        c.d._run(action)
+        with open(c.d.store().journal_path, "rb") as f:
+          assert f.read() == raw and not c.d.result["ok"] and not c.eps.tried and not self.kept(c)
+        return
       if disk:
         c.d._run(action)
         assert c.d.result["ok"] and raw in self.kept(c).values()
@@ -3104,14 +3072,14 @@ class TestRefusedErase:
       assert self.files(c) == before and open(c.d.store().journal_path, "rb").read() == raw and not c.eps.tried
       assert c.page() == (("Unknown firmware", view.RUNS["part" if foreign else "unknown"]), ["check"]) and c.d.params.get_bool("EpsFlashLock")
       c.eps.flash[0x10100] ^= 1
-      assert c.tap("check") and not c.d.params.get_bool("EpsFlashLock") and c.page()[1] == ["update", "restore_stock"]
+      assert c.tap("check") and not c.d.params.get_bool("EpsFlashLock") and c.page()[1] == (["restore_stock"] if foreign else ["update", "restore_stock"])
       assert (raw in self.kept(c).values()) is foreign
       self.again(c)
 
-  @pytest.mark.parametrize("missing", ["14.json", "15.json"])
+  @pytest.mark.parametrize("missing", ["13.json", "16.json"])
   @pytest.mark.parametrize("locked", [True, False])
   def test_a_good_unit_whose_patch_is_missing_keeps_its_journal(self, car, locked, missing):
-    c = car("old" if missing == "14.json" else "new")
+    c = car("old" if missing == "13.json" else "new")
     c.page()
     os.remove(c.tmp_path / "patches" / missing)
     c.d.params.put_bool("EpsFlashLock", locked)
@@ -3125,19 +3093,28 @@ class TestRefusedErase:
     c.eps.flash[0x50000:0x60000], c.eps.writ = b"\xFF" * 0x10000, True
     assert c.page()[1] == ["restore_stock"] and c.tap("restore_stock") and c.held() == "stock"
 
-  @pytest.mark.parametrize("start,action", [("stock", "install"), ("old", "update"), ("old", "restore_stock")])
-  def test_marks_of_a_newer_kit_do_not_make_our_own_flash_foreign(self, car, start, action):
-    """The review's test_q: 0x10000 refused once, long ago, for a newer kit; then a flash of ours is cut."""
-    c = car(start)
-    j = c.journal() or {"direction": "restore", "phase": "done", "source_sha256": P.sha256(c.img["stock"]), "target_sha256": P.sha256(c.img["stock"])}
-    c.d.store().set_journal({**j, "refused": {"0x10000": 5}, "locked": True, "stuck": ["0x10000"]})
+  def test_marks_of_a_newer_kit_do_not_make_our_own_flash_foreign(self, car):
+    """The review's test_q: 0x10000 refused once, long ago, for a newer kit; then a restore of ours is cut."""
+    c = car("old")
+    c.d.store().set_journal({**c.journal(), "refused": {"0x10000": 5}, "locked": True, "stuck": ["0x10000"]})
     before = c.page()
-    assert action in before[1] and "refused" not in before[0][1]
+    assert before[1] == ["restore_stock"] and "Part" not in before[0][1]
     c.eps.erases = {0x50000: ["cut", "ok"]}
-    assert not c.tap(action)
-    assert c.page()[1] == (["finish", "restore_stock"] if action != "restore_stock" else ["restore_stock"])
-    assert c.tap(c.page()[1][0]) and not self.kept(c) and not c.journal().get("refused") and not c.journal().get("locked")
+    assert not c.tap("restore_stock")
+    assert c.page()[1] == ["restore_stock"]
+    assert c.tap("restore_stock") and not self.kept(c) and not c.journal().get("refused") and not c.journal().get("locked")
     assert "0x10000" in [e["block"] for e in V6R.memory(c.d.store())]         # the mark moved where no journal can lose it
+    assert c.d.snapshot()["offers"]["v6_why"] == "refused" and "install" not in c.page()[1]
+
+  def test_a_mark_of_0x10000_in_any_journal_keeps_v6_off_a_stock_unit(self, car):
+    for mark in ({"refused": {"0x10000": 1}}, {"stuck": ["0x10000"]}):
+      c = car("stock")
+      sha = P.sha256(c.img["stock"])
+      c.d.store().set_journal({"direction": "restore", "phase": "done", "source_sha256": sha, "target_sha256": sha, **mark})
+      assert "install" not in c.page()[1] and c.d.snapshot()["offers"]["v6_why"] == "refused"
+      c.d._run("install")
+      assert not c.d.result["ok"] and not c.eps.tried and c.held() == "stock"
+      self.again(c)
 
   def test_a_restore_asked_of_a_stock_unit_says_what_is_wrong(self, car):
     c = car("stock")
@@ -3146,10 +3123,10 @@ class TestRefusedErase:
     assert view.status(c.d.snapshot()) == view.REASONS["changed"] and c.held() == "stock" and c.page()[1] == ["install"]
 
   def test_finish_that_meets_another_block_leaves_restore(self, car):
-    """The review's case: an update never writes 0x30000, and it holds stock. Finish cannot; the restore can."""
-    c = car("old")
-    c.eps.erases = {0x50000: ["cut", "ok"]}
-    assert not c.tap("update")
+    """The review's case, with an update an earlier kit left: between the releases before V6 it never writes 0x30000, and that holds
+    stock. Finish cannot; the restore can."""
+    c = self.cut_unit(car, "older")
+    self.put_journal(c, {"direction": "update", "phase": "erased", "source_sha256": "older", "target_sha256": "old", "open": ["0x50000"]})
     c.eps.flash[0x30000:0x40000] = c.img["stock"][0x30000:0x40000]
     assert c.page()[1] == ["finish", "restore_stock"] and not c.tap("finish")
     assert view.status(c.d.snapshot()) == view.REASONS["finish"] and c.page()[1] == ["restore_stock"]
@@ -3165,22 +3142,18 @@ class TestRefusedErase:
 
   def test_no_journal_of_our_own_kits_is_foreign(self, tmp_path):
     patches = S.load_patches(S.PATCH_DIRS[:1])
-    shipped = {p["build"]: p["result_sha256"] for _, p in patches}
-    # every image a kit of ours could write into a journal: the releases ever pushed, none dropped and none replaced, and stock
-    assert {b: x[:16] for b, x in shipped.items()} == {
-      0x0A: "a2785ae31f5e344f", 0x0C: "c61a26eb52c19937", 0x10: "040128a6ae9e0d43", 0x11: "36e29edb8c8a40b8", 0x12: "24c06ac3a230df0d",
-      0x13: "cedbe5c7e45751ba", 0x14: "64d140e769d595c1", 0x15: "6b75894084ad94cf", 0x16: "19393dc82d1a3173"}
-    images = (*shipped.values(), S.STOCK_SHA256)
+    # every image a kit of ours could have written to a car: the releases ever pushed, none dropped and none replaced, and stock
+    assert {(p["build"], p["result_sha256"][:16]) for _, p in patches if p["result_sha256"] != S.V6_RESULT_SHA256} == {
+      (0x0A, "a2785ae31f5e344f"), (0x0C, "c61a26eb52c19937"), (0x10, "040128a6ae9e0d43"), (0x11, "36e29edb8c8a40b8"), (0x12, "24c06ac3a230df0d"),
+      (0x13, "cedbe5c7e45751ba"), (0x14, "64d140e769d595c1"), (0x16, "19393dc82d1a3173")}
+    images = (*(p["result_sha256"] for _, p in patches), S.STOCK_SHA256)
     for src in images:
       for tgt in images:
         for d in ("flash", "update", "restore", "repair_old"):
           j = {"direction": d, "phase": "erased", "source_sha256": src, "target_sha256": tgt, "erased_blocks": ["0x30000", "0x40000", "0x50000"]}
           assert S.ours(j, patches) and S.ours({**j, "refused": {"0x10000": 1}, "stuck": ["0x10000"], "locked": True}, patches)
-          if tgt == shipped[0x16]:                              # V6: only its own update is finished
-            assert S.finishable(j, patches) is (src != tgt and d == "update")
-            continue
-          assert S.finishable(j, patches) is \
-            (src != tgt and (d == "flash" or (d == "update" and src not in (shipped[0x14], shipped[0x15], shipped[0x16]))))       # V5.2 is offered
+          # an older release's cut flash is finished too, and then updated; no image is finished without its patch, stock least of all
+          assert S.finishable(j, patches, hardware=False) is (src != tgt and tgt != S.STOCK_SHA256 and d in ("flash", "update")), (src, tgt, d)
     assert S.ours({}, patches) and S.ours({"direction": "repair_old", "phase": "done", "locked": True}, patches)      # an older kit's
     j = {"direction": "flash", "source_sha256": S.STOCK_SHA256, "target_sha256": "cc" * 32}
     assert not S.ours(j, patches) and S.ours(j, [*patches, ("t", {"result_sha256": "cc" * 32, "test_only": True})])
@@ -3227,18 +3200,17 @@ class TestRefusedErase:
     assert S.FOREIGN in view.log_lines(c.d.status.snapshot()) and c.page() == (("Unknown firmware", view.RUNS["unknown"]), ["check"])
 
   def test_an_old_journal_that_lost_the_release_takes_the_lowest_never_the_newest(self, car):
-    c = car("older", released=False)
+    c = car("older")
     c.eps.erases = {0x50000: ["cut"], 0x30000: ["locked"]}
-    assert not c.tap("update")                                    # V5.1 -> V5.2, cut
+    assert not c.tap("update")                                    # V5 -> V6, cut
     c.eps.flash[0x40000:0x50000], c.eps.erases[0x50000] = b"\xFF" * 0x10000, ["ok"]
     assert not c.tap("restore_stock")
     self.age(c, source_sha256=None)
-    c.monkeypatch.setattr(R, "V53_RELEASED", True)                # a later kit, with V5.3 out
     assert c.recover() == "older"
 
   def test_the_guessed_source_of_an_old_resumed_restore_is_no_image_the_unit_held(self, car):
-    """The old kit writes the newest release it knows as the source of a second restore. Here that is V5.3, not released and never on it."""
-    c = car("older", released=False)
+    """The old kit writes the newest release it knows as the source of a second restore. Here that is V6, never on it."""
+    c = car("older")
     c.eps.flash[0x40000:0x60000] = b"\xFF" * 0x20000
     c.eps.writ, c.eps.erases = True, {0x30000: ["locked"]}
     c.d.store().set_journal({"direction": "restore", "phase": "aborted after erase", "resume": True, "lock_refusal": "later", "refused": {"0x30000": 1},
@@ -3254,40 +3226,21 @@ class TestRefusedErase:
                              "open": ["0x30000", "0x40000", "0x50000"], "source_sha256": old, "target_sha256": stock, "prior_sha256": old})
     assert c.tap("restore_stock") and c.held() == "old" and 0x30000 in c.eps.tried and 0x40000 not in c.eps.tried
 
-  def test_a_release_that_is_not_out_is_never_guessed(self, monkeypatch):
-    crcs = lambda *kit: dict.fromkeys(V.MEM_TABLE, 1) | dict(zip(S.V5_BLOCKS, kit, strict=True))  # noqa: E731
-    monkeypatch.setattr(R, "V53_RELEASED", False)
-    got, own = crcs(2, 9, 9), (crcs(1, 1, 1), -1)
-    later = {"0x15": (crcs(2, 5, 5), 0x15), "0x16": (crcs(2, 6, 6), 0x16)}       # they alone share the block
-    assert S.pick_image(got, {"own": own, **later}, ["own", None], {0x30000: 1}).sha == "own"
-    first = {"0x0A": (crcs(2, 4, 4), 0x0A)}                                      # the only one that is out, though openpilot does not drive it
-    assert S.pick_image(got, {"own": own, **later, **first}, ["own", None], {0x30000: 1}).sha == "0x0A"
-
-  @pytest.mark.parametrize("driven", [True, False])
-  def test_a_lost_name_goes_to_a_release_openpilot_still_drives(self, car, monkeypatch, driven):
-    """All releases share 0x30000. An old kit's journal lost the name, and only that block is left, refused: 0x0A is the lowest build
-    that fits, but openpilot no longer drives it. Where it drives none of them, the lowest is still better than no steering assist."""
-    c = car("stock", released=False)
+  def test_a_lost_name_goes_to_the_lowest_release(self, car):
+    """All releases before V6 share 0x30000. An old kit's journal lost the name, and only that block is left, refused: the lowest build
+    that fits, which steers by torque like every one of them. V6 is never guessed."""
+    c = car("stock")
     first = checksums.fix(patched(c.img["stock"], [(0x37ED7, b"+"), (0x48C00, b"\0\x04\xC0\0"), (0x4C000, b"angle, first" * 8)]))
     c.img["first"] = first
     c.patches.append(P.make(c.img["stock"], first, "first", for_car=True, build=0x0A, cal_id=0xF272))
     (c.tmp_path / "patches" / "0a.json").write_text(json.dumps(c.patches[-1]))
-    if not driven:
-      monkeypatch.setattr(S.A, "BUILDS", (0x15,))                 # and V5.3 is not released: never taken
     c.eps.flash[0x30000:0x60000] = c.img["old"][0x30000:0x40000] + b"\xFF" * 0x20000
     c.eps.writ, c.eps.erases = True, {0x30000: ["locked"]}
     c.d.store().set_journal({"direction": "restore", "phase": "aborted after erase", "resume": True, "lock_refusal": "later", "locked": True,
                              "refused": {"0x30000": 1}, "target_sha256": P.sha256(c.img["stock"])})
-    assert c.tap("restore_stock") and c.held() == ("older" if driven else "first") and 0x30000 not in c.eps.tried
-    # the update leaves the refused part alone; a restore needs it, and a second refusal closes the updates: the page says which first
-    assert view.card(c.d.snapshot()).detail == "The EPS works. Part 1 of it would not erase. Tap update."
-    (_, line), buttons = c.page()
-    assert buttons == ["update", "restore_stock"] and view.card(c.d.snapshot()).detail == line
-    assert line == "Part 1 refused: tap update. A restore could leave the car without power steering."
-    assert "without power steering" in view.confirm("update", c.d.snapshot())
-    n = len(c.eps.tried)
-    assert c.tap("update") and c.held() == "old" and 0x30000 not in c.eps.tried[n:]
-    assert c.page() == (("V5.2 firmware", view._warning("Part 1", False)), ["restore_stock"])
+    assert c.tap("restore_stock") and c.held() == "first" and 0x30000 not in c.eps.tried
+    assert view.card(c.d.snapshot()).detail == "The EPS works. Part 1 of it would not erase."
+    assert c.page() == (("Angle firmware", view._warning("Part 1", False)), ["restore_stock"])
 
   def test_one_try_per_ignition_cycle(self, car, monkeypatch):
     c = car("old")
@@ -3378,8 +3331,6 @@ class TestRefusedErase:
   @pytest.mark.parametrize("block", KIT)
   @pytest.mark.parametrize("how", ["locked", "half"])
   def test_a_unit_already_stuck_recovers_without_touching_its_journal(self, car, action, block, how):
-    if (action, block) == ("update", 0x30000):
-      pytest.skip("the releases share 0x30000: an update never erases it")
     c = car(START[action])
     c.eps.erases = {block: [how, "ok"]}
     assert not c.tap(action)
@@ -3419,9 +3370,9 @@ class TestRefusedErase:
 
   # ---- the guards
 
-  @pytest.mark.parametrize("held", ["old", "new"])
-  def test_a_release_not_offered_is_completed_only_on_a_unit_that_held_it(self, car, held):
-    c = car(held, released=False)
+  def test_a_release_is_completed_by_its_own_blocks(self, car):
+    held = "old"
+    c = car(held)
     c.eps.erases = {0x30000: ["locked"]}
     assert not c.tap("restore_stock")
     os.remove(c.d.store().journal_path)               # nothing names the release: only the blocks do
@@ -3464,8 +3415,8 @@ class TestRefusedErase:
     assert pick(crcs(2, 9, 9), ["own", "older"], {0x30000: 1}) == ("older", [b40, b50])
     assert pick(crcs(2, 9, 9), ["own"], {0x30000: 1}) == ("own", [b30, b40, b50])       # not a release: none was held
     assert pick(crcs(2, 9, 9), ["own", None], {0x30000: 1}) == ("older", [b40, b50])    # the journal lost it: the lowest build
-    images["first"] = (crcs(2, 4, 4), 0x0A)                                             # lower still, but openpilot does not drive it
-    assert pick(crcs(2, 9, 9), ["own", None], {0x30000: 1}) == ("older", [b40, b50])
+    images["first"] = (crcs(2, 4, 4), 0x0A)                                             # lower still
+    assert pick(crcs(2, 9, 9), ["own", None], {0x30000: 1}) == ("first", [b40, b50])
     assert pick(crcs(2, 4, 9), ["own", None], {0x30000: 1}) == ("first", [b50])         # held: a block only it has
     assert pick(crcs(2, 9, 9), ["own", None, "first"], {0x30000: 1}) == ("first", [b40, b50])           # or named
     del images["first"]
@@ -3492,7 +3443,7 @@ class TestRefusedErase:
     if not weak:
       c.d.store().set_journal({**c.journal(), "open": []})          # an old kit's journal cannot name it
     c.eps.erases = {0x30000: ["locked"]}
-    assert not c.tap("restore_stock") and c.journal()["open"] == (["0x40000", "0x50000"] if weak else ["0x50000"])
+    assert not c.tap("restore_stock") and c.journal()["open"] == ["0x10000", *(["0x40000"] if weak else []), "0x50000"]
     n = len(c.eps.tried)
     assert c.tap("restore_stock") and c.held() == "new" and (0x40000 in c.eps.tried[n:]) is weak and "open" not in c.journal()
 
@@ -3525,7 +3476,7 @@ class TestRefusedErase:
       write(path, obj)
     monkeypatch.setattr(S, "_write_json", full)
     assert c.tap("update") is after
-    assert (c.held() == "new" and len(c.eps.tried) == 2) if after else (c.held() == "old" and not c.eps.tried)
+    assert (c.held() == "new" and len(c.eps.tried) == 4) if after else (c.held() == "old" and not c.eps.tried)
 
   @pytest.mark.parametrize("what", ["journal.json", "erase_cycles.json", "marker_writes.json", ".log", ""])
   @pytest.mark.parametrize("lasting", [True, False])
@@ -3577,7 +3528,7 @@ class TestRefusedErase:
         c.d.store().flush()                            # the main loop, with no session running
         assert not [p for p in S._UNSAVED if p.startswith(str(c.tmp_path))]
         done = json.loads(real_open(c.d.store().cycles_path).read())["erase_cycles"]
-        assert done == {f"0x{a:05X}": c.eps.tried.count(a) for a in KIT if a in c.eps.tried}
+        assert done == {f"0x{a:05X}": c.eps.tried.count(a) for a, _ in S.KIT_BLOCKS if a in c.eps.tried}
         assert json.loads(real_open(c.d.store().journal_path).read())["phase"] == "done"
       if not tried_at:
         break
@@ -3609,7 +3560,7 @@ class TestRefusedErase:
       f.write("== P/E cycles: 0x50000 erase #88\n== P/E cycles: 0x50000 erase #89\n== P/E cycles: 0x40000 erase #12\n")
     open(st.cycles_path, "w").close()
     assert st.cycles() == {"0x50000": 89, "0x40000": 12}
-    assert c.tap("update") and c.d.store().cycles() == {"0x50000": 90, "0x40000": 13}
+    assert c.tap("update") and c.d.store().cycles() == {"0x10000": 1, "0x30000": 1, "0x40000": 13, "0x50000": 90}
     assert "cannot be read" in open(c.d.status.log_path).read()
     open(st.cycles_path, "w").close()
     c.page()
@@ -3629,9 +3580,6 @@ class TestRefusedErase:
     self.wear(c, block)
     line = c.page()[0][1]
     on = [b for b, enabled in view.buttons(c.d.snapshot()) if enabled and b not in ("log", "backup")]
-    if start == "old" and block == 0x30000:
-      assert on == ["update"] and c.tap("update") and c.held() == "new"        # which does not need that part
-      return
     assert on == [] and line == f"The EPS works. Part {S.PART[block]} has reached its erase limit: no more changes."
     for action in ("install", "update", "restore_stock"):
       c.d._run(action)
@@ -3651,11 +3599,10 @@ class TestRefusedErase:
       if c.eps.where == "app" or c.tap("restore_stock"):
         break
       assert len(c.eps.tried) == n and self.files(c) == before and view.status(c.d.snapshot())[1] == view.REASONS["worn"][1]
-    if how != "cut" and (block == 0x30000 or how == "locked") and block != 0x50000:
+    if (how, block) == ("locked", 0x40000):
       assert c.held() == "old"                    # completed without that part
       return
-    want = (["finish"] if how == "cut" and block == 0x30000 else []) + ["restore_stock"]         # an update does without 0x30000
-    assert c.page() == (("No steering assist", view.REASONS["worn"][1]), want)                    # a wrong count is not guessed down
+    assert c.page() == (("No steering assist", view.REASONS["worn"][1]), ["restore_stock"])                    # a wrong count is not guessed down
 
   def test_the_guard_drivers_erase_may_pass_the_limit_by_one(self, car):
     c = car("old")
@@ -3818,15 +3765,15 @@ class TestRefusedErase:
     assert not c.d.result["ok"] and c.d.params.get_bool("EpsFlashLock") is locked and c.held() == "stock"
 
   def test_blocks_left_open_stay_known_after_a_stop_before_the_erase(self, car):
-    c = car("old")
+    c, every = car("old"), ["0x10000", "0x30000", "0x40000", "0x50000"]
     c.eps.erases = {0x40000: ["cut", "ok"]}
-    assert not c.tap("update") and c.journal()["open"] == ["0x40000", "0x50000"]
+    assert not c.tap("update") and c.journal()["open"] == every
     for b in ("finish", "restore_stock"):
       c.page()
       c.d.cancel_flag.set()
       c.d._run(b)
       c.d.cancel_flag.clear()
-      assert not c.d.result["ok"] and c.journal()["open"] == ["0x40000", "0x50000"] and "erasing" not in c.journal()
+      assert not c.d.result["ok"] and c.journal()["open"] == every and "erasing" not in c.journal()
     # the last stop there is: 0x50000 is noted as begun, and then its count cannot be saved, so it is not
     c.d.store().set_journal({**c.journal(), "open": ["0x40000"]})
     c.page()
@@ -3905,16 +3852,16 @@ class TestRefusedErase:
       f.write(c.img["stock"])
     assert st.restore_entry()["code"] == "d.bin" and c.page()[1] == ["update", "restore_stock"]
 
-  def test_an_update_to_a_release_this_version_does_not_offer(self, car, monkeypatch):
-    """V5.2 to V5.3, cut; then back on a version without V5.3. It was being written, but it cannot be finished here."""
+  def test_an_update_to_an_image_this_version_does_not_have(self, car, monkeypatch):
+    """An update to V6, cut; then on a version with another V6. It was being written, but it cannot be finished here."""
     c = car("old")
     c.eps.erases = {0x50000: ["cut", "ok"]}
     assert not c.tap("update")
-    monkeypatch.setattr(R, "V53_RELEASED", False)
+    monkeypatch.setattr(S, "V6_RESULT_SHA256", "66" * 32)
     c.boot_comma()
     assert c.page() == (("Flash unfinished", "This version cannot finish it. Restore stock."), ["restore_stock"])
     c.d._run("finish")
-    assert not c.d.result["ok"] and c.tap("restore_stock") and c.held() == "stock" and c.page()[1] == ["install"]
+    assert not c.d.result["ok"] and c.tap("restore_stock") and c.held() == "stock" and "install" not in c.page()[1]
 
   def test_a_restore_in_the_boot_needs_no_release(self, car):
     c = car("old")
@@ -3966,10 +3913,10 @@ class TestRefusedErase:
     if many:
       st.flush()
     else:
-      assert c.tap("update") and c.held() == "new"
+      assert c.tap("restore_stock") and c.held() == "stock"
     new = {k: v for k, v in self.kept(c).items() if k not in kept}
     assert new == ({"journal.foreign.more": raw + b"\n"} if many else {"journal.foreign.1.json": raw})
-    assert json.load(real(st.journal_path))["direction"] == ("check" if many else "update")
+    assert json.load(real(st.journal_path))["direction"] == ("check" if many else "restore")
     c.monkeypatch.setattr(S, "_write_json", lambda p, o: (_ for _ in ()).throw(OSError(28, "full")))      # only ours is refused now
     more = self.kept(c)
     for _ in range(5):
@@ -4014,7 +3961,7 @@ class TestRefusedErase:
     c.eps.flash[0x10100] ^= 1                       # their kit put V5.2 back
     assert c.tap("check") and not c.d.params.get_bool("EpsFlashLock") and list(self.kept(c).values()) == [raw]
     c.boot_comma()
-    assert not c.d.params.get_bool("EpsFlashLock") and c.page()[1] == ["update", "restore_stock"]
+    assert not c.d.params.get_bool("EpsFlashLock") and c.page()[1] == ["restore_stock"]
 
   @pytest.mark.parametrize("locked", [True, False])
   @pytest.mark.parametrize("journal", ["ours", "newer, done", "newer, held", "none", "broken"])
@@ -4108,7 +4055,7 @@ class TestRefusedErase:
   @staticmethod
   def unknown(c, name) -> bytes:
     """An image that is neither stock nor a release, with its checksums put right (it starts) unless it says otherwise."""
-    stock, old, new = c.img["stock"], c.img["old"], c.img["new"]
+    stock, old, new = c.img["stock"], c.img["older"], c.img["old"]         # V6 damaged: test_eps_flash_v6_paths.py
     hurt, minus, rest = (0x4C010, b"\x12\x34"), (0x37ED7, b"-"), (0x20100, b"\x12\x34")
     b = bytearray(image(9))                         # another stock version: every block differs, the caves are blank
     b[0x37F16:0x37F18], b[0x37ED6:0x37ED8] = b"\xE0C", b"\xE2-"
@@ -4179,7 +4126,7 @@ class TestRefusedErase:
     c.eps.flash[:] = c.img["old"]
     c.page()
     self.back_up(c, monkeypatch)
-    assert not c.d.params.get_bool("EpsFlashLock") and c.page()[0][0] in ("Angle firmware", "V5.2 firmware")
+    assert not c.d.params.get_bool("EpsFlashLock") and c.page()[0][0] in ("Angle firmware", "V5.1 firmware")
 
   def test_the_drawn_card_says_what_the_backup_found(self, car, monkeypatch):
     """Both screens draw view.card: the five steps must not ask for the same backup again. Right after it, too."""
@@ -4207,7 +4154,7 @@ class TestRefusedErase:
   @pytest.mark.parametrize("known", [True, False])
   def test_an_early_end_of_a_backup_leaves_no_unknown_angle_firmware_unlocked(self, car, monkeypatch, known):
     """Two reads that differ, and a list the disk does not take. A release this comma proved keeps its state after a bad transfer."""
-    c = car("new")
+    c = car("old")
     if not known:
       self.lose_dump(c)
       c.eps.flash[:] = self.unknown(c, "damaged")
@@ -4335,7 +4282,7 @@ class TestRefusedErase:
     assert not c.d.result["ok"] and c.d.params.get_bool("EpsFlashLock") is locks and c.d.store().backups() == ([] if not dump else c.d.store().backups()[:1])
     assert ("openpilot will not steer" in log) is locks and ("nothing changed" in log) is not locks
     if not locks:
-      assert view.card(st).detail == ("Nothing changed. Try again." if dump or c.held() == "stock" else "V5.2. No stock backup here: no update, no restore.")
+      assert view.card(st).detail == ("Nothing changed. Try again." if dump or c.held() == "stock" else "V5.1. No stock backup here: no update, no restore.")
       return
     assert view.card(st).detail == view.REASONS["reads"][1] and "differ" in view.REASONS["reads"][1] and "will not steer" in view.REASONS["reads"][1]
     c.boot_comma()
@@ -4360,32 +4307,24 @@ class TestRefusedErase:
     c.d._run("backup")
 
   def test_what_an_update_erases_comes_from_the_patches(self, car):
-    """Not from "all releases share 0x30000": a later one that changes that part too is not offered as the way around a refusal there."""
     c = car("old")
     pl, sha = S.load_patches(c.d.patch_dirs), {n: P.sha256(i) for n, i in c.img.items()}
+    every = {a for a, _ in S.KIT_BLOCKS}
     for held in ("older", "old"):
-      assert S.update_blocks(pl, sha[held], sha["new"]) == {a for a, _ in V.plan(c.img[held], c.img["new"])[0]} | {0x50000} == {0x40000, 0x50000}
-    assert S.update_blocks(pl, "ee" * 32, sha["new"]) == S.update_blocks(pl, sha["old"], None) == {a for a, _ in S.KIT_BLOCKS}      # V6's 0x10000 too
+      assert S.update_blocks(pl, sha[held], sha["new"]) == {a for a, _ in V.plan(c.img[held], c.img["new"])[0]} | {0x50000} == every
+    assert S.update_blocks(pl, "ee" * 32, sha["new"]) == S.update_blocks(pl, sha["old"], None) == every
     assert S.update_blocks(pl, sha["old"], sha["old"]) == {0x50000}                           # the first erase of every flash, needed or not
-    c.d.store().set_journal({**c.journal(), "refused": {"0x30000": 1}, "locked": True})
-    assert "tap update" in c.page()[0][1] and c.d.snapshot()["offers"]["update_erases"] == ["0x40000", "0x50000"]
-    self.wear(c, 0x30000)
-    assert c.page()[1] == ["update"]                                                          # it does not need the worn part
-    later = checksums.fix(patched(c.img["new"], [(0x30010, b"\x12\x34"), (0x4C000, b"angle, later")]))
-    (c.tmp_path / "patches" / "15.json").write_text(json.dumps(P.make(c.img["stock"], later, "later", for_car=True, build=0x15, cal_id=0x6ADB)))
-    S._PATCH_CACHE.clear()
-    pl = S.load_patches(c.d.patch_dirs)
-    assert S.update_blocks(pl, sha["old"], P.sha256(later)) == {a for a, _ in V.plan(c.img["old"], later)[0]} == set(KIT)
-    assert c.page()[1] == [] or "update" not in c.page()[1]                                    # it would need the worn part
-    self.wear(c, 0x30000, 0)
-    assert "update" in c.page()[1] and c.page()[0][1] == view._warning("Part 1", False)       # possible, but no way around it
+    V6R.create_memory(c.d.store())           # as the flash that wore the part made it
+    for part in sorted(every):               # a worn part V6 needs: no update, whichever it is
+      self.wear(c, part)
+      assert "update" not in c.page()[1] and c.d.snapshot()["offers"]["v6_why"] == "worn"
+      self.wear(c, part, 0)
+    assert c.page()[1] == ["update", "restore_stock"]
 
-  def test_the_shipped_updates_leave_part_1_alone(self):
+  def test_v6_erases_all_four_parts_over_every_shipped_release(self):
     pl = S.load_patches((os.path.join(os.path.dirname(S.__file__), "patches"),))
-    shas = {p["build"]: p["result_sha256"] for _, p in pl if p["stock_sha256"] == S.STOCK_SHA256}
-    v6 = shas.pop(0x16)
-    assert S.update_blocks(pl, shas[0x14], v6) == {0x10000, 0x30000, 0x40000, 0x50000}           # V6's writes its part number there
-    assert len(shas) == 8 and all(S.update_blocks(pl, h, shas[n]) == {0x40000, 0x50000} for h in shas.values() for n in (0x14, 0x15) if h != shas[n])
+    older = [p["result_sha256"] for _, p in pl if p["build"] != A.V6_BUILD]
+    assert len(older) == 7 and all(S.update_blocks(pl, h, S.V6_RESULT_SHA256) == {0x10000, 0x30000, 0x40000, 0x50000} for h in older)
 
   @pytest.mark.parametrize("how", ["a folder", "no rights", "read only"])
   def test_a_leftover_beside_a_newer_kits_journal_does_not_bar_the_restore(self, car, how):
@@ -4410,7 +4349,7 @@ class TestRefusedErase:
   # ---- from the review: one case for each mutant that these tests had let through
 
   def cut_update(self, car):
-    """V5.2 to V5.3, stopped after 0x50000 was erased: in its boot, our own journal."""
+    """An update stopped after 0x50000 was erased: in its boot, our own journal."""
     c = car("old")
     c.eps.flash[0x50000:0x60000], c.eps.writ = b"\xFF" * 0x10000, True
     c.d.params.put_bool("EpsFlashLock", True)
@@ -4498,15 +4437,15 @@ class TestRefusedErase:
     assert not c.journal().get("refused") and not c.journal().get("lock_refusal")
 
   def test_a_released_unit_is_named_by_what_it_holds(self, car):
-    # V5.2 to V5.3, whole, and then 0x50000 refused: released without an erase. The journal's source is V5.2, the unit holds V5.3
-    c = car("new")
+    # V5 to V5.1, whole, and then 0x50000 refused: released without an erase. The journal's source is V5, the unit holds V5.1
+    c = car("old")
     c.eps.writ = True
     c.d.params.put_bool("EpsFlashLock", True)
-    c.d.store().set_journal({"direction": "update", "phase": "aborted after erase", "source_sha256": P.sha256(c.img["old"]),
-                             "target_sha256": P.sha256(c.img["new"]), "prior_sha256": P.sha256(c.img["old"]), "lock_refusal": "first",
+    c.d.store().set_journal({"direction": "update", "phase": "aborted after erase", "source_sha256": P.sha256(c.img["older"]),
+                             "target_sha256": P.sha256(c.img["old"]), "prior_sha256": P.sha256(c.img["older"]), "lock_refusal": "first",
                              "refused": {"0x50000": 1}})
-    assert c.tap("restore_stock") and c.held() == "new" and not c.eps.tried
-    assert c.page()[0][0] == "V5.3 firmware" and c.d.identity["result_sha256"] == P.sha256(c.img["new"])
+    assert c.tap("restore_stock") and c.held() == "old" and not c.eps.tried
+    assert c.page()[0][0] == "V5.1 firmware" and c.d.identity["result_sha256"] == P.sha256(c.img["old"])
 
   def test_one_bad_read_locks_nothing(self, car, monkeypatch):
     c = car("old")
@@ -4574,7 +4513,7 @@ class TestRefusedErase:
     if holds == "stock":
       assert buttons == ["install"]
     elif holds == "old":
-      assert title == ("Angle firmware", "V5.2. No stock backup here: no update, no restore.") and buttons == []
+      assert title == ("Angle firmware", "V5.1. No stock backup here: no update, no restore.") and buttons == []
     else:
       assert title == ("Unknown firmware", view.RUNS["part"]) and buttons == ["backup"]       # read whole, and none of ours
 

@@ -13,7 +13,6 @@ import os
 
 import pytest
 
-from opendbc.car.mazda import angle as A
 from openpilot.sunnypilot.system.eps_flash import checksums, epsflashd, session as S, v6_refusals as V6R, vbf as V
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import Crash, patched
 from openpilot.sunnypilot.system.eps_flash.tests.v6_car import V6Car
@@ -52,8 +51,8 @@ def test_an_update_without_a_refusal(car):
 
 @pytest.mark.parametrize("how", ["locked", "half"])
 @pytest.mark.parametrize("block", V6_BLOCKS)
-def test_a_refusal_on_the_way_to_v6_ends_on_v53(car, block, how):
-  # but on stock once 0x40000 is damaged: by then V6 is in 0x10000 and 0x30000, V5.3 needs as many erases as stock, and stock goes first
+def test_a_refusal_on_the_way_to_v6_ends_on_what_ran(car, block, how):
+  # but on stock once 0x40000 is damaged: by then V6 is in 0x10000 and 0x30000, what ran needs as many erases as stock, and stock goes first
   c = car()
   c.eps.erases = {block: [how, "ok"]}
   assert not c.start_v6()
@@ -63,7 +62,7 @@ def test_a_refusal_on_the_way_to_v6_ends_on_v53(car, block, how):
 
 
 def test_a_refusal_during_the_finish(car):
-  # V6 already in the other three, then 0x50000 refuses: every image needs it, so V6 loses, and stock goes before V5.3
+  # V6 already in the other three, then 0x50000 refuses: every image needs it, so V6 loses, and stock goes before what ran
   c = car()
   c.cut_after_write("update", 0x40000)
   assert c.page()[1] == ["finish", "restore_stock"]
@@ -106,8 +105,8 @@ def test_a_plain_cut_finishes_to_v6(car, block):
   assert c.tap("finish") and c.held() == "v6" and not c.locked
 
 
-def test_v53_is_a_candidate_in_another_kits_journal(car):
-  # journals of V5.3's kit do not carry BEFORE. 0x30000 refused on the way to V6: V5.3 is still in it, stock and V6 are not
+def test_what_ran_is_a_candidate_in_another_kits_journal(car):
+  # journals of an older kit do not carry BEFORE. 0x30000 refused on the way to V6: what ran is still in it, stock and V6 are not
   c = car()
   c.eps.erases = {0x30000: ["locked"]}
   assert not c.start_v6()
@@ -123,7 +122,7 @@ def gate_stop(c, direction="update"):
   ctx = c.ctx()
   ctx.confirm = lambda s: False
   with pytest.raises(S.Abort):
-    S.run_flash(ctx, direction, **({"rom": "R"} if direction == "update" else {}))
+    S.run_flash(ctx, direction)
   assert not c.eps.tried and c.journal()["phase"] == "aborted before erase"
   c.eps.reset()                           # S3: the application is back
 
@@ -174,8 +173,8 @@ def test_a_lost_journal_closes_v6_whatever_is_written_over_it(car, text, then):
     S.check_running(c.ctx())
   elif then == "restore":
     gate_stop(c, "restore")
-  with pytest.raises(S.Abort, match="no V6 update"):
-    S.run_flash(c.ctx(), "update", rom="R")
+  with pytest.raises(S.Abort, match="no V6: "):
+    S.run_flash(c.ctx(), "update")
   assert not c.eps.tried and c.held() == "new"
 
 
@@ -184,12 +183,7 @@ def test_the_way_out_is_a_finished_restore_and_install(car):
   os.remove(c.d.store().journal_path)
   S.check_running(c.ctx())
   assert c.tap("restore_stock") and c.held() == "stock"
-  v6 = c.patches.pop()                    # Install writes the release offered to users: V5.3
-  (c.tmp_path / "patches" / "16.json").rename(c.tmp_path / "16.json")
-  assert c.tap("install") and c.held() == "new"
-  c.patches.append(v6)
-  (c.tmp_path / "16.json").rename(c.tmp_path / "patches" / "16.json")
-  assert c.start_v6() and c.held() == "v6"
+  assert c.tap("install") and c.held() == "v6"
 
 
 @pytest.mark.parametrize("text,ok", [("[]", True), ("{}", True), ("{", False), ('[{"block": "0x50000"}]', False)])
@@ -217,7 +211,7 @@ def test_a_resume_never_starts_v6(car):
   c.d.store().set_journal({**c.journal(), "target_sha256": c.sha["old"]})
   c.page()
   n = len(c.eps.tried)
-  with pytest.raises(S.Abort, match="no unfinished"):
+  with pytest.raises(S.Abort, match="nothing erased"):
     S.run_flash(c.ctx(), "update", resume=True)
   assert len(c.eps.tried) == n
 
@@ -226,7 +220,7 @@ def test_a_resume_never_starts_v6(car):
 
 @pytest.mark.parametrize("block,again", [(0x10000, False), (0x30000, True)])
 def test_a_refusal_that_was_cleared(car, block, again):
-  # half erased, then erased and written on the way back to V5.3: no mark is left. V5.3 installed anew has a good origin
+  # half erased, then erased and written on the way back to V5.3: no mark is left. older installed anew has a good origin
   c = car()
   c.eps.erases = {block: ["half", "ok"]}
   assert not c.start_v6()
@@ -375,7 +369,7 @@ def test_a_resume_keeps_the_names(car):
   assert set(c.journal()[V6R.ERASED]) >= {"0x10000", "0x40000", "0x50000"}
 
 
-# ------------------------------------------------------------------ a journal V5.3's kit put aside, and V6's read-back
+# ------------------------------------------------------------------ a journal an older kit put aside, and V6's read-back
 
 def foreign(c, n, j):
   with open(os.path.join(c.d.store().unit_dir, f"journal.foreign.{n}.json"), "w") as f:
@@ -520,7 +514,7 @@ def test_a_check_over_a_lost_journal(car, lost, held):
     assert locks[-1] is held
 
 
-JOURNALS = ("none", "broken", "V5.3 install", "V6 update", "V6 held")
+JOURNALS = ("none", "broken", "older install", "V6 update", "V6 held")
 
 
 @pytest.mark.parametrize("was", [False, True])
@@ -533,7 +527,7 @@ def test_an_unknown_image_is_always_locked(car, runs, kind, was):
   if kind == "V6 held":
     held_v6(c)
   up = {"direction": "update", "phase": "done", "source_sha256": c.sha["new"], "target_sha256": c.sha["v6"], V6R.BEFORE: c.sha["new"]}
-  j = {"none": None, "broken": "{", "V5.3 install": c.journal(), "V6 update": up, "V6 held": c.journal()}[kind]
+  j = {"none": None, "broken": "{", "older install": c.journal(), "V6 update": up, "V6 held": c.journal()}[kind]
   path = c.d.store().journal_path
   if j is None:
     os.remove(path)
@@ -554,8 +548,8 @@ def test_an_unknown_image_is_always_locked(car, runs, kind, was):
 @pytest.mark.parametrize("block", [0x10000, 0x30000, 0x40000, 0x50000])
 @pytest.mark.parametrize("how", ["locked", "half", *ODD])
 def test_every_journal_after_a_refusal_says_refused(car, monkeypatch, start, block, how):
-  """V5.3's kit reads {block: count} in "refused", and nothing else, to know that a whole unit is only to be released. So every
-  journal written from the refusal on has it, until the block took an erase or, for 0x10000, the unit runs stock or V5.3."""
+  """an older kit reads {block: count} in "refused", and nothing else, to know that a whole unit is only to be released. So every
+  journal written from the refusal on has it, until the block took an erase or, for 0x10000, the unit runs stock or an older release."""
   c = car(start)
   seen = []
   for name in ("set_journal", "keep_journal"):
@@ -598,37 +592,31 @@ def test_v6_last_and_only_among_equals():
   images, named = {"v53": (v53, 0x15), "v6": (v6, 0x16)}, ["v53", "v6"]
   pick = lambda got, refused, **kw: S.pick_image({**crc, **got}, images, named, refused, **kw)  # noqa: E731
   half_done = {a: 6, b: 6, g: 0xFF}
-  assert pick(half_done, {g[0]: 1}).sha == "v6"                              # V5.3's own order: fewest blocks erased
+  assert pick(half_done, {g[0]: 1}).sha == "v6"                              # the order without it: fewest blocks erased
   assert pick(half_done, {g[0]: 1}, last={"v6"}).sha == "v53"
-  assert pick(half_done, {g[0]: 1, a[0]: 1}, last={"v6"}).sha == "v6"        # V5.3 needs one refused block more
+  assert pick(half_done, {g[0]: 1, a[0]: 1}, last={"v6"}).sha == "v6"        # the other needs one refused block more
   assert pick(v6, {g[0]: 1, a[0]: 1}, last={"v6"}) == ("v6", [], 0)          # held whole
 
 
-def test_v6_stays_behind_a_release_openpilot_no_longer_drives(monkeypatch):
-  """V5.3's kit puts releases that openpilot still drives first among those a block points to. V6 is one, and still comes after them all."""
+def test_v6_is_never_guessed_where_another_release_fits():
+  """The journal lost what ran, and one block is left that several releases have: the lowest of those from before V6, never V6."""
   crc = dict.fromkeys(V.MEM_TABLE, 0)
   a, b, g = (0x10000, 0x20000), (0x40000, 0x50000), V.GUARD
-  gone, v53, v6 = {**crc, b: 11, g: 11}, {**crc, b: 11, g: 53}, {**crc, a: 6, b: 6, g: 6}
-  images = {"gone": (gone, 0x11), "later": ({**gone, g: 12}, 0x12), "v53": (v53, 0x15), "v6": (v6, 0x16)}      # one block, three releases
-  monkeypatch.setattr(S.R, "offered", lambda build, v6=False: build != 0x16 or v6)
-  assert not {0x11, 0x12} & {*A.BUILDS} and {0x15, 0x16} <= {*A.BUILDS, A.V6_BUILD}
+  images = {"later": ({**crc, b: 11, g: 12}, 0x12), "first": ({**crc, b: 11, g: 11}, 0x11), "v6": ({**crc, a: 6, b: 6, g: 6}, 0x16)}
   got = {**crc, b: 11, g: 0xFF}
-  pick = lambda images, last: S.pick_image(got, images, [None, "v6"], {}, last=last).sha  # noqa: E731
-  assert pick(images, {"v6"}) == "v53"                                       # their rule holds among the others
-  two = {k: images[k] for k in ("gone", "later", "v6")}
-  assert pick(two, {"v6"}) == "gone"
-  assert pick(two, frozenset()) == "v6"                                      # the planted error: without `last` V6 comes first
+  pick = lambda last: S.pick_image(got, images, [None, "v6"], {}, last=last).sha  # noqa: E731
+  assert pick({"v6"}) == "first"
+  assert pick(frozenset()) == "v6"                                           # the planted error: without `last` V6 comes first
 
 
 @pytest.mark.parametrize("shares", [False, True])
 def test_v6s_own_block_does_not_name_it(shares):
-  """The unit has V6's 0x10000, the journal lost what ran, and V6 is not released: V6 is not guessed from that block. The other side: a
-  block of its own among V5.3's three does name it."""
+  """The unit has V6's 0x10000, and the journal lost what ran: V6 is not guessed from that block. The other side: a
+  block of its own among an older release's three does name it."""
   crc = dict.fromkeys(V.MEM_TABLE, 0)
   a, b, g = (0x10000, 0x20000), (0x40000, 0x50000), V.GUARD
   images = {"own": (crc, -1), "v53": ({**crc, b: 53, g: 53}, 0x15), "v6": ({**crc, a: 6, b: 6, g: 6}, 0x16)}
   got = {**crc, a: 6, b: 6 if shares else 0xFF, g: 0xFF}
   pick = lambda refused: S.pick_image(got, images, ["own", None], refused, last={"v6"})  # noqa: E731
-  assert not S.R.offered(0x16)
   assert pick({}).sha == "own" and a in pick({}).changed                     # stock, and V6's block goes back too
   assert pick({a[0]: 1}).sha == ("v6" if shares else "own")                  # refused once: only V6 needs no erase of it

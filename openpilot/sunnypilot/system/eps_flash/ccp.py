@@ -10,7 +10,7 @@ after sh2a-eps-emu mazda/flash/tools/ccp_eps_backup.py and the restart rule of c
 goes through CcpReader.send, which refuses any other command code (READ_ONLY).
 
 Every session ends with a permanent DISCONNECT (disconnect()). The app keeps its connected bit (0xFFF80010 0x20) until
-DISCONNECT or power-off, and EPS firmware V5.3 hands steering back to stock while it is set (its SERVICE flag): without
+DISCONNECT or power-off, and V6 hands steering back to stock while it is set (its SERVICE flag): without
 it a backup leaves angle steering off for the rest of that ignition. In the app's slave (KSD5 FUN_00039dfa, case 7)
 DISCONNECT always clears 0x20; type 0 (temporary) sets 0x10, any other type stops DAQ and re-locks.
 
