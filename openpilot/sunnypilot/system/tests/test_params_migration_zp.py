@@ -10,6 +10,7 @@ import pytest
 
 from openpilot.common.params import Params, UnknownKeyName
 from openpilot.common.test import OpenpilotTestCase
+from openpilot.common.version import training_version, training_version_sp
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.source_auto import AUTO
 from openpilot.sunnypilot.system.params_migration_zp import E2E_ASSISTS, E2E_ASSISTS_MIGRATED, OLD_LANE_CENTER_READOUT, \
@@ -96,3 +97,28 @@ class TestSpeedLimitSourceFold(OpenpilotTestCase):
       params.put("SpeedLimitPolicy", int(kept), block=True)
       run_migration_zp(params)
       assert params.get("SpeedLimitPolicy") == kept
+
+
+class TestSunnypilotTrainingSeed(OpenpilotTestCase):
+  """hardwared blocks onroad until sunnypilot's guide is done: only a new install may see it."""
+
+  def test_existing_install_skips_the_guide(self):
+    params = Params()
+    params.put("CompletedTrainingVersion", training_version, block=True)
+    run_migration_zp(params)
+    assert params.get("CompletedTrainingVersionSP") == training_version_sp
+
+  def test_new_install_sees_it(self):
+    params = Params()
+    for stored in (None, "0"):
+      if stored is not None:
+        params.put("CompletedTrainingVersion", stored, block=True)
+      run_migration_zp(params)
+      assert params.get("CompletedTrainingVersionSP") is None
+
+  def test_a_guide_left_open_stays_open(self):
+    params = Params()
+    params.put("CompletedTrainingVersion", training_version, block=True)
+    params.put("CompletedTrainingVersionSP", "0", block=True)
+    run_migration_zp(params)
+    assert params.get("CompletedTrainingVersionSP") == "0"
