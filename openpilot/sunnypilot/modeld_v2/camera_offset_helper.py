@@ -23,7 +23,7 @@ class CameraOffsetHelper:
   def __init__(self):
     self.camera_offset = 0.0
     self.actual_camera_offset = 0.0
-    self._started = False
+    self._initialized = False
 
   @staticmethod
   def get_v_horizon(intrinsics, rpy_calib):
@@ -44,10 +44,6 @@ class CameraOffsetHelper:
 
   def set_offset(self, offset):
     self.camera_offset = offset
-    if not self._started:
-      # the first setting of a start: nothing has been seen through another to move away from
-      self._started = True
-      self.actual_camera_offset = offset
 
   def load_offset(self, params):
     offset = params.get("CameraOffset", return_default=True)
@@ -55,6 +51,9 @@ class CameraOffsetHelper:
       offset = 0.0
       params.put("CameraOffset", offset)
     self.set_offset(offset)
+    if not self._initialized:
+      self.actual_camera_offset = self.camera_offset
+      self._initialized = True
 
   def update(self, model_transform_main, model_transform_extra, sm, main_wide_camera, extra_wide_camera=True):
     self.actual_camera_offset = (0.9 * self.actual_camera_offset) + (0.1 * self.camera_offset)

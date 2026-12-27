@@ -26,7 +26,7 @@ class SunnylinkPairingDialog(PairingDialog):
 
   def __init__(self, sponsor_pairing: bool = False):
     PairingDialog.__init__(self)
-    self.params = Params()
+    self._params = Params()
     self._sponsor_pairing = sponsor_pairing
     self._is_paired_prev = ui_state.sunnylink_state.is_paired()
 
@@ -45,7 +45,7 @@ class SunnylinkPairingDialog(PairingDialog):
 
     if self._sponsor_pairing:
       try:
-        sl_dongle_id = self.params.get("SunnylinkDongleId") or UNREGISTERED_SUNNYLINK_DONGLE_ID
+        sl_dongle_id = self._params.get("SunnylinkDongleId") or UNREGISTERED_SUNNYLINK_DONGLE_ID
         token = SunnylinkApi(sl_dongle_id).get_token()
         inner_string = f"1|{sl_dongle_id}|{token}"
         payload_bytes = base64.b64encode(inner_string.encode('utf-8')).decode('utf-8')

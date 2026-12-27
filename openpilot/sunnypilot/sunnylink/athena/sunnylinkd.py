@@ -73,6 +73,7 @@ BLOCKED_PARAMS = {
   "RaceProbeResult",
   "RaceProbeSession",  # set, it holds the device offroad and pandad puts the panda in Mazda's probe mode
   "RaceProbeStatus",
+  "CompletedTrainingVersionSP",
   "GithubUsername",  # Could grant SSH access
   "GithubSshKeys",   # Direct SSH key injection
   "HasAcceptedTerms",
