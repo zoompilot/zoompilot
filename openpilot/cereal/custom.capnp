@@ -864,6 +864,13 @@ struct CarStateZP @0xc879af11c43cb400 {
   # Why the radar race's monitor (Mazda carstate update_race) says the race is lost, while it does: the PCM's
   # radar-cruise inhibit, its echo showing the radar's command, or a frozen echo. none otherwise and on other cars.
   raceLost @9 :RaceLost;
+  # The car's own front camera, on the brands whose carstate reads it (Mazda 0x440, opendbc CAM_LANEINFO), from its
+  # latest frame and logged only (zoomlink's lateral report). cameraFaultClass: 0 none, 1 a vehicle or EPS frame fault
+  # (follows the EPS's LKAS_FAULT), 2 a passing condition, 3 sun, glare or fog, 4 internal, 5 blocked, dark, blurred or
+  # out of focus, 7 any other.
+  # cameraViewMonitor: the camera's view monitor has tripped, which class 5 follows. Both 0 on every other car.
+  cameraFaultClass @10 :UInt8;
+  cameraViewMonitor @11 :Bool;
 
   struct CoastModel {
     # a known gear: the line below means something
