@@ -38,7 +38,7 @@ RADAR_ENDED = "radarEndedCruise"  # the radar ended cruise on its own (below): r
 PEDAL_CLEAR_S = 1.0            # no pedal this long before it, or the driver ended cruise
 MAX_SNAPSHOTS = 3
 RCT_FIELDS = ("gap_us", "holds", "hold_hits", "hold_misses", "hold_paused", "bus_errors", "read", "read_moves",
-              "read_phase", "cal_state", "cal_source")
+              "read_phase", "cal_state", "cal_source", "bus_open")
 SERVICES = ("can", "customReservedRawData0", "carState", "carStateSP", "carControl")
 REPORT_KEYS = ("m", "long_m", "faults", "fault_times", "git_commit", "git_branch", "start")
 

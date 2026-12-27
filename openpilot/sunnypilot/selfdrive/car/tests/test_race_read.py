@@ -10,7 +10,7 @@ from opendbc.car import structs
 from openpilot.sunnypilot.selfdrive.car import race_read
 from openpilot.sunnypilot.selfdrive.car.race_read import SEED_KEY, SILENT_FRAMES, STORE_KEY, RaceRead, seed_value
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeParams
-from openpilot.sunnypilot.system.race_probe.telemetry import (BASE, DRIVE, GUARD, KEEP, MAGIC, MORE, READ, RHYTHM, SHADOW, CAL_DONE as DONE,
+from openpilot.sunnypilot.system.race_probe.telemetry import (BASE, DRIVE, GUARD, KEEP, MAGIC, MORE, OPEN, READ, RHYTHM, SHADOW, CAL_DONE as DONE,
                                                              CAL_FAILED as FAILED,
                                                              CAL_NEEDED as NEEDED, CAL_SWEEP as SWEEP, READ_BURST as BURST,
                                                              READ_EVERY as EVERY, READ_NONE as NONE, READ_TIMED as TIMED, SRC_ECHO as ECHO,
@@ -279,6 +279,20 @@ def test_the_seed():
   assert seed_value({"kind": TIMED, "phase": 19999, "width": 8000}) == 19999 | ((TIMED | (0xFF << 8)) << 16)
 
 
+def test_a_wide_answer_is_handed_over_as_wide_as_it_was(reports):
+  # an open bus behind 0xFD (panda race_open.h): the panda holds for the middle and has to know how far off the read may be
+  tel = telemetry(DONE, MEASURED, TIMED, phase=3237, lo=1571, width=3333, seen=1, runs=1)
+  link = Link()
+  link.step(tel)
+  stored = link.params.get(STORE_KEY)
+  assert (stored["phase"], stored["width"]) == (3237, 3333)
+  assert Link(**{STORE_KEY: stored}).params.values[SEED_KEY] == 3237 | ((TIMED | (208 << 8)) << 16)   # 208 x 8 = 1664 us
+  # one that only agreed with the closer read in use says nothing of how close that is
+  link.step(telemetry(DONE, MEASURED, TIMED, phase=1600, lo=1571, width=3333, seen=1, runs=2))
+  stored = link.params.get(STORE_KEY)
+  assert (stored["phase"], stored["width"]) == (1600, 600)
+
+
 def test_a_stored_read_the_race_moved_is_dropped(reports):
   link = Link(**{STORE_KEY: KEPT})
   link.step(telemetry(NEEDED, SEED, TIMED, phase=16113))
@@ -386,6 +400,18 @@ def test_a_drive_reports_how_long_the_dash_leads_copy_trailed_the_radars_frame(r
   for n in range(race_read.DRIVE_EVERY // 100 + 1):
     link.step(*[telemetry(**racing, echoes=n * 50 + 50) + more()] * 100)
   assert all("shadow_sent" not in body for kind, body in reports if kind == "race_drive")
+
+
+def test_the_drive_reports_whether_the_bus_is_open_behind_0xfd(reports):
+  racing = dict(MEASURED_TEL, runs=1)
+  shadow = SHADOW.pack(1837, 830000, 60, 4, 2700, 1)
+  for sends, reported in ((OPEN.pack(0x80 | 38), 0x80 | 38), (OPEN.pack(0), 0), (b"", None)):   # the last: a firmware from before
+    reports.clear()
+    link = Link(RaceRead=dict(RECORD))
+    for n in range(race_read.DRIVE_EVERY // 100 + 1):
+      link.step(*[telemetry(**racing, echoes=n * 50 + 50) + more() + shadow + sends] * 100)
+    drive = [body for kind, body in reports if kind == "race_drive"]
+    assert drive and drive[-1].get("bus_open") == reported and drive[-1]["shadow_lost"] == 1
 
 
 def test_a_firmware_that_counts_nothing_reports_no_drive(reports):
