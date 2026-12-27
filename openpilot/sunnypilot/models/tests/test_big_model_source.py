@@ -14,7 +14,7 @@ MODEL = b'\x80\x05pkl'
 
 
 def model(tmp_path: Path, body: bytes) -> Path:
-  path = tmp_path / 'openpilot/selfdrive/modeld/models/big_driving_tinygrad.pkl'
+  path = tmp_path / 'openpilot/selfdrive/modeld/models/big_driving_tinygrad.safetensors'
   path.parent.mkdir(parents=True, exist_ok=True)
   path.write_bytes(body)
   return path
@@ -31,8 +31,8 @@ def test_a_pointer_is_not_compiled(tmp_path):
   from openpilot.selfdrive.modeld import helpers
   path = model(tmp_path, POINTER)
   for size in ('1344x760', '1928x1208'):
-    (path.parent / f'big_driving_warp_{size}_tinygrad.pkl').write_bytes(b'w')
-  with mock.patch.object(helpers, 'MODELS_DIR', path.parent), mock.patch.object(helpers, 'modeld_pkl_path', lambda chestnut: path):
+    (path.parent / f'big_driving_warp_{size}_tinygrad.safetensors').write_bytes(b'w')
+  with mock.patch.object(helpers, 'MODELS_DIR', path.parent), mock.patch.object(helpers, 'model_path', lambda name, chestnut=False: path):
     assert not helpers.chestnut_compiled()
     path.write_bytes(MODEL)
     assert helpers.chestnut_compiled()
