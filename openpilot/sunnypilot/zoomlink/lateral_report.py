@@ -17,12 +17,16 @@ curvature and the curvature the car made (controlsState), each times vEgo square
   torque limit) of EPISODE_MIN_S or more, a gap under EPISODE_GAP_S joining two: when, how long, the speed, the worst
   error with the demand and delivery at it, every flag seen (FLAGS), the driver's largest torque, and how it ended
   (clear, driver, off, or the fault that ended it); episode_count counts them all
+- camera_faults: the first MAX_EPISODES onsets of the car's own camera's fault class (carStateSP.zoompilot
+  cameraFaultClass: 1 vehicle or EPS frame fault, 3 sun, glare or fog, 4 internal, 5 view blocked or dark): when, the
+  class, how long (null: still there at the end of the drive), the speed, whether openpilot steered, and for how long the
+  camera's view flag had been on; a change of class is an end and an onset. camera_fault_counts: {class: onsets}, all of
+  them. Both are left out of a drive without one, and of every log from before the field
 - mode: carParams.steerControlType (angle on the angle EPS firmware)
 - bins: the edges and the cell layout above, so the server labels and sums cells by them
 """
 from bisect import bisect_right
 
-from openpilot.sunnypilot.zoomlink.angle_report import is_angle
 from openpilot.sunnypilot.zoomlink.feature import Feature
 
 SPEED_EDGES_KPH = (20, 40, 60, 80, 100)
@@ -35,7 +39,7 @@ EPISODE_GAP_S = 0.5
 EPISODE_MIN_S = 0.3
 MAX_EPISODES = 100
 SATURATED_ALERT = "steerSaturated/"
-# carStateSP.zoompilot.angleEps flags, in this order: read on the angle EPS only
+# carStateSP.zoompilot.angleEps flags, in this order: never set on a torque EPS
 FLAGS = ("limit", "dsat", "clip", "tclamp", "assist", "oppose")
 NO_FLAGS = (False,) * len(FLAGS)
 
@@ -57,21 +61,45 @@ class Lateral(Feature):
     self.ep: dict | None = None
     self.episodes: list[dict] = []
     self.episode_count = 0
+    self.camera_class = 0
+    self.camera_fault: dict = {}                  # the latest onset's entry, which its end completes
+    self.camera_fault_at = 0.
+    self.camera_view_since: float | None = None   # when the camera's view flag came on, None while off
+    self.camera_faults: list[dict] = []
+    self.camera_fault_counts: dict[str, int] = {}
 
   def claim(self, cp) -> bool:
     if not self.detect(cp):
       return False
     self.mode = str(cp.steerControlType)
-    if not is_angle(cp):
-      self.SERVICES = ("controlsState",)   # a torque EPS has no angleEps flags
     return True
 
   def on_msg(self, e, at: float) -> None:
     if e.which() == "controlsState":
       self._sample(e.controlsState, at)
     else:
-      a = e.carStateSP.zoompilot.angleEps
+      zp = e.carStateSP.zoompilot
+      self._camera(zp.cameraFaultClass, zp.cameraViewMonitor, at)
+      a = zp.angleEps   # all False on a torque EPS
       self.flags = (a.atLimit, a.dSat, a.stockClip, a.targetClamp, a.driverAssist, a.driverOppose)
+
+  def _camera(self, fault_class: int, view: bool, at: float) -> None:
+    if not view:
+      self.camera_view_since = None
+    elif self.camera_view_since is None:
+      self.camera_view_since = at
+    if fault_class == self.camera_class:
+      return
+    if self.camera_class:
+      self.camera_fault["dur"] = round(at - self.camera_fault_at, 1)
+    self.camera_class, self.camera_fault_at = fault_class, at
+    if fault_class:
+      n = str(fault_class)
+      self.camera_fault_counts[n] = self.camera_fault_counts.get(n, 0) + 1
+      self.camera_fault = {"t": round(at, 1), "class": fault_class, "dur": None, "kph": round(self.drive.v * 3.6),
+                           "lat": self.drive.lat_active, "view_s": round(at - self.camera_view_since, 1) if view else 0.}
+      if len(self.camera_faults) < MAX_EPISODES:
+        self.camera_faults.append(self.camera_fault)
 
   def _sample(self, cs, at: float) -> None:
     d = self.drive
@@ -123,9 +151,10 @@ class Lateral(Feature):
   def summary(self) -> dict:
     self._end("open")
     times = [round(sum(c[i] for c in self.cells.values()), 1) for i in range(len(CELL_TIMES))]
+    camera = {"camera_faults": self.camera_faults, "camera_fault_counts": self.camera_fault_counts} if self.camera_faults else {}
     return {"lateral": {"mode": self.mode, **dict(zip(CELL_TIMES, times, strict=True)), "bins": BINS,
                         "cells": {k: [round(x, 1) for x in c] for k, c in sorted(self.cells.items())},
-                        "episodes": self.episodes, "episode_count": self.episode_count}}
+                        "episodes": self.episodes, "episode_count": self.episode_count, **camera}}
 
   def report(self, s: dict, onroad) -> dict:
     return s["lateral"]

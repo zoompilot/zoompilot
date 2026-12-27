@@ -671,6 +671,70 @@ def test_a_lateral_drive_reports_steering_against_its_limits(roots):
   assert rep["body"]["episode_count"] == 1 and rep["body"]["lat_m"] == 118 and rep["body"]["cells"] == lat["cells"]
 
 
+def camera_qlog(seg_dir, seconds, camera, lat_active=lambda t: True, angle=False):
+  """A Mazda at 5 m/s with its messages at the qlog's 10 Hz. camera(t): the camera's (fault class, view flag)."""
+  from openpilot.cereal import messaging
+  t0 = 10**12
+  cp = messaging.new_message("carParams")
+  cp.carParams.brand = "mazda"
+  if angle:
+    from opendbc.car.mazda.values import MazdaFlags
+    cp.carParams.steerControlType, cp.carParams.flags = "angle", int(MazdaFlags.ANGLE_EPS)
+  msgs = [(t0, cp)]
+  for i in range(seconds * 10):
+    t = t0 + i * 100_000_000
+    cc = messaging.new_message("carControl")
+    cc.carControl.latActive = lat_active(i / 10)
+    cs = messaging.new_message("carState")
+    cs.carState.vEgo = 5.
+    sp = messaging.new_message("carStateSP")
+    sp.carStateSP.zoompilot.cameraFaultClass, sp.carStateSP.zoompilot.cameraViewMonitor = camera(i / 10)
+    msgs += [(t, cc), (t, cs), (t, sp), (t, messaging.new_message("controlsState"))]
+  write_qlog(seg_dir, msgs)
+
+
+@pytest.mark.parametrize("angle", [False, True])
+def test_a_lateral_drive_lists_the_camera_faults(roots, angle):
+  """Can't see (5) for 10 s, 31 s into the view flag; sun (3) that turns into an internal fault (4) with openpilot
+  not steering; and that one still there at the end of the drive."""
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "00000037--abcdef0123"
+  segment(roots, route, 0)
+  camera_qlog(roots / f"{route}--0", 70, lambda t: (5 if 41 <= t < 51 else 3 if 60 <= t < 62 else 4 if t >= 62 else 0, 10 <= t < 51),
+              lat_active=lambda t: t < 60, angle=angle)
+  assert drive_summary.step(10)
+  want = [{"t": 41.0, "class": 5, "dur": 10.0, "kph": 18, "lat": True, "view_s": 31.0},
+          {"t": 60.0, "class": 3, "dur": 2.0, "kph": 18, "lat": False, "view_s": 0.0},
+          {"t": 62.0, "class": 4, "dur": None, "kph": 18, "lat": False, "view_s": 0.0}]
+  [rep] = reports("lateral")
+  for lat in (drive_summary.load(route)["lateral"], rep["body"]):
+    assert lat["camera_faults"] == want and lat["camera_fault_counts"] == {"3": 1, "4": 1, "5": 1}
+  assert not rep["body"]["episodes"]
+
+
+def test_a_drive_without_camera_faults_adds_nothing_to_its_report(roots):
+  """The view flag alone, on at every start, is no fault."""
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "00000038--abcdef0123"
+  segment(roots, route, 0)
+  camera_qlog(roots / f"{route}--0", 5, lambda t: (0, t < 2))
+  assert drive_summary.step(10)
+  [rep] = reports("lateral")
+  assert not [k for k in rep["body"] if k.startswith("camera")]
+
+
+def test_the_camera_fault_list_is_capped_and_the_counts_are_not(roots, monkeypatch):
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  monkeypatch.setattr(drive_summary.lateral_report, "MAX_EPISODES", 2)
+  route = "00000039--abcdef0123"
+  segment(roots, route, 0)
+  camera_qlog(roots / f"{route}--0", 8, lambda t: (3 if int(t) % 2 else 0, False))
+  assert drive_summary.step(10)
+  [rep] = reports("lateral")
+  assert [(f["t"], f["dur"]) for f in rep["body"]["camera_faults"]] == [(1.0, 1.0), (3.0, 1.0)]
+  assert rep["body"]["camera_fault_counts"] == {"3": 4}
+
+
 def bookmark_qlog(seg_dir, t0, wall_s, bookmarks):
   """initData with the clock at wall_s (0: not set), a selfdriveState, and this many userBookmarks, 1 s apart."""
   from openpilot.cereal import messaging
