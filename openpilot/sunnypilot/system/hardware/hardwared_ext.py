@@ -17,6 +17,12 @@ from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import StockEcuHandBa
 ACCELERATOR_OFF_WAIT_T = 25.0 + 5.0
 
 
+def is_engaged(sm) -> bool:
+  """IsEngaged: openpilot or MADS enabled, each only while its message is alive. MADS paused counts, as in the UI's engaged."""
+  return bool((sm.alive['selfdriveState'] and sm['selfdriveState'].enabled) or
+              (sm.alive['selfdriveStateSP'] and sm['selfdriveStateSP'].mads.enabled))
+
+
 class HardwaredExt:
   """zoompilot's hooks into hardwared's hardware_thread, one object so hardwared.py carries one-line call sites.
 
