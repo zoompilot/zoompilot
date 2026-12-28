@@ -24,6 +24,7 @@ PANEL_MARGIN = 50
 # Colors
 SIDEBAR_COLOR = rl.BLACK
 PANEL_COLOR = rl.Color(41, 41, 41, 255)
+PANEL_FRAME = 40  # the black around the panel, past its rounded corners
 CLOSE_BTN_COLOR = rl.Color(41, 41, 41, 255)
 CLOSE_BTN_PRESSED = rl.Color(59, 59, 59, 255)
 TEXT_NORMAL = rl.Color(128, 128, 128, 255)
@@ -136,6 +137,12 @@ class SettingsLayout(Widget):
       y += NAV_BTN_HEIGHT
 
   def _draw_current_panel(self, rect: rl.Rectangle):
+    # zoompilot: only the edges, as the panel covers the rest (MainLayout does not clear the screen for settings)
+    for edge in (rl.Rectangle(rect.x, rect.y, rect.width, PANEL_FRAME),
+                 rl.Rectangle(rect.x, rect.y + rect.height - PANEL_FRAME, rect.width, PANEL_FRAME),
+                 rl.Rectangle(rect.x, rect.y, PANEL_FRAME, rect.height),
+                 rl.Rectangle(rect.x + rect.width - PANEL_FRAME, rect.y, PANEL_FRAME, rect.height)):
+      rl.draw_rectangle_rec(edge, rl.BLACK)
     rl.draw_rectangle_rounded(
       rl.Rectangle(rect.x + 10, rect.y + 10, rect.width - 20, rect.height - 20), 0.04, 30, PANEL_COLOR
     )

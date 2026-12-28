@@ -80,7 +80,11 @@ jobs:
       - name: tizi onroad and settings UI
         env:
           RAYLIB_BACKEND: headless
-        run: uv run --with pytest pytest -q -p no:cacheprovider openpilot/selfdrive/ui/sunnypilot/tests/test_tizi_settings.py
+        run: |
+          failed=0
+          uv run --with pytest pytest -q -p no:cacheprovider openpilot/selfdrive/ui/sunnypilot/tests/test_tizi_settings.py || failed=1
+          uv run --with pytest pytest -q -p no:cacheprovider openpilot/selfdrive/ui/sunnypilot/tests/test_tizi_menu_fps.py || failed=1
+          exit "$failed"
       - name: controls regressions
         env:
           RAYLIB_BACKEND: headless

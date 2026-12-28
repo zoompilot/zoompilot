@@ -24,12 +24,15 @@ class LineSeparator(Widget):
 
 
 class Scroller(Widget):
-  def __init__(self, items: Sequence[Widget], spacing: int = ITEM_SPACING, line_separator: bool = False, pad_end: bool = True):
+  def __init__(self, items: Sequence[Widget], spacing: int = ITEM_SPACING, line_separator: bool = False, pad_end: bool = True,
+               skip_hidden: bool = False):
     super().__init__()
     self._items: list[Widget] = []
     self._spacing = spacing
     self._line_separator = LineSeparator() if line_separator else None
     self._pad_end = pad_end
+    # zoompilot: leave out the rows scrolled out of view, for long lists of rows whose height never changes on its own
+    self._skip_hidden = skip_hidden
 
     self.scroll_panel = GuiScrollPanel()
 
@@ -74,6 +77,9 @@ class Scroller(Widget):
       # Update item state
       item.set_position(x, y)
       item.set_parent_rect(self._rect)
+      hidden = y + item.rect.height <= self._rect.y or y >= self._rect.y + self._rect.height
+      if self._skip_hidden and hidden and not item.is_pressed:  # a pressed one still has to see its release
+        continue
       item.render()
 
     rl.end_scissor_mode()
