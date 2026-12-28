@@ -9,7 +9,6 @@ The Vehicle panel's live values: a grid four tiles wide, the tire card over the 
 import raylib_nb as rl
 
 from openpilot.selfdrive.ui.sunnypilot.vehicle_page import TileStyle, TireCard, TireStyle, ValueTile, VehicleInfo
-from openpilot.system.ui.lib.application import FontWeight, TextAlignmentVertical
 from openpilot.system.ui.sunnypilot.lib.styles import style
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import gui_label
@@ -22,7 +21,7 @@ MESSAGE_H = 110
 CARD_BG = rl.Color(30, 30, 30, 255)   # Trips' cards
 CARD_ROUNDNESS, TILE_ROUNDNESS = 0.08, 0.17
 TIRES = TireStyle(car_top=36, car_height=312, gap=122, width=220, number=88, unit=40, temp=40, temp_gap=20, note=36, note_baseline=414)
-TILE = TileStyle(pad_x=32, pad_y=32, roundness=TILE_ROUNDNESS, background=CARD_BG, label=36, value=76, unit=38)
+TILE = TileStyle(pad=32, roundness=TILE_ROUNDNESS, background=CARD_BG, label=36, value=76, unit=38)
 
 
 class LiveValues(Widget):
@@ -70,8 +69,7 @@ class LiveValues(Widget):
   def _render(self, rect: rl.Rectangle):
     x, y, width = rect.x + MARGIN_X, rect.y + MARGIN_Y, rect.width - 2 * MARGIN_X
     if self._info.message:
-      gui_label(rl.Rectangle(x, rect.y, width, rect.height), self._info.message, style.ITEM_DESC_FONT_SIZE, style.ITEM_DESC_TEXT_COLOR,
-                FontWeight.NORMAL, alignment_vertical=TextAlignmentVertical.MIDDLE)
+      gui_label(rl.Rectangle(x, rect.y, width, rect.height), self._info.message, style.ITEM_DESC_FONT_SIZE, style.ITEM_DESC_TEXT_COLOR)
       return
 
     tile_w = (width - (COLUMNS - 1) * GAP) / COLUMNS

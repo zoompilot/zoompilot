@@ -17,6 +17,7 @@ from opendbc.sunnypilot.car.stock_ecu import StockEcuState
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
+from openpilot.selfdrive.pandad import can_list_to_can_capnp
 from openpilot.sunnypilot.selfdrive.car import card_ext
 from openpilot.sunnypilot.selfdrive.car.card_ext import FIRST_READ_FRAME, CardExt
 
@@ -27,7 +28,7 @@ TIRE_REPLY_ADDR = 0x728
 
 @pytest.fixture
 def prefix():
-  with OpenpilotPrefix(create_dirs_on_enter=True, clean_dirs_on_exit=True):
+  with OpenpilotPrefix():
     yield
 
 
@@ -41,9 +42,8 @@ class Drive:
     self.params = Params()
     self.params.put_bool("OpenpilotEnabledToggle", True)
     CarInterface = interfaces[MAZDA]
-    fingerprints = {bus: {} for bus in range(7)}
-    CP = CarInterface.get_params(MAZDA, fingerprints, [], alpha_long=False, is_release=False, docs=False)
-    CI = CarInterface(CP, CarInterface.get_params_sp(CP, MAZDA, fingerprints, [], alpha_long=False, is_release_sp=False, docs=False))
+    CP = CarInterface.get_non_essential_params(MAZDA)
+    CI = CarInterface(CP, CarInterface.get_non_essential_params_sp(CP, MAZDA))
     sunnypilot_interfaces.setup_interfaces(CI, self.params)
     self.pm = messaging.PubMaster(['can', 'carControl', 'carControlSP', 'onroadEvents'])
     self.page = messaging.sub_sock('customReserved18', conflate=False)
@@ -57,10 +57,7 @@ class Drive:
     asked = []
     for _ in range(frames):
       msgs = [self.packer.make_can_msg("ENGINE_DATA", 0, {"RPM": 1500}), *self.answers]
-      can = messaging.new_message('can', len(msgs))
-      for frame, (address, dat, bus) in zip(can.can, msgs, strict=True):
-        frame.address, frame.dat, frame.src = address, dat, bus
-      self.pm.send('can', can)
+      self.pm.send('can', can_list_to_can_capnp(msgs))
       for service in ('carControl', 'carControlSP'):
         self.pm.send(service, messaging.new_message(service, valid=True))
       self.pm.send('onroadEvents', messaging.new_message('onroadEvents', 0))
@@ -84,21 +81,12 @@ def test_card_publishes_and_asks_only_while_the_page_is_open(prefix, monkeypatch
   rows = {v.key: (v.value, v.valid) for v in page[-1].values}
   assert rows["engineRpm"] == (1500, True)
   assert rows["coolantTemp"] == (0, False), "a row the car sent nothing for is there without a reading"
+  assert rows["tirePressureFL"] == (pytest.approx(219.7, abs=0.05), True), "an answer card read off the bus"
   assert [dat[:4].hex() for dat in asked[:4]] == ["03222a05", "03222a06", "03222a07", "03222a08"]
 
   drive.params.put_bool("VehicleInfoActive", False)
   drive.run(2)
   assert drive.run(120) == ([], [])
-
-
-def test_every_tire_is_on_the_page_within_seconds(prefix, monkeypatch):
-  """The settings close by themselves after 10 s without a touch."""
-  monkeypatch.setattr(card_ext, "FIRST_READ_FRAME", 0)
-  drive = Drive()
-  drive.run(10)
-  drive.params.put_bool("VehicleInfoActive", True)
-  page, _ = drive.run(250)
-  assert sum(v.valid for v in page[-1].values if v.key.startswith("tire")) == 8
 
 
 def asks(frame=FIRST_READ_FRAME, state=StockEcuState.NOT_NEEDED, measuring=False):

@@ -16,7 +16,7 @@ from openpilot.system.ui.widgets.scroller import ITEM_SPACING, NavScroller
 
 SCREEN_W, SCREEN_H = 536 - 2 * ITEM_SPACING, 240
 TIRES = TireStyle(car_top=14, car_height=172, gap=82, width=166, number=56, unit=25, temp=24, temp_gap=12, note=21, note_baseline=215)
-TILE = TileStyle(pad_x=28, pad_y=28, roundness=0.4, background=rl.Color(255, 255, 255, 38), label=28, value=56, unit=26)
+TILE = TileStyle(pad=28, roundness=0.4, background=rl.Color(255, 255, 255, 38), label=28, value=56, unit=26)
 TILE_W, TILE_H = 240, 180
 
 

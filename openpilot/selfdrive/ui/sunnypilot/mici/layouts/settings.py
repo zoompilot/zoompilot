@@ -73,9 +73,9 @@ class SettingsLayoutSP(OP.SettingsLayout):
       panel = panel_cls()
       btn = SettingsBigButton(label, "", icon)
       btn.set_click_callback(lambda p=panel: gui_app.push_widget(p))
+      if panel_cls is VehicleLayoutMici:   # for a car that sends something to show
+        btn.set_visible(lambda: bool(ui_state.vehicle_info))
       sp_buttons.append(btn)
-    # the vehicle page is for a car that sends something to show
-    sp_buttons[-1].set_visible(lambda: bool(ui_state.vehicle_info))
 
     sunnylink_panel = SunnylinkLayoutMici()
     sunnylink_btn = SunnylinkBigButton(tr("sunnylink"), "", gui_app.texture("../../sunnypilot/selfdrive/assets/icons_mici/sunnylink.png", 76, 44))

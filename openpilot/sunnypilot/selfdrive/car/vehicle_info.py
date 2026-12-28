@@ -15,19 +15,20 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import DT_CTRL
 
 SERVICE = "customReserved18"
+ACTIVE_PARAM = "VehicleInfoActive"
 PUBLISH_FRAMES = int(0.5 / DT_CTRL)
 
 
 class VehicleInfoPublisher:
   def __init__(self, CI, params: Params) -> None:
     self.params = params
-    self.info = VehicleInfo(CI.CP, CI.CP_SP, CI.can_parsers)
+    self.info = VehicleInfo(CI.CP, CI.can_parsers)
     self.pm = messaging.PubMaster([SERVICE])
     self.active = False
     self.frame = 0
 
   def update_params(self) -> None:
-    self.active = self.params.get_bool("VehicleInfoActive")
+    self.active = self.params.get_bool(ACTIVE_PARAM)
 
   def update(self, can_packets: list[tuple[int, list[CanData]]]) -> None:
     if not self.active:

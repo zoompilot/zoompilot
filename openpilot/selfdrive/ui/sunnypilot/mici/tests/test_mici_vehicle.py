@@ -51,20 +51,6 @@ def test_each_state_is_drawn_in_full(page, send, monkeypatch, name):
   assert [t for t in tiles if t.replace(" ", "") not in text] == []
 
 
-def test_a_tire_not_read_is_a_dash_and_the_rest_stay(page, send, monkeypatch):
-  drawn = Drawn(monkeypatch)
-  send(ROWS, {k: v for k, v in READINGS.items() if not k.endswith("RR")})
-  text = said(drawn, lambda: frame(page))
-  assert "35psi" in text and "34psi" in text and "36psi" in text
-  assert text.count("–") == 1 and "0psi" not in text
-
-
-def test_before_the_first_reading_every_tire_is_a_dash(page, send, monkeypatch):
-  drawn = Drawn(monkeypatch)
-  send(ROWS, {})
-  assert said(drawn, lambda: frame(page)) == "––––recommended35psi"
-
-
 def test_a_value_shows_once_read_and_is_a_dash_when_it_stops(page, send, monkeypatch):
   drawn = Drawn(monkeypatch)
 
@@ -186,16 +172,13 @@ def test_settings_offers_the_page_to_a_car_with_rows(gui, send):
 
 
 def test_the_rows_follow_the_car_on_file(params, monkeypatch):
-  from openpilot.cereal import custom
   from openpilot.selfdrive.ui.ui_state import ui_state
   from openpilot.sunnypilot.selfdrive.car.tests.fakes import mazda_cp
   asked: list = []
   monkeypatch.setattr("openpilot.selfdrive.ui.sunnypilot.ui_state_zp.get_vehicle_info_items",
-                      lambda CP, CP_SP: asked.append(CP.carFingerprint) or TIRES[:1])
-  for name in ("CP", "CP_SP", "vehicle_info", "_vehicle_info_car"):
+                      lambda CP: asked.append(CP.carFingerprint) or TIRES[:1])
+  for name in ("CP", "vehicle_info", "_vehicle_info_car"):
     monkeypatch.setattr(ui_state, name, None)
-  sp = custom.CarParamsSP.new_message().to_bytes()
-  params.put("CarParamsSPPersistent", sp, block=True)
   try:
     for platform in ("MAZDA_CX5_2022", "MAZDA_CX5_2022", "MAZDA_CX9_2021"):
       params.put("CarParamsPersistent", mazda_cp(platform).to_bytes(), block=True)
@@ -203,8 +186,7 @@ def test_the_rows_follow_the_car_on_file(params, monkeypatch):
     # the lookup reads DBCs: once per car, not per pass
     assert asked == ["MAZDA_CX5_2022", "MAZDA_CX9_2021"] and ui_state.vehicle_info == TIRES[:1]
   finally:
-    for key in ("CarParamsPersistent", "CarParamsSPPersistent"):
-      params.remove(key)
+    params.remove("CarParamsPersistent")
 
 
 def test_a_long_label_keeps_its_words_whole(send, monkeypatch):

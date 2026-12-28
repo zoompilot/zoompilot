@@ -12,20 +12,19 @@ from types import SimpleNamespace
 
 import pytest
 
-from opendbc.sunnypilot.car.vehicle_info import ItemGroup, Unit, VehicleInfoItem
+from opendbc.sunnypilot.car.vehicle_info import PSI, Unit, VehicleInfoItem
 
-PSI = 6.894757
 WHEELS = ("FL", "FR", "RL", "RR")
 
 
-def row(key, label, unit, group=ItemGroup.powertrain, **fields):
-  return VehicleInfoItem(key, label, group, unit, -1e9, 1e9, **fields)
+def row(key, label, unit, **fields):
+  return VehicleInfoItem(key, label, unit, -1e9, 1e9, **fields)
 
 
-TIRES = [row(f"tirePressure{w}", f"{w} pressure", Unit.kpa, ItemGroup.tires, reference=35 * PSI) for w in WHEELS]
-TIRE_TEMPS = [row(f"tireTemp{w}", f"{w} temperature", Unit.celsius, ItemGroup.tires) for w in WHEELS]
+TIRES = [row(f"tirePressure{w}", f"{w} pressure", Unit.kpa, reference=35 * PSI) for w in WHEELS]
+TIRE_TEMPS = [row(f"tireTemp{w}", f"{w} temperature", Unit.celsius) for w in WHEELS]
 TILES = [
-  row("coolantTemp", "Coolant", Unit.celsius, ItemGroup.temperatures),
+  row("coolantTemp", "Coolant", Unit.celsius),
   row("gear", "Gear", Unit.gear, states={0: "P/N", 6: "6"}),
   row("odometer", "Odometer", Unit.km),
 ]

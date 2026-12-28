@@ -12,17 +12,16 @@ from dataclasses import dataclass
 
 import raylib_nb as rl
 
-from opendbc.sunnypilot.car.vehicle_info import ItemGroup, Unit, VehicleInfoItem
+from opendbc.sunnypilot.car.vehicle_info import PSI, Unit, VehicleInfoItem
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.selfdrive.car.vehicle_info import ACTIVE_PARAM, SERVICE
 from openpilot.system.ui.lib.application import FONT_SCALE, FontWeight, gui_app
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import UnifiedLabel
 
-ACTIVE_PARAM = "VehicleInfoActive"
-SERVICE = "customReserved18"
 DASH = "–"
 WHEELS = ("FL", "FR", "RL", "RR")
 
@@ -44,7 +43,7 @@ def display_value(item: VehicleInfoItem, value: float, metric: bool) -> tuple[st
   if item.states:
     return tr(item.states.get(int(value), str(int(value)))), unit
   if item.unit == Unit.kpa:
-    value, unit = (value, "kPa") if metric else (value * 0.1450377, "psi")
+    value, unit = (value, "kPa") if metric else (value / PSI, "psi")
   elif item.unit == Unit.celsius:
     value, unit = (value, "°C") if metric else (value * 1.8 + 32, "°F")
   elif item.unit == Unit.km:
@@ -92,7 +91,7 @@ class VehicleInfo:
 
   @property
   def tiles(self) -> list[VehicleInfoItem]:
-    return [i for i in self.items if i.group != ItemGroup.tires]
+    return [i for i in self.items if not i.key.startswith("tire")]
 
   @property
   def shown_tiles(self) -> list[VehicleInfoItem]:
@@ -192,7 +191,6 @@ class TireCard(Widget):
     self._version = self._info.version
     s, medium = self._style, gui_app.font(FontWeight.MEDIUM)
     items = {i.key: i for i in self._info.items}
-    recommended: list[str] = []
     for n, wheel in enumerate(WHEELS):
       pressure, temp = items.get(f"tirePressure{wheel}"), items.get(f"tireTemp{wheel}")
       text, unit = self._info.text(pressure) if pressure else (DASH, "")
@@ -201,12 +199,12 @@ class TireCard(Widget):
       # the pressure's dash says it for both
       text = "" if text.startswith(DASH + " ") else text
       self._temps[n] = (text, measure_text_cached(medium, text, s.temp).x)
-      if pressure and pressure.reference:
-        # a placard's kPa are in tens: 35 psi is 240
-        reference = round(pressure.reference, -1) if ui_state.is_metric else pressure.reference
-        recommended.append(" ".join(display_value(pressure, reference, ui_state.is_metric)))
     self._has_temps = any(k.startswith("tireTemp") for k in items)
-    note = label(tr("Recommended {}")).format(" / ".join(dict.fromkeys(recommended))) if recommended else ""
+    asked, note = next((i for i in self._info.items if i.reference), None), ""
+    if asked:
+      # a placard's kPa are in tens: 35 psi is 240
+      reference = round(asked.reference, -1) if ui_state.is_metric else asked.reference
+      note = label(tr("Recommended {}")).format(" ".join(display_value(asked, reference, ui_state.is_metric)))
     self._note = (note, measure_text_cached(medium, note, s.note).x)
 
   def _render(self, rect: rl.Rectangle):
@@ -232,8 +230,7 @@ class TireCard(Widget):
 
 @dataclass(frozen=True)
 class TileStyle:
-  pad_x: int
-  pad_y: int
+  pad: int
   roundness: float
   background: rl.Color
   label: int
@@ -256,7 +253,7 @@ class ValueTile(Widget):
     super()._update_state()
     if self._version != self._info.version:
       self._version = self._info.version
-      width = self._rect.width - 2 * self._style.pad_x
+      width = self._rect.width - 2 * self._style.pad
       self._value.set(*self._info.text(self.item), self._style.value, self._style.unit, width)
       # a label wraps between words, never inside one
       longest = max(measure_text_cached(gui_app.font(FontWeight.MEDIUM), w, self._style.label).x for w in self._label.text.split())
@@ -265,7 +262,7 @@ class ValueTile(Widget):
   def _render(self, rect: rl.Rectangle):
     s = self._style
     rl.draw_rectangle_rounded(rect, s.roundness, 10, s.background)
-    x, width = rect.x + s.pad_x, rect.width - 2 * s.pad_x
+    x, width = rect.x + s.pad, rect.width - 2 * s.pad
     # the label's capitals sit as far from the top as the number does from the bottom
-    self._label.render(rl.Rectangle(x, rect.y + s.pad_y - 0.26 * s.label * FONT_SCALE, width, rect.height / 2))
-    self._value.draw(x, rect.y + rect.height - s.pad_y)
+    self._label.render(rl.Rectangle(x, rect.y + s.pad - 0.26 * s.label * FONT_SCALE, width, rect.height / 2))
+    self._value.draw(x, rect.y + rect.height - s.pad)

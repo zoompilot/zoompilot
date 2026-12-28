@@ -16,6 +16,7 @@ from opendbc.sunnypilot.car.vehicle_info import VehicleInfoItem, get_vehicle_inf
 from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.demand import needs_icbm
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.icbm_latch import icbm_active
+from openpilot.sunnypilot.selfdrive.car.vehicle_info import SERVICE as VEHICLE_INFO_SERVICE
 from openpilot.selfdrive.ui.sunnypilot.onroad.lead_shown import LeadShown
 
 
@@ -58,6 +59,7 @@ class UIStateZP:
     # the vehicle page's rows for the car on file; empty hides the page
     self.vehicle_info: list[VehicleInfoItem] = []
     self._vehicle_info_car: str | None = None
+    self.sm_services_ext.append(VEHICLE_INFO_SERVICE)
 
   def update(self) -> None:
     # read where sm is updated, so the params thread never touches a message
@@ -81,9 +83,9 @@ class UIStateZP:
     # usb_unknown decision; recognising it late still clears "unknown"
     if (view := self.jetlink_view) is not None and view.present and self.usb_unknown:
       self.usb_unknown = False
-    if self.CP is not None and self.CP_SP is not None and self.CP.carFingerprint != self._vehicle_info_car:
+    if self.CP is not None and self.CP.carFingerprint != self._vehicle_info_car:
       self._vehicle_info_car = self.CP.carFingerprint
-      self.vehicle_info = get_vehicle_info_items(self.CP, self.CP_SP)
+      self.vehicle_info = get_vehicle_info_items(self.CP)
     # here rather than per frame: it reads the model slots and, on a list refetch, the lists
     from openpilot.selfdrive.ui.sunnypilot.home_model import carrying_short_name
     self.home_model_name = carrying_short_name() if self.params.get_bool("HomeShowActiveModel") else None
