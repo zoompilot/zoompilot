@@ -6,6 +6,8 @@ name: zoompilot tests
 # envelope to the panda's. And the suites that touch jetlink (the jetlink_repo submodule): its
 # adapter, the hooks in hardwared, selfdrived, manager and the model manager, and the UI that
 # shows it. Kept out of tests.yaml so upstream syncs stay clean.
+# The same gap applies to zoompilot's own regressions: tools/op.sh test uses unittest and
+# misses plain pytest tests. Split them between the two jobs that already build openpilot.
 # The sync guard catches what an upstream sync breaks in fork code: names it removed or renamed
 # (ruff's undefined-name rules, an import of every module) and card's 100 Hz path. On 2026-12-12 a
 # sync shipped a card NameError and three UI crashes to a car on danger-next, which had no CI.
@@ -72,11 +74,17 @@ jobs:
           failed=0
           uv run --with pytest pytest -q -p no:cacheprovider openpilot/selfdrive/car/tests/test_card_smoke.py || failed=1
           uv run --with pytest pytest -q -p no:cacheprovider openpilot/selfdrive/car/tests/test_car_interfaces.py -k MAZDA || failed=1
+          uv run --with pytest pytest -q -p no:cacheprovider openpilot/sunnypilot/selfdrive/car/tests || failed=1
+          uv run --with pytest pytest -q -p no:cacheprovider openpilot/selfdrive/car/tests/test_helpers.py || failed=1
           exit "$failed"
       - name: tizi onroad and settings UI
         env:
           RAYLIB_BACKEND: headless
         run: uv run --with pytest pytest -q -p no:cacheprovider openpilot/selfdrive/ui/sunnypilot/tests/test_tizi_settings.py
+      - name: controls regressions
+        env:
+          RAYLIB_BACKEND: headless
+        run: uv run --with pytest pytest -q -p no:cacheprovider openpilot/sunnypilot/selfdrive/controls
 
   jetlink:
     name: jetlink adapter, hook and UI tests
@@ -100,24 +108,39 @@ jobs:
       - name: Build openpilot
         # params, msgq and the cython modules the suites import
         run: scons -j"$(nproc)"
-      - name: jetlink suites
+      - name: jetlink and zoompilot regressions
         # one pytest process per suite: several in one process crash at teardown. The mici
         # settings suite runs locally only: headless pyray has no raygui enums
+        # Keep models explicit: upstream test_default_model.py expects the previous ONNX hash.
         env:
           RAYLIB_BACKEND: headless
         run: |
           failed=0
           for suite in \
               openpilot/sunnypilot/jetlink_adapter/tests \
-              openpilot/sunnypilot/selfdrive/selfdrived/tests/test_accelerator_events.py \
-              openpilot/sunnypilot/selfdrive/selfdrived/tests/test_selfdrived_traces.py \
+              openpilot/sunnypilot/selfdrive/selfdrived/tests/test_*.py \
               openpilot/sunnypilot/system/hardware/tests/test_hardwared_ext.py \
               openpilot/sunnypilot/system/manager/tests/test_processes.py \
               openpilot/sunnypilot/sunnylink/athena/tests/test_sunnylinkd.py \
               openpilot/sunnypilot/models/tests/test_manager_download.py \
-              openpilot/sunnypilot/mads/tests/test_mads_state_machine.py \
+              openpilot/sunnypilot/models/tests/test_big_model_source.py \
+              openpilot/sunnypilot/models/tests/test_default_bootstrap.py \
+              openpilot/sunnypilot/mads/tests/test_*.py \
+              openpilot/sunnypilot/common/tests \
+              openpilot/sunnypilot/modeld_v2/tests \
+              openpilot/sunnypilot/selfdrive/locationd/tests \
+              openpilot/sunnypilot/sunnylink/tests \
+              openpilot/sunnypilot/system/eps_flash/tests \
+              openpilot/sunnypilot/system/race_probe/tests \
+              openpilot/sunnypilot/system/tests \
+              openpilot/sunnypilot/zoomlink/tests \
+              openpilot/common/tests/test_params.py \
+              openpilot/selfdrive/locationd/test/test_lagd.py \
+              openpilot/selfdrive/locationd/test/test_paramsd.py \
+              openpilot/tools/lateral_excitation \
               openpilot/selfdrive/ui/sunnypilot/tests/test_accelerator_ui.py \
               openpilot/selfdrive/ui/sunnypilot/tests/test_model_info.py; do
+            echo "$suite"
             uv run --with pytest pytest -q -p no:cacheprovider "$suite" || failed=1
           done
           exit "$failed"
