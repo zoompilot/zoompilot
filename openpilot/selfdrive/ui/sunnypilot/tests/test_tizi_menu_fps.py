@@ -21,10 +21,11 @@ CAMERA_FPS = 20
 
 @pytest.fixture
 def layout(gui, params):
-  from openpilot.common.version import terms_version, terms_version_sp, sunnylink_consent_version, training_version
+  from openpilot.common.version import terms_version, terms_version_sp, sunnylink_consent_version, training_version, training_version_sp
   from openpilot.selfdrive.ui.layouts.main import MainLayout
   for key, value in (("HasAcceptedTerms", terms_version), ("HasAcceptedTermsSP", terms_version_sp),
-                     ("CompletedTrainingVersion", training_version), ("CompletedSunnylinkConsentVersion", sunnylink_consent_version)):
+                     ("CompletedTrainingVersion", training_version), ("CompletedTrainingVersionSP", training_version_sp),
+                     ("CompletedSunnylinkConsentVersion", sunnylink_consent_version)):
     params.put(key, value, block=True)
   gui.set_target_fps(CAMERA_FPS)  # as init_window leaves it on tizi
   main = MainLayout()
@@ -112,10 +113,12 @@ def test_long_values_scroll_at_the_same_speed_at_any_rate(gui, fps):
   label = UnifiedLabelSP("a value much too long for its row " * 5, font_size=50, scroll=True, wrap_text=False)
   label._scroll_state = ScrollState.SCROLLING
   rl.begin_drawing()
+  label.render(rl.Rectangle(0, 0, 400, 100))  # the first frame measures the text
+  start = label._scroll_offset
   for _ in range(fps):
     label.render(rl.Rectangle(0, 0, 400, 100))
   rl.end_drawing()
-  assert label._scroll_offset == pytest.approx(-72)
+  assert label._scroll_offset - start == pytest.approx(-72)
 
 
 def test_animations_run_at_the_rate_they_draw_at(layout):
