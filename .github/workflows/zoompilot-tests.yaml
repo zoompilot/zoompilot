@@ -135,7 +135,6 @@ jobs:
               openpilot/sunnypilot/modeld_v2/tests \
               openpilot/sunnypilot/selfdrive/locationd/tests \
               openpilot/sunnypilot/sunnylink/tests \
-              openpilot/sunnypilot/system/eps_flash/tests \
               openpilot/sunnypilot/system/race_probe/tests \
               openpilot/sunnypilot/system/tests \
               openpilot/sunnypilot/zoomlink/tests \
@@ -149,4 +148,7 @@ jobs:
             echo "$suite"
             uv run --with pytest --with pytest-mock pytest -q -p no:cacheprovider "$suite" || failed=1
           done
+          # the EPS suite on a worker per core: in one process it is 9 to 15 of the job's 14 to 21 minutes
+          uv run --with pytest --with pytest-xdist pytest -q -p no:cacheprovider -n auto --dist worksteal \
+            openpilot/sunnypilot/system/eps_flash/tests || failed=1
           exit "$failed"
