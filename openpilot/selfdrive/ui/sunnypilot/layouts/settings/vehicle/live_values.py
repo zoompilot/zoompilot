@@ -30,7 +30,8 @@ class LiveValues(Widget):
     self._info = VehicleInfo()
     self._version = -1
     self._items: list | None = None
-    self._tires = TireCard(self._info, TIRES)
+    self._tires = self._child(TireCard(self._info, TIRES))
+    self._tires.set_touch_valid_callback(self._touch_valid)
     self._tiles: list[ValueTile] = []
     self._placed: list[tuple[ValueTile, int, int]] = []
     self.set_visible(False)

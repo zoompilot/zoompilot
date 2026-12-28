@@ -7,12 +7,15 @@ See the LICENSE.md file in the root directory for more details.
 A car's rows and what card sends for them, one per thing the vehicle page can show. Shared by the mici and the tizi
 page tests, which each check that a state's text is drawn in full.
 """
+import time
 from collections import defaultdict
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
 from opendbc.sunnypilot.car.vehicle_info import PSI, Unit, VehicleInfoItem
+from openpilot.selfdrive.ui.sunnypilot.tests.helpers import touch
 
 WHEELS = ("FL", "FR", "RL", "RR")
 
@@ -70,6 +73,45 @@ def send(params, monkeypatch):
     monkeypatch.setattr(ui_state, "is_metric", metric)
     monkeypatch.setattr(ui_state, "sm", SM(rows, readings))
   return put
+
+
+@pytest.fixture
+def tire_order(params, monkeypatch):
+  """The saved tire order: on file when put returns, and gone after the test."""
+  put = params.put
+  monkeypatch.setattr(params, "put", lambda key, value: put(key, value, block=True))
+  yield lambda: params.get("VehicleTireOrder")
+  params.remove("VehicleTireOrder")
+
+
+class Finger:
+  """One finger on the tire card. draw renders the page for one frame."""
+
+  def __init__(self, card, draw):
+    self.card, self.draw = card, draw
+
+  def at(self, corner):
+    r = self.card.rect
+    return r.x + r.width * (0.8 if corner % 2 else 0.2), r.y + r.height * (0.75 if corner > 1 else 0.25)
+
+  def tap(self, corner, ago=0.0):
+    touch(self.draw, *self.at(corner), pressed=True, ago=ago)
+    touch(self.draw, *self.at(corner), released=True)
+
+  def hold(self, corner):
+    self.tap(corner, ago=1.0)
+
+  def swipe(self, corner, dx, dy, slow=False):
+    """In 0.08 s; slow, the finger is still down a second later."""
+    x, y = self.at(corner)
+    touch(self.draw, x, y, pressed=True, ago=0.08)
+    for n in range(1, 9):
+      touch(self.draw, x + dx * n / 8, y + dy * n / 8, ago=0.01 * (8 - n))
+    if slow:
+      later = time.monotonic() + 1
+      with mock.patch.object(time, "monotonic", lambda: later):
+        self.draw()
+    touch(self.draw, x + dx, y + dy, released=True)
 
 
 def said(drawn, draw) -> str:

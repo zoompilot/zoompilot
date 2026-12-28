@@ -15,8 +15,9 @@ os.environ["BIG"] = "0"
 os.environ.setdefault("SCALE", "1")
 
 from openpilot.selfdrive.ui.sunnypilot.tests.helpers import Drawn, render, wait_until
-from openpilot.selfdrive.ui.sunnypilot.tests.vehicle_states import PRESSURES, READINGS, ROWS, STATES, TILES, TIRES, said
+from openpilot.selfdrive.ui.sunnypilot.tests.vehicle_states import PRESSURES, READINGS, ROWS, STATES, TILES, TIRES, Finger, said
 from openpilot.selfdrive.ui.sunnypilot.tests.vehicle_states import send as send
+from openpilot.selfdrive.ui.sunnypilot.tests.vehicle_states import tire_order as tire_order
 
 SCREEN = (0, 0, 536, 240)
 
@@ -87,6 +88,96 @@ def test_a_car_that_sends_none_of_its_rows_is_waited_for(page, send, monkeypatch
   drawn = Drawn(monkeypatch)
   send(TILES, {})
   assert said(drawn, lambda: frame(page)) == "waitingforthecar"
+
+
+@pytest.fixture
+def finger(page, send, tire_order):
+  send(ROWS, READINGS)
+  frame(page)
+  return Finger(page._tires, lambda: frame(page))
+
+
+# the card's text: the pressure and temperature at each corner, then the line under the car
+AS_READ, REARS_SWAPPED = "35psi82°F34psi81°F36psi84°F33psi86°F", "35psi82°F34psi81°F33psi86°F36psi84°F"
+NOTE = "recommended35psi"
+
+
+def test_holding_a_tire_and_tapping_another_swaps_them(page, finger, monkeypatch):
+  drawn = Drawn(monkeypatch)
+
+  def card():
+    # every line it shows is drawn in full
+    assert drawn.wrong(page._tires.render, [], SCREEN) == []
+    return said(drawn, page._tires.render)
+  assert card() == AS_READ + NOTE
+  finger.tap(2)
+  assert card() == AS_READ + "holdatiretoswapit"
+  finger.hold(2)
+  assert card() == AS_READ + "tapthetiretoswapwith"
+  finger.tap(3)
+  assert card() == REARS_SWAPPED + "swapped"
+  page._tires._hint_end = 0
+  assert card() == REARS_SWAPPED + NOTE
+  finger.hold(3)
+  finger.tap(2)
+  assert card() == AS_READ + "swapped"
+
+
+@pytest.mark.parametrize("cancel", ["same tire", "sideways", "wait", "leave"])
+def test_a_held_tire_is_let_go(page, finger, tire_order, cancel):
+  finger.hold(2)
+  assert page._tires._held == 2
+  if cancel == "same tire":
+    finger.tap(2)
+  elif cancel == "sideways":
+    finger.swipe(1, -150, 0)
+  elif cancel == "wait":
+    page._tires._hint_end = 0
+    frame(page)
+  else:
+    page.hide_event()
+  assert page._tires._held is None
+  finger.tap(3)
+  assert tire_order() is None
+
+
+def test_the_cards_still_swipe(page, finger, tire_order):
+  finger.swipe(1, -150, 0)
+  assert page._scroller.scroll_panel.get_offset() < -100
+  assert page._tires._held is None and page._tires._hint == "" and tire_order() is None
+
+
+def test_a_slow_swipe_down_is_not_a_hold(page, finger):
+  # shorter than the page takes for its own
+  finger.swipe(0, 0, 35, slow=True)
+  assert page._tires._held is None and page._tires._hint == ""
+
+
+def test_the_tire_order_is_kept_for_each_car(finger, params, mazda_car, monkeypatch):
+  from openpilot.selfdrive.ui.sunnypilot.vehicle_page import VehicleInfo
+  from openpilot.selfdrive.ui.ui_state import ui_state
+
+  def order(platform):
+    mazda_car(platform=platform)
+    info = VehicleInfo()
+    info.update()
+    return info.order
+
+  def swap(platform, *corners):
+    mazda_car(platform=platform)
+    monkeypatch.setattr(ui_state, "vehicle_info", list(ROWS))   # as the params pass does for another car
+    finger.draw()
+    finger.hold(corners[0])
+    finger.tap(corners[1])
+  swap("MAZDA_CX5_2022", 0, 3)
+  assert order("MAZDA_CX5_2022") == ["RR", "FR", "RL", "FL"]
+  assert order("MAZDA_CX9_2021") == ["FL", "FR", "RL", "RR"]
+  swap("MAZDA_CX9_2021", 2, 3)
+  assert order("MAZDA_CX9_2021") == ["FL", "FR", "RR", "RL"]
+  assert order("MAZDA_CX5_2022") == ["RR", "FR", "RL", "FL"]
+  for bad in (["FL", "FL", "RL", "RR"], ["FL"], "FLFR", None):
+    params.put("VehicleTireOrder", {"MAZDA_CX5_2022": bad})
+    assert order("MAZDA_CX5_2022") == ["FL", "FR", "RL", "RR"]
 
 
 def test_a_pressure_is_shown_the_same_whatever_it_is(page, send, monkeypatch):

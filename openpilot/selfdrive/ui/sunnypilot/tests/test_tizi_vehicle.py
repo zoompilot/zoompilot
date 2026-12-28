@@ -16,8 +16,9 @@ os.environ["BIG"] = "1"
 os.environ.setdefault("SCALE", "0.5")  # a full-size 2160x1080 hidden window aborts on macOS
 
 from openpilot.selfdrive.ui.sunnypilot.tests.helpers import Drawn, render, wait_until
-from openpilot.selfdrive.ui.sunnypilot.tests.vehicle_states import PRESSURES, READINGS, ROWS, STATES, TILES, TIRES, said
+from openpilot.selfdrive.ui.sunnypilot.tests.vehicle_states import PRESSURES, READINGS, ROWS, STATES, TILES, TIRES, Finger, said
 from openpilot.selfdrive.ui.sunnypilot.tests.vehicle_states import send as send
+from openpilot.selfdrive.ui.sunnypilot.tests.vehicle_states import tire_order as tire_order
 
 PANEL_W, PANEL_H = 2160 - 500 - 2 * 50, 1080 - 50
 
@@ -75,6 +76,34 @@ def test_values_not_read_are_dashes_or_no_tile(panel, send, monkeypatch):
   assert "35psi34psi36psi–" in three and "0psi" not in three
   assert text({"gear": 0}).endswith("GearP/N")
   assert text({}).endswith("Gear–")
+
+
+@pytest.fixture
+def finger(panel, send, tire_order):
+  send(ROWS, READINGS)
+  frame(panel)
+  return Finger(panel._live_values._tires, lambda: frame(panel))
+
+
+def test_holding_a_tire_and_tapping_another_swaps_them(panel, finger, monkeypatch):
+  drawn = Drawn(monkeypatch)
+  live = panel._live_values
+  finger.hold(2)
+  assert drawn.wrong(live.render, ["Tap the tire to swap with"], box(live)) == []
+  finger.tap(3)
+  assert said(drawn, live._tires.render) == "35psi82°F34psi81°F33psi86°F36psi84°FSwapped"
+  finger.hold(2)
+  live.hide_event()
+  assert live._tires._held is None
+
+
+def test_a_finger_sliding_sideways_is_neither_a_hold_nor_a_tap(panel, finger, tire_order):
+  """The panel scrolls up and down, so its scroller lets a sideways slide through."""
+  finger.swipe(0, 300, 0, slow=True)
+  assert panel._live_values._tires._held is None
+  finger.hold(0)
+  finger.swipe(2, 300, 0)
+  assert tire_order() is None
 
 
 def test_with_the_car_off_one_line_says_what_to_do(panel, send, monkeypatch):

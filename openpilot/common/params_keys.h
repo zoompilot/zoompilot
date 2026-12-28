@@ -211,7 +211,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ShowTurnSignals", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"StandstillTimer", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"TrueVEgoUI", {PERSISTENT | BACKUP, BOOL, "0"}},
-    {"VehicleInfoActive", {CLEAR_ON_MANAGER_START, BOOL}},  // set while the vehicle page is on screen
 
     // MADS params
     {"Mads", {PERSISTENT | BACKUP, BOOL, "1"}},
@@ -378,6 +377,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // the comma's own download of the big-model pick, for the models panel, and
     // the user's say that this download may use cellular (cleared when it ends)
     {"JetlinkFetch", {CLEAR_ON_MANAGER_START, JSON}},
+    {"VehicleInfoActive", {CLEAR_ON_MANAGER_START, BOOL}},  // set while the vehicle page is on screen
+    {"VehicleTireOrder", {PERSISTENT | BACKUP, JSON}},  // which reading each corner of the vehicle page shows, by car: set there after a tire rotation
 
     // one-time markers
     {"ExperimentalAssistsDefaultOn", {PERSISTENT | BACKUP, BOOL}},  // Speed/Lead Follow Assist turned on once when they became default (params_migration_zp.py)

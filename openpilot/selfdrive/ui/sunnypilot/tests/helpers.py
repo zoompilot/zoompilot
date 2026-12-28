@@ -24,6 +24,16 @@ def render(widget, width: int = 800, height: int = 600):
   return widget.render(rl.Rectangle(0, 0, width, height))
 
 
+def touch(draw, x: float, y: float, pressed: bool = False, released: bool = False, ago: float = 0.0):
+  """One frame with one touch event in it, made `ago` seconds back."""
+  import time
+  from unittest import mock
+  from openpilot.system.ui.lib.application import MouseEvent, MousePos, gui_app
+  event = MouseEvent(MousePos(x, y), 0, pressed, released, not released, time.monotonic() - ago)
+  with mock.patch.object(gui_app, "_mouse_events", [event]):
+    draw()
+
+
 class Drawn:
   """What a frame draws, to find text that is cut, covered or over the edge. Text is measured as it is drawn: its ink, not its line."""
 

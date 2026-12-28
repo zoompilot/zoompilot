@@ -8,6 +8,7 @@ What the mici and the tizi vehicle pages share: the car's rows and their live re
 tile. The rows are opendbc's (sunnypilot/car/vehicle_info.py, ui_state.vehicle_info); the readings are card's, which
 reads them only while VehicleInfoActive is set, that is while a page shows.
 """
+import math
 from dataclasses import dataclass
 
 import raylib_nb as rl
@@ -16,14 +17,19 @@ from opendbc.sunnypilot.car.vehicle_info import PSI, Unit, VehicleInfoItem
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.car.vehicle_info import ACTIVE_PARAM, SERVICE
-from openpilot.system.ui.lib.application import FONT_SCALE, FontWeight, gui_app
+from openpilot.system.ui.lib.application import FONT_SCALE, FontWeight, MouseEvent, MousePos, gui_app
 from openpilot.system.ui.lib.multilang import tr
+from openpilot.system.ui.lib.scroll_panel2 import MIN_DRAG_PIXELS
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import UnifiedLabel
 
 DASH = "–"
 WHEELS = ("FL", "FR", "RL", "RR")
+ORDER_PARAM = "VehicleTireOrder"
+
+SWAP_TIME = 5.0   # seconds a held tire waits for the other one
+HINT_TIME = 3.0
 
 CAR_ASSET = "../../sunnypilot/selfdrive/assets/images/car_top.png"
 CAR_ASPECT = 394 / 800
@@ -32,6 +38,7 @@ AXLES = (0.197, 0.777)   # down the picture
 WHITE = rl.Color(255, 255, 255, 235)
 GREY = rl.Color(160, 160, 164, 255)
 DASH_COLOR = rl.Color(110, 110, 114, 255)
+HELD_COLOR = rl.Color(255, 255, 255, 46)
 
 # Inter, as a part of the line height raylib measures: down to the baseline, and up from it to a capital's top and a dash's middle
 BASELINE, CAP_HEIGHT, DASH_RISE = 0.80, 0.60, 0.265
@@ -61,6 +68,10 @@ class VehicleInfo:
     self._readings: dict[str, float] = {}
     self._seen: set[str] = set()   # read at least once since the car started
     self._shown: tuple = ()
+    # the wheel whose reading each corner shows: a sensor keeps its place in the car's list when the tires are rotated,
+    # so the driver says which corner it is at now (swap)
+    self.order = list(WHEELS)
+    self._car = ""
 
   def set_active(self, active: bool) -> None:
     self._readings = {}   # what was read before the page last closed is old
@@ -80,10 +91,24 @@ class VehicleInfo:
       self._readings = {}
       self.version += 1
 
-    shown = (ui_state.started, ui_state.is_metric)
-    if shown != self._shown or self.items is not ui_state.vehicle_info:
-      self._shown, self.items = shown, ui_state.vehicle_info
+    if self.items is not ui_state.vehicle_info:
+      self.items = ui_state.vehicle_info
+      self._load_order()
       self.version += 1
+    shown = (ui_state.started, ui_state.is_metric)
+    if shown != self._shown:
+      self._shown = shown
+      self.version += 1
+
+  def _load_order(self) -> None:
+    self._car = ui_state.CP.carFingerprint if ui_state.CP is not None else ""
+    order = (ui_state.params.get(ORDER_PARAM) or {}).get(self._car) or []
+    self.order = order if sorted(order) == sorted(WHEELS) else list(WHEELS)
+
+  def swap(self, a: int, b: int) -> None:
+    self.order[a], self.order[b] = self.order[b], self.order[a]
+    ui_state.params.put(ORDER_PARAM, (ui_state.params.get(ORDER_PARAM) or {}) | {self._car: self.order})
+    self.version += 1
 
   @property
   def has_tires(self) -> bool:
@@ -171,7 +196,8 @@ class TireStyle:
 
 
 class TireCard(Widget):
-  """The car from above with each tire's pressure beside it, its temperature under that, and the pressure the car asks for."""
+  """The car from above with each tire's pressure beside it, its temperature under that, and the pressure the car asks for.
+  Holding a tire and then tapping another swaps the two: a swipe is still the page's."""
 
   def __init__(self, info: VehicleInfo, style: TireStyle):
     super().__init__()
@@ -181,17 +207,62 @@ class TireCard(Widget):
     self._values = [Value() for _ in WHEELS]
     self._temps = [("", 0.0)] * len(WHEELS)
     self._has_temps = False
-    self._note = ("", 0.0)
+    self._note = ""
+    self._hint = ""     # in the note's place until _hint_end
+    self._hint_end = 0.0
+    self._held: int | None = None
+    self._press = MousePos(0, 0)
+    self.set_long_press_callback(self._hold)
     self._car = gui_app.texture(CAR_ASSET, style.car_height * CAR_ASPECT, style.car_height)
+
+  def hide_event(self):
+    super().hide_event()
+    self._let_go()
+
+  def _corner(self, pos: MousePos) -> int:
+    """The tire a finger is on: each has its quarter of the card."""
+    r = self._rect
+    return 2 * (pos.y > r.y + r.height / 2) + (pos.x > r.x + r.width / 2)
+
+  def _say(self, text: str, seconds: float) -> None:
+    self._hint, self._hint_end = label(text), rl.get_time() + seconds
+
+  def _let_go(self) -> None:
+    self._held, self._hint = None, ""
+
+  def _handle_mouse_press(self, mouse_pos: MousePos) -> None:
+    self._press = mouse_pos
+
+  def _handle_mouse_event(self, mouse_event: MouseEvent) -> None:
+    # a scroller takes only the swipes along its own axis: a finger that moved any way is neither a hold nor a tap
+    if math.dist(mouse_event.pos, self._press) >= MIN_DRAG_PIXELS:
+      self._press_started[mouse_event.slot] = None
+
+  def _hold(self) -> None:
+    self._held = self._corner(self._press)
+    self._say(tr("Tap the tire to swap with"), SWAP_TIME)
+
+  def _handle_mouse_release(self, mouse_pos: MousePos) -> None:
+    if self._press_started[0] is None:
+      return
+    held, corner = self._held, self._corner(mouse_pos)
+    self._let_go()
+    if held is None:
+      self._say(tr("Hold a tire to swap it"), HINT_TIME)
+    elif held != corner:
+      self._info.swap(held, corner)
+      self._say(tr("Swapped"), HINT_TIME)
 
   def _update_state(self):
     super()._update_state()
+    if rl.get_time() > self._hint_end or not self._touch_valid():
+      self._let_go()
     if self._version == self._info.version:
       return
     self._version = self._info.version
     s, medium = self._style, gui_app.font(FontWeight.MEDIUM)
     items = {i.key: i for i in self._info.items}
-    for n, wheel in enumerate(WHEELS):
+    for n, wheel in enumerate(self._info.order):
       pressure, temp = items.get(f"tirePressure{wheel}"), items.get(f"tireTemp{wheel}")
       text, unit = self._info.text(pressure) if pressure else (DASH, "")
       self._values[n].set(text, unit, s.number, s.unit, s.width)
@@ -205,12 +276,13 @@ class TireCard(Widget):
       # a placard's kPa are in tens: 35 psi is 240
       reference = round(asked.reference, -1) if ui_state.is_metric else asked.reference
       note = label(tr("Recommended {}")).format(" ".join(display_value(asked, reference, ui_state.is_metric)))
-    self._note = (note, measure_text_cached(medium, note, s.note).x)
+    self._note = note
 
   def _render(self, rect: rl.Rectangle):
     s, medium = self._style, gui_app.font(FontWeight.MEDIUM)
     # with no line under it the car takes the middle
-    cx, top = rect.x + rect.width / 2, rect.y + (s.car_top if self._note[0] else (rect.height - s.car_height) / 2)
+    note = self._hint or self._note
+    cx, top = rect.x + rect.width / 2, rect.y + (s.car_top if note else (rect.height - s.car_height) / 2)
     rl.draw_texture_ex(self._car, rl.Vector2(round(cx - self._car.width / 2), round(top)), 0.0, 1.0, rl.WHITE)
 
     number_h, temp_h = CAP_HEIGHT * s.number * FONT_SCALE, CAP_HEIGHT * s.temp * FONT_SCALE
@@ -220,12 +292,16 @@ class TireCard(Widget):
       x, left = cx + (s.gap if n % 2 else -s.gap), n % 2 == 0
       axle = top + AXLES[n // 2] * s.car_height
       baseline = axle + (DASH_RISE * s.number * FONT_SCALE if value.dash else number_h - block / 2)
-      value.draw(x - value.width * left, baseline)
       text, width = self._temps[n]
+      if n == self._held:
+        w, pad = max(value.width, width), s.temp_gap
+        rl.draw_rectangle_rounded(rl.Rectangle(x - w * left - pad, axle - block / 2 - pad, w + 2 * pad, block + 2 * pad), 0.3, 10, HELD_COLOR)
+      value.draw(x - value.width * left, baseline)
       if text:
         draw_text(medium, text, x - width * left, baseline + s.temp_gap + temp_h, s.temp, GREY)
-    if self._note[0]:
-      draw_text(medium, self._note[0], cx - self._note[1] / 2, rect.y + s.note_baseline, s.note, GREY)
+    if note:
+      width = measure_text_cached(medium, note, s.note).x
+      draw_text(medium, note, cx - width / 2, rect.y + s.note_baseline, s.note, WHITE if self._hint else GREY)
 
 
 @dataclass(frozen=True)

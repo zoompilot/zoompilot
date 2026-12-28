@@ -17,7 +17,7 @@ from opendbc.car.mazda.values import MazdaFlags
 os.environ["BIG"] = "0"
 os.environ.setdefault("SCALE", "1")
 
-from openpilot.selfdrive.ui.sunnypilot.tests.helpers import jetlink_status, render, wait_until
+from openpilot.selfdrive.ui.sunnypilot.tests.helpers import jetlink_status, render, touch, wait_until
 
 
 def wait_for_param(params, key, timeout=2.0):
@@ -956,12 +956,8 @@ class TestAcceleratorLinkToggle:
   @staticmethod
   def _tap(widget):
     """A press and a release through Widget.render, as a finger makes them."""
-    import time
-    from openpilot.system.ui.lib.application import MouseEvent, MousePos, gui_app
     for pressed in (True, False):
-      event = MouseEvent(MousePos(10, 10), 0, pressed, not pressed, pressed, time.monotonic())
-      with mock.patch.object(gui_app, "_mouse_events", [event]):
-        render(widget)
+      touch(lambda: render(widget), 10, 10, pressed=pressed, released=not pressed)
 
   def test_the_value_line_says_what_each_mode_is_for(self, params):
     params.remove(self.PARAM)
