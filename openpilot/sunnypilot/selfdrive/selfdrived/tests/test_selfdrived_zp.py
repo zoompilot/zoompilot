@@ -381,6 +381,15 @@ class TestKeyOff:
   def test_static_events_stay(self):
     assert self.run(True, EventName.commIssue, static=(EventName.dashcamMode,)).names == [EventName.dashcamMode]
 
+  def test_zoompilots_own_events_drop_too(self):
+    events, events_sp = Events(), EventsSP()
+    events_sp.add(EventNameSP.laneTurnLeft)
+    events_sp.zp.add(EventNameZP.raceLost)  # an immediate disable
+    msg = cs_sp()
+    msg.zoompilot.keyOff = True
+    SelfdrivedZP.drop_events_after_key_off(msg, events, events_sp)
+    assert events_sp.names == []
+
   def test_the_update_drops_them(self):
     sd = Selfdrived()
     sd.events.add(EventName.commIssue)

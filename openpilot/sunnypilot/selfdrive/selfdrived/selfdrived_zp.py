@@ -65,12 +65,9 @@ class SelfdrivedZP:
     57 recorded key-offs) and our own processes stopping one by one (commIssue, route 00000080). Either
     shows TAKE CONTROL IMMEDIATELY. Gated on the car, not deviceState.started: a device taken offroad
     while the car is on (Force Offroad, the EPS page) still warns."""
-    if not CS_SP.zoompilot.keyOff:
-      return
-    for evs in (events, events_sp):
-      for name in list(evs.names):
-        if name not in evs.static_events:
-          evs.remove(name)
+    if CS_SP.zoompilot.keyOff:
+      events.clear()  # static events stay
+      events_sp.clear()
 
   def _read_road_edge_silent(self) -> None:
     SelfdrivedZP.road_edge_silent = read_road_edge_mode(self.params) == RoadEdgeMode.SILENT
