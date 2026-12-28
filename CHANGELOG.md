@@ -1,6 +1,6 @@
 zoompilot 1.0
 =============
-* openpilot 1.0, and sunnypilot of 2026-12-14. Updating installs a new AGNOS.
+* openpilot 1.0 and later fixes, and sunnypilot of 2026-12-27. Updating installs a new AGNOS.
 * Mazda longitudinal is now the default
   * New installs on CX-5 2022+, CX-8, CX-9 2021+, and Mazda 3 and 6 with a 2022+ EPS. No alpha toggle needed.
   * Already installed? Your setting is kept. On stock MRCC, turn off Use Mazda Cruise to try it. On alpha longitudinal, set radar to active.
@@ -18,8 +18,11 @@ zoompilot 1.0
   * The TJA button no longer sets off a front camera malfunction.
   * Fixed a steering fault at startup.
 * Slow for Curves no longer brakes for a turn you signal, or right after it.
-* Lane turn desire: fewer turns started too early, and you can steer against one to stop it.
+* Lane turn desire: fewer turns started too early, and steering against one stops it right away.
 * Smoked Cheddar is the default driving model on new installs. Your current model is kept.
+* Springbock is the default big model on a chestnut, and a chestnut fault that gave wrong model results is fixed.
+* New Wi-Fi manager from comma, which scans for networks by itself.
+  * Your saved networks are kept. Enterprise Wi-Fi and static IP addresses are no longer supported.
 * New Cloud menu
   * Send a Drive: securely send me a drive's logs directly from comma (no video, but they include your VIN and where you drove).
   * Shows a Support Name to give on Discord when you ask for help.
