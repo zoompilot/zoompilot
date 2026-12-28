@@ -547,7 +547,7 @@ def test_a_patch_without_rom_r_that_changes_block_0x10000_is_never_applied(car):
 
 @pytest.mark.parametrize("repair", [False, True])
 def test_v6_and_only_v6_answers_v6s_part_number(car, monkeypatch, repair):
-  """openpilot steers by torque what answers the angle image's number, with V6's raised limit: neither way round is written."""
+  """openpilot tells V6 by its number, by angle and by torque: neither way round is written."""
   c = car()
   assert V.part_number(c.img["v6"]) == S.V6_F188 == "KSD5+3210X+D+00" and V.part_number(c.img["new"]) == S.ANGLE_F188
   named_c, named_d = (checksums.fix(patched(c.img[n], [(V.PN_AT, letter)])) for n, letter in (("v6", b"C"), ("new", b"D")))

@@ -508,6 +508,26 @@ def test_steer_by_angle_shows_on_a_mazda_angle_eps(params, monkeypatch, brand, p
   assert layout._angle_mode_toggle.is_visible == visible
 
 
+def test_the_torque_settings_open_with_the_steer_by_angle_switch(params, monkeypatch):
+  # at once, not from the next car start: CarParams is the last start's
+  from opendbc.car.mazda.values import V6_EPS_FW
+  from opendbc.car.structs import car
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.steering import SteeringLayout
+  from openpilot.selfdrive.ui.ui_state import ui_state
+
+  CP = car.CarParams.new_message(brand="mazda", steerControlType="angle", carFw=[{'ecu': 'eps', 'fwVersion': V6_EPS_FW}])
+  monkeypatch.setattr(ui_state, "CP", CP)
+  monkeypatch.setattr(ui_state, "started", False)
+  for key in ("EnforceTorqueControl", "NeuralNetworkLateralControl", "LateralJerkTorqueController"):
+    params.put_bool(key, False, block=True)
+  layout = SteeringLayout()
+  for angle in (True, False, True):
+    params.put_bool("MazdaEpsAngleMode", angle, block=True)
+    layout._update_state()
+    assert layout._torque_control_toggle.action_item.enabled is not angle
+    assert layout._nnlc_toggle.action_item.enabled is not angle
+
+
 @pytest.mark.parametrize("started", [False, True])
 def test_steer_by_angle_locks_while_engaged_and_cycles_onroad(params, monkeypatch, started):
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.steering import SteeringLayout

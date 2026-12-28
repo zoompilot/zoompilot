@@ -47,7 +47,6 @@ ANGLE_EPS_PERMANENT_EVENTS = {
   AngleEpsCause.calUnknown: EventNameZP.angleEpsCalUnknown,
   AngleEpsCause.calInvalid: EventNameZP.angleEpsCalInvalid,
   AngleEpsCause.protocol: EventNameZP.angleEpsProtocol,
-  AngleEpsCause.angleModeOff: EventNameZP.angleEpsAngleModeOff,
 }
 LawWarning = custom.CarStateZP.AngleEps.LawWarning
 # From V6's own end of steering: longer than any healthy fall of its torque (2.0 s at most by its design), and long enough to read. What is left after it is

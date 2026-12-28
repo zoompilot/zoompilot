@@ -37,6 +37,19 @@ class TestAngleModeRow(OpenpilotTestCase):
       params.put("CarParamsPersistent", CP.to_bytes(), block=True)
       assert generate_capabilities(params)["mazda_angle_eps"] is fitted, (brand, eps)
 
+  def test_the_torque_settings_follow_the_switch(self):
+    params = Params()
+    for eps, last_start, switch, torque in [
+      (ANGLE, "angle", True, False),
+      (ANGLE, "angle", False, True),      # the last start was by angle: the settings open with the switch, not a drive later
+      (ANGLE, "torque", True, False),
+      (STOCK, "torque", True, True),
+    ]:
+      CP = car.CarParams.new_message(brand="mazda", steerControlType=last_start, carFw=[{'ecu': 'eps', 'fwVersion': eps}])
+      params.put("CarParamsPersistent", CP.to_bytes(), block=True)
+      params.put_bool("MazdaEpsAngleMode", switch, block=True)
+      assert generate_capabilities(params)["torque_allowed"] is torque, (eps, last_start, switch)
+
   def test_row_is_offroad_only(self):
     # sunnylinkd writes MazdaEpsAngleMode offroad only (OFFROAD_ONLY_PARAMS)
     with open(DEFINITION_PATH) as f:

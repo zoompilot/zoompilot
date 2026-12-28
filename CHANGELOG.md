@@ -13,6 +13,7 @@ zoompilot 1.0
   * Back up, flash and restore the EPS from Developer settings.
   * V6 for every Mazda with the same EPS: up to 39% more steering torque, mostly 30 to 50 mph.
   * Only V6 steers by angle now. On an older version, update it to V6 from any release. Until then it steers by torque.
+  * Steer by angle off steers V6 by torque, at stock torque, with the torque settings.
   * Restore stock before you uninstall or switch forks.
 * Mazda fixes
   * The TJA button no longer sets off a front camera malfunction.

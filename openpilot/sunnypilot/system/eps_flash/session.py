@@ -1635,7 +1635,7 @@ def image_guard(ctx: Ctx, tgt: bytes, own_img: bytes, repair: bool = False) -> N
   called. An image with our code must say so in its F188 (openpilot tells an angle EPS by it); a V6 image is a pinned one, on every
   way here, and passes block1.problems(). V6 is told by its patch, by block 0x10000, which only V6 changes, or by its code (block1.v6_code): one
   with stock's limits under another build's name is a V6 image too. It answers V6_F188 and no
-  other image does: under the angle image's number openpilot could steer it by torque.
+  other image does: under the angle image's number openpilot would never steer it by angle.
   repair: the image was on this unit before, and no newer rule may leave the unit in its boot."""
   if tgt == own_img:
     return

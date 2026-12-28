@@ -3,6 +3,7 @@
 Status: experimental, driven on the fleet since 2026-12. The EPS page (Settings > Developer) installs V6, on any
 Mazda with the KSD5-3210X-C EPS, from stock or over any earlier release (`openpilot/sunnypilot/system/eps_flash/release.py`).
 V6 is the only one steered by angle: an EPS with an earlier release is set up as the stock torque EPS until it is updated.
+With Steer by Angle off V6 is set up as the stock torque EPS too, torque settings included.
 
 The car side (detection, the 0x243 angle frame, the telemetry interlock, the reference check, the
 panda rules) lives in opendbc: `opendbc/car/mazda/angle.py` and `docs/mazda-eps-angle-m1.md` there.

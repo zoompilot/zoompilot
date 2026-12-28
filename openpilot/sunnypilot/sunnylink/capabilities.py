@@ -12,7 +12,7 @@ from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR, UNSUPPORTED_LONGITUDI
 from opendbc.car.subaru.values import CAR as SUBARU_CAR, SubaruFlags
 from opendbc.car.toyota.values import CAR as TOYOTA_CAR, ToyotaFlags
 from opendbc.sunnypilot.car.interfaces import has_bsm, has_speed_limit, long_offer
-from opendbc.sunnypilot.car.mazda.angle_mode import angle_eps_fitted
+from opendbc.sunnypilot.car.mazda.angle_mode import angle_eps_fitted, steers_by_torque
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
@@ -215,7 +215,7 @@ def generate_capabilities(params: Params | None = None) -> dict:
       # CP.lateralTuning.which() returns the tuning class (pid / torque / indi)
       # which is a separate concept and is not interchangeable.
       caps["steer_control_type"] = str(CP.steerControlType)
-      caps["torque_allowed"] = CP.steerControlType == car.CarParams.SteerControlType.torque
+      caps["torque_allowed"] = steers_by_torque(CP, params.get)
       if not caps["brand"] and CP.brand:
         caps["brand"] = str(CP.brand)
       caps["pcm_cruise"] = bool(CP.pcmCruise)
