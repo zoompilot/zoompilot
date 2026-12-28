@@ -12,6 +12,7 @@ from opendbc.sunnypilot.car.lateral_tune import get_steer_rail_schedule
 from opendbc.sunnypilot.car.interfaces import long_offer
 from opendbc.sunnypilot.car.mazda.long_mode import STOCK_CRUISE_PARAM, LongOffer
 from opendbc.sunnypilot.car.stock_ecu import OWNED, StockEcuState, takes_over_every_drive
+from opendbc.sunnypilot.car.vehicle_info import VehicleInfoItem, get_vehicle_info_items
 from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.demand import needs_icbm
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.icbm_latch import icbm_active
@@ -54,6 +55,9 @@ class UIStateZP:
     self._lead_shown = LeadShown()
     # how the car is offered openpilot longitudinal, with its settings as they are now (update_long_offer)
     self.long_offer: LongOffer = LongOffer()
+    # the vehicle page's rows for the car on file; empty hides the page
+    self.vehicle_info: list[VehicleInfoItem] = []
+    self._vehicle_info_car: str | None = None
 
   def update(self) -> None:
     # read where sm is updated, so the params thread never touches a message
@@ -77,6 +81,9 @@ class UIStateZP:
     # usb_unknown decision; recognising it late still clears "unknown"
     if (view := self.jetlink_view) is not None and view.present and self.usb_unknown:
       self.usb_unknown = False
+    if self.CP is not None and self.CP_SP is not None and self.CP.carFingerprint != self._vehicle_info_car:
+      self._vehicle_info_car = self.CP.carFingerprint
+      self.vehicle_info = get_vehicle_info_items(self.CP, self.CP_SP)
     # here rather than per frame: it reads the model slots and, on a list refetch, the lists
     from openpilot.selfdrive.ui.sunnypilot.home_model import carrying_short_name
     self.home_model_name = carrying_short_name() if self.params.get_bool("HomeShowActiveModel") else None

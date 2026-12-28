@@ -28,6 +28,10 @@ zoompilot 1.0
   * Shows a Support Name to give on Discord when you ask for help.
   * zoompilot now reports your version, comma's IDs and car fingerprint to me (no VIN).
   * It also reports drive stats: turns with the blinker on, and on Mazda steering, Radar Active and faults (no video or location).
+* New Vehicle page in settings: live values from your car, such as tire pressures, temperatures and gear. What shows depends on the car.
+* Menus on the comma 3X run at 60 fps.
+* New logo on the boot screen.
+* On Mazda, the device goes offroad as soon as you turn the car off.
 * jetlink: faster and more reliable model downloads, which keep going while you drive.
 * Fixed video freezing for a whole drive.
 * Fixed a crash when changing the speed limit source.

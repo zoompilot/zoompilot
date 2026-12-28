@@ -10,6 +10,7 @@ from openpilot.system.ui.widgets.list_view import ButtonAction
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.brands.factory import BrandSettingsFactory
+from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.live_values import LiveValues
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.platform_selector import PlatformSelector, LegendWidget
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.sunnypilot.widgets.list_view import ListItemSP
@@ -27,8 +28,9 @@ class VehicleLayout(Widget):
                                     callback=self._platform_selector._on_clicked)
     self._vehicle_item.title_color = self._platform_selector.color
     self._legend_widget = LegendWidget(self._platform_selector)
+    self._live_values = LiveValues()
 
-    self.items = [self._vehicle_item, self._legend_widget]
+    self.items = [self._vehicle_item, self._legend_widget, self._live_values]
     self._scroller = Scroller(self.items, line_separator=True, spacing=0)
 
   @staticmethod
@@ -51,11 +53,12 @@ class VehicleLayout(Widget):
       self._brand_settings = BrandSettingsFactory.create_brand_settings(brand)
       self._brand_items = self._brand_settings.items if self._brand_settings else []
 
-      self.items = [self._vehicle_item, self._legend_widget] + self._brand_items
+      self.items = [self._vehicle_item, self._legend_widget, self._live_values] + self._brand_items
       self._scroller = Scroller(self.items, line_separator=True, spacing=0)
 
   def _update_state(self):
     self._update_brand_settings()
+    self._live_values.update()
     if self._brand_settings:
       self._brand_settings.update_settings()
     self._platform_selector.refresh()
@@ -65,3 +68,7 @@ class VehicleLayout(Widget):
 
   def show_event(self):
     self._scroller.show_event()
+
+  def hide_event(self):
+    super().hide_event()
+    self._scroller.hide_event()

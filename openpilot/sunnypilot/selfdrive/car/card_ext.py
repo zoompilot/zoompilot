@@ -5,13 +5,19 @@ This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 from opendbc.car import structs
-from opendbc.sunnypilot.car.stock_ecu import StockEcuState
+from opendbc.car.can_definitions import CanData
+from opendbc.sunnypilot.car.stock_ecu import ENGAGES_NORMALLY, StockEcuState
 from openpilot.cereal import custom
 from openpilot.common.params import Params
+from openpilot.common.realtime import DT_CTRL
 from openpilot.sunnypilot.selfdrive.car.angle_eps_off import AngleEpsOff
 from openpilot.sunnypilot.selfdrive.car.race_read import RaceRead
 from openpilot.sunnypilot.selfdrive.car.race_trial import RaceTrial
 from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import StockEcuHandBackServer
+from openpilot.sunnypilot.selfdrive.car.vehicle_info import VehicleInfoPublisher
+
+# card's frames into a drive before the vehicle page may ask the car anything
+FIRST_READ_FRAME = int(30 / DT_CTRL)
 
 ANGLE_EPS_CAUSES = set(custom.CarStateZP.AngleEps.Cause.schema.enumerants)
 
@@ -155,6 +161,8 @@ class CardExt:
     self.race_trial = RaceTrial(self.race_read)
     # an angle EPS that is done steering for this drive stays so when card restarts
     self.angle_eps_off = AngleEpsOff(params, self.car_state)
+    # the vehicle page's readings, fed by card with every CAN packet
+    self.vehicle_info = VehicleInfoPublisher(CI, params)
 
   def update_v_cruise_post(self, CS, CS_SP) -> None:
     helper = self.v_cruise_helper
@@ -206,9 +214,16 @@ class CardExt:
     self.handback.update(engaged, self.stock_ecu_state if silenced else StockEcuState.NOT_NEEDED, CC_SP)
     return CC_SP
 
+  def can_sends(self) -> list[CanData]:
+    """What card sends beside the controller's frames: the vehicle page's diagnostic reads. Call every controls frame.
+    They keep out of the way of a stock ECU changing hands and of the panda measuring the PCM's read."""
+    quiet = self.stock_ecu_state in ENGAGES_NORMALLY and not self.race_read.measure
+    return self.vehicle_info.can_sends(quiet and self.sm.frame >= FIRST_READ_FRAME)
+
   def update_params(self) -> None:
     # rides card's params thread, keeping param reads off the 100 Hz path
     self.handback.update_params()
     self.race_read.flush()
     self.race_trial.flush()
     self.angle_eps_off.flush()
+    self.vehicle_info.update_params()

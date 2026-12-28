@@ -523,7 +523,16 @@ struct CustomReserved16 @0xfc6241ed8877b611 {
 struct CustomReserved17 @0xa30662f84033036c {
 }
 
+# zoompilot: the vehicle page's live readings (sunnypilot/selfdrive/car/vehicle_info), on a reserved slot like
+# CustomReserved19 below. The service is customReserved18. Display only: nothing here goes back into control.
 struct CustomReserved18 @0xc86a3d38d13eb3ef {
+  values @0 :List(Value);
+
+  struct Value {
+    key @0 :Text;      # opendbc VehicleInfoItem.key
+    value @1 :Float32; # in the item's unit
+    valid @2 :Bool;    # read recently
+  }
 }
 
 # zoompilot: the liveTorqueParametersSP message (torqued_ext), on the last of sunnypilot's

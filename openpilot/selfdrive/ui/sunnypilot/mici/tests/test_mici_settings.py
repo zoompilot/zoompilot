@@ -540,6 +540,7 @@ LAYOUT_TARGETS = [
   ("steering", "SteeringLayoutMici"),
   ("sunnylink", "SunnylinkLayoutMici"),
   ("trips", "TripsLayoutMici"),
+  ("vehicle", "VehicleLayoutMici"),
   ("visuals", "VisualsLayoutMici"),
 ]
 
@@ -833,7 +834,7 @@ class TestRowDescriptions:
   """A long press opens a row's description; a row without one only shakes."""
 
   # toggles, developer and software keep upstream's rows; trips rows are read-only stats
-  @pytest.mark.parametrize(("module", "cls"), [t for t in LAYOUT_TARGETS if t[0] not in ("developer", "software", "toggles", "trips")])
+  @pytest.mark.parametrize(("module", "cls"), [t for t in LAYOUT_TARGETS if t[0] not in ("developer", "software", "toggles", "trips", "vehicle")])
   def test_every_setting_has_a_description(self, params, module, cls):
     import importlib
     from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsBigButton

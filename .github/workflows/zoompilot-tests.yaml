@@ -43,6 +43,7 @@ jobs:
         # ephemerally; libsafety is compiled by cffi at import, nothing needs the scons tree
         run: uv run --with pytest pytest -q opendbc_repo/opendbc/car/mazda/tests opendbc_repo/opendbc/safety/tests/test_mazda.py
           opendbc_repo/opendbc/sunnypilot/car/tests/test_params_int_fields.py
+          opendbc_repo/opendbc/sunnypilot/car/tests/test_vehicle_info.py opendbc_repo/opendbc/sunnypilot/car/mazda/tests/test_tpms.py
 
   sync-guard:
     name: sync guard (undefined names, imports, card)
@@ -84,6 +85,7 @@ jobs:
           failed=0
           uv run --with pytest pytest -q -p no:cacheprovider openpilot/selfdrive/ui/sunnypilot/tests/test_tizi_settings.py || failed=1
           uv run --with pytest pytest -q -p no:cacheprovider openpilot/selfdrive/ui/sunnypilot/tests/test_tizi_menu_fps.py || failed=1
+          uv run --with pytest pytest -q -p no:cacheprovider openpilot/selfdrive/ui/sunnypilot/tests/test_tizi_vehicle.py || failed=1
           exit "$failed"
       - name: controls regressions
         env:
