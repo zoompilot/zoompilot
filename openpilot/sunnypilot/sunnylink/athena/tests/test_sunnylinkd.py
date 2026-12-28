@@ -97,14 +97,14 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
     assert self.saved_params == []
 
   def test_saveParams_angle_mode_offroad_only(self):
-    """Refused onroad, engaged or not: IsEngaged misses MADS-only lateral, and the cycle would drop it mid-drive."""
+    """Refused onroad, engaged or not."""
     p = Params()
     off, on = base64.b64encode(b"0").decode(), base64.b64encode(b"1").decode()
     sunnylinkd.save_param_from_base64_encoded_string = self.original_save  # ty: ignore[invalid-assignment]
     try:
       p.put_bool("MazdaEpsAngleMode", True, block=True)
       p.put_bool("IsOffroad", False, block=True)
-      for engaged in (True, False):  # False: MADS-only lateral reads as not engaged
+      for engaged in (True, False):
         p.put_bool("IsEngaged", engaged, block=True)
         sunnylinkd.saveParams({"MazdaEpsAngleMode": off})
         assert p.get_bool("MazdaEpsAngleMode") and not p.get_bool("OnroadCycleRequested")
@@ -152,6 +152,27 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
   def test_saveParams_offroad_mode_redirected(self):
     sunnylinkd.saveParams({"OffroadMode": "MQ=="})
     assert self.saved_params == [("OffroadModeRequested", "MQ==", False)]
+
+  def test_saveParams_force_offroad_only_turns_off_while_engaged(self):
+    p = Params()
+    off, on = base64.b64encode(b"0").decode(), base64.b64encode(b"1").decode()
+    sunnylinkd.save_param_from_base64_encoded_string = self.original_save  # ty: ignore[invalid-assignment]
+    try:
+      p.put_bool("IsEngaged", True, block=True)
+      for key in ("OffroadMode", "OffroadModeRequested"):
+        sunnylinkd.saveParams({key: on})
+        assert not p.get_bool("OffroadModeRequested")
+
+      p.put_bool("IsEngaged", False, block=True)
+      sunnylinkd.saveParams({"OffroadModeRequested": on})
+      assert p.get_bool("OffroadModeRequested")
+
+      p.put_bool("IsEngaged", True, block=True)
+      sunnylinkd.saveParams({"OffroadModeRequested": off})
+      assert not p.get_bool("OffroadModeRequested")
+    finally:
+      for k in ("IsEngaged", "OffroadModeRequested"):
+        p.remove(k)
 
   def test_saveParams_mixed(self):
     mixed_params = {

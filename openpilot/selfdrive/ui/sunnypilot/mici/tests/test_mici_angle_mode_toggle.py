@@ -17,10 +17,11 @@ from unittest import mock
 import pytest
 
 from opendbc.car import structs
-from opendbc.car.mazda.values import ANGLE_EPS_FW
+from opendbc.car.mazda.values import ANGLE_EPS_FW, V6_EPS_FW
 from openpilot.selfdrive.ui.sunnypilot.tests.helpers import render
 
-ANGLE = sorted(ANGLE_EPS_FW)[0]
+ANGLE = V6_EPS_FW
+OLDER, = ANGLE_EPS_FW - {V6_EPS_FW}
 STOCK = ANGLE.replace(b"+", b"-")
 
 
@@ -55,6 +56,7 @@ def _started(on: bool):
 @pytest.mark.parametrize("brand, eps, want", [
   ("mazda", ANGLE, True),
   ("mazda", STOCK, False),
+  ("mazda", OLDER, False),  # steers by torque until it has V6
   ("mazda", None, False),
   ("toyota", ANGLE, False),
 ])

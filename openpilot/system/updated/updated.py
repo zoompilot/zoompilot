@@ -245,7 +245,9 @@ class Updater:
       hash_mismatch = self.get_commit_hash(BASEDIR) != self.branches[self.target_branch]
       branch_mismatch = self.get_branch(BASEDIR) != self.target_branch
       on_target_branch = self.get_branch(FINALIZED) == self.target_branch
-      return ((hash_mismatch or branch_mismatch) and on_target_branch)
+      # A fetch stages a copy even when up to date, so a new remote commit alone doesn't mean it was downloaded
+      staged_mismatch = self.get_commit_hash(BASEDIR) != self.get_commit_hash(FINALIZED)
+      return (((hash_mismatch and staged_mismatch) or branch_mismatch) and on_target_branch)
     return False
 
   @property

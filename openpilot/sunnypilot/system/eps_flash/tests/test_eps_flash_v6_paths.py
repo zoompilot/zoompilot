@@ -17,7 +17,7 @@ import pytest
 
 from opendbc.car.mazda import angle as A
 from openpilot.sunnypilot.system.eps_flash import block1 as B1, ccp as C, checksums, epsflashd, patch as P, session as S, \
-  uds_flash as U, v6_layout as L, v6_refusals as V6R, vbf as V, view
+  uds_flash as U, v6_layout as L, v6_refusals as V6R, vbf as V
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import patched
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash_v6 import pin
 from openpilot.sunnypilot.system.eps_flash.tests.v6_car import CAL, V6Car, V6Eps
@@ -91,7 +91,7 @@ def test_a_running_image_no_one_knows(car, base, path):
     if path == "check":
       S.check_running(c.ctx(lock(c)))
     else:
-      S.run_flash(c.ctx(lock(c)), path, **({"rom": "R"} if path == "update" else {}))
+      S.run_flash(c.ctx(lock(c)), path)
   assert c.locked and not c.eps.tried
 
 
@@ -125,7 +125,7 @@ def test_what_we_wrote_or_released_reads_back_wrong(car, path):
   c.eps.on_request = spoil
   with pytest.raises(S.Abort):
     if path == "finish":
-      S.run_flash(c.ctx(calls.append), "update", rom="R")
+      S.run_flash(c.ctx(calls.append), "update")
     else:
       S.recover(c.ctx(calls.append))
   after = calls[calls.index("restarted") + 1:]
@@ -184,18 +184,20 @@ def test_any_sign_keeps_the_lock(car, monkeypatch, but):
 
 # ------------------------------------------------------------------ Finish
 
-def test_finish_is_for_the_pinned_image_alone(car):
+def test_finish_is_for_the_pinned_image_alone(car, monkeypatch):
   c = car()
   c.cut_after_write("update", 0x10000)
   assert c.page()[1] == ["finish", "restore_stock"]
-  c.correct()                             # another V6 image is pinned since: the one that was being written is not finished
+  c.correct()                             # another V6 image since, and this software still names the one that was being written
+  assert c.page()[1] == ["finish", "restore_stock"]
+  monkeypatch.setattr(S, "V6_EARLIER_SHA256", ())       # no more: not finished
   assert c.page()[1] == ["restore_stock"]
   with pytest.raises(S.Abort):
     S.run_flash(c.ctx(), "update", resume=True)
   assert c.tap("restore_stock") and c.held() == "stock"
 
 
-@pytest.mark.parametrize("change", [{"target_sha256": "ab" * 32}, {"direction": "flash"}, {"direction": "restore"}, {"target_sha256": None}])
+@pytest.mark.parametrize("change", [{"target_sha256": "ab" * 32}, {"direction": "restore"}, {"direction": "check"}, {"target_sha256": None}])
 def test_no_other_journal_finishes_v6(car, change):
   c = car()
   c.cut_after_write("update", 0x10000)
@@ -203,34 +205,16 @@ def test_no_other_journal_finishes_v6(car, change):
   assert c.page()[1] == ["restore_stock"]
 
 
-def test_without_a_pinned_image_the_command_is_refused_at_once(car, monkeypatch):
-  """As the software ships until the final image exists: a clear sentence, and not one request to the EPS after the page's own read."""
-  c = car()
+@pytest.mark.parametrize("start", ["new", "stock"])
+def test_without_the_pinned_image_nothing_is_begun(car, monkeypatch, start):
+  c = car(start)
   pin(monkeypatch, None)
   c.page()
   before, sent = c.journal(), []
   c.eps.on_request = sent.append
-  with pytest.raises(S.Abort, match="no released V6 image yet: nothing changed"):
-    S.run_flash(c.ctx(), "update", rom="R")
-  assert not sent
-  c.d._run("update")                      # cmd.py update --rom R, which prints this message; the page reads the part number after it
-  assert not c.d.result["ok"] and "no released V6 image yet: nothing changed" in c.d.result["msg"]
-  assert all(r[:1] == b"\x22" for r in sent) and c.journal() == before and c.held() == "new" and not c.locked
-  assert view.status(c.d.snapshot())[0] == "No V6 update"
-
-
-def test_v6_is_never_the_pages_ordinary_update(car, monkeypatch):
-  """It has a button of its own (test_eps_flash_v6_button.py), which goes with the release switch or the owner's file."""
-  c = car()
-  assert c.page()[1] == ["update_v6", "restore_stock"] and not c.d.snapshot()["offers"]["update"]
-  monkeypatch.setattr(S.R, "V6_RELEASED", False)
-  os.remove(S.R.V6_TEST_FILE)
-  assert c.page()[1] == ["restore_stock"]
-  runs(c, c.img["old"])
-  c.d.store().set_journal({"direction": "flash", "phase": "done", "source_sha256": c.sha["stock"], "target_sha256": c.sha["old"],
-                           "target_f188": V.part_number(c.img["old"])})
-  c.page()
-  assert c.d.snapshot()["offers"]["update_to"] == S.V53_BUILD
+  c.d._run("install" if start == "stock" else "update")
+  assert not c.d.result["ok"] and "the V6 image is not on this device" in c.d.result["msg"]
+  assert not c.eps.tried and (b"\x10\x02" in sent) is (start == "new") and c.journal() == before and c.held() == start and not c.locked
 
 
 # ------------------------------------------------------------------ the erase limit counts 0x10000
@@ -240,7 +224,7 @@ def test_the_erase_limit_of_0x10000(car):
   V6R.create_memory(c.d.store())
   c.d.store().set_cycles({0x10000: S.MAX_CYCLES})
   with pytest.raises(S.Abort, match="erase limit"):
-    S.run_flash(c.ctx(), "update", rom="R")
+    S.run_flash(c.ctx(), "update")
   assert not c.eps.tried
 
 
@@ -248,32 +232,24 @@ def cut_v6(c):
   c.cut_after_write("update", 0x10000)
 
 
-def cut_v53(c):
-  c.plain = True                          # the page's own update, from V5.2
-  c.cut_after_write("update", 0x50000)
+def cut_older(c):
+  """An update between two releases from before V6, as their kits left it."""
+  c.eps.flash[:] = c.img["older"][:0x50000] + b"\xFF" * 0x10000
+  c.eps.writ = True
+  c.eps.reset()
+  c.d.store().set_journal({"direction": "update", "phase": "erased", "source_sha256": c.sha["older"], "target_sha256": c.sha["old"], "open": ["0x50000"]})
 
 
 @pytest.mark.parametrize("start, cut, worn, finish", [
   ("new", cut_v6, 0x10000, False), ("new", cut_v6, 0x40000, False), ("new", cut_v6, 0x30000, False),
-  ("old", cut_v53, 0x10000, True), ("old", cut_v53, 0x50000, False)])
+  ("older", cut_older, 0x10000, True), ("older", cut_older, 0x30000, True), ("older", cut_older, 0x50000, False)])
 def test_finish_counts_the_blocks_of_the_release_it_writes(car, start, cut, worn, finish):
-  """The erase limit of a cut update is that of its own target's blocks (finish_target): V6's when V6 was being written."""
+  """The erase limit of a cut update is that of its own target's blocks: V6's when V6 was being written."""
   c = car(start)
   cut(c)
   assert c.page()[1] == ["finish", "restore_stock"]
   c.d.store().set_cycles({worn: S.MAX_CYCLES})
   assert ("finish" in c.page()[1]) is finish
-
-
-@pytest.mark.parametrize("newest", [False, True])
-def test_the_newest_release_is_not_what_a_cut_v6_update_finishes(car, monkeypatch, newest):
-  """The planted error: with the newest release for a target, which is V5.3's rule, 0x10000 at its limit would be erased once more."""
-  c = car()
-  cut_v6(c)
-  if newest:
-    monkeypatch.setattr(S, "finish_target", lambda j, patches, hardware=True: S.usable_patch(patches, S.STOCK_SHA256, hardware)[0][1]["result_sha256"])
-  c.d.store().set_cycles({0x10000: S.MAX_CYCLES})
-  assert ("finish" in c.page()[1]) is newest
 
 
 def test_a_whole_unit_at_the_limit_is_released(car):
@@ -286,24 +262,9 @@ def test_a_whole_unit_at_the_limit_is_released(car):
 
 # ------------------------------------------------------------------ an image that does not say what it is
 
-@pytest.mark.parametrize("said", [None, "", "another"])
-def test_a_cut_v6_update_is_finished_whatever_became_of_the_switch_file(car, said):
-  """The file is asked for the start. A unit left in its boot is written to the end, or it has no power steering."""
-  c = car()
-  c.cut_after_write("update", 0x10000)
-  if said is None:
-    os.remove(S.R.V6_TEST_FILE)
-  else:
-    with open(S.R.V6_TEST_FILE, "w") as f:
-      f.write(said)
-  assert "finish" in c.page()[1]
-  S.run_flash(c.ctx(), "update", resume=True)
-  assert c.held() == "v6"
-
-
 @pytest.mark.parametrize("repair", [False, True])
 @pytest.mark.parametrize("letter", [b"C", b"D"])
-@pytest.mark.parametrize("build", [None, 0x14, 0x15, A.V6_BUILD])
+@pytest.mark.parametrize("build", [None, 0x14, 0x13, A.V6_BUILD])
 def test_v6_code_with_stocks_limits_is_v6_whatever_its_patch_says(car, build, letter, repair):
   """As a proof image without the raise (K-S0): block 0x10000 is stock's, so only its code tells it. Copied to the device by hand under an old name."""
   c = car()
@@ -316,7 +277,7 @@ def test_v6_code_with_stocks_limits_is_v6_whatever_its_patch_says(car, build, le
 
 
 @pytest.mark.parametrize("build,says,has,why", [
-  (0x14, 0xFA90, 0xFA90, None), (0x15, 0x6ADB, 0x6ADB, None), (0x0A, 0xF272, 0xF272, None),
+  (0x14, 0xFA90, 0xFA90, None), (0x13, 0xFA90, 0xFA90, None), (0x0A, 0xF272, 0xF272, None),
   (None, 0xFA90, 0xFA90, "names no build"), (0x14, 0xFA90, 0x6ADB, "says CAL_ID 64144, the image has 27355"), (0x14, None, 0xFA90, "says CAL_ID None"),
   (0x14, 0x6ADB, 0x6ADB, "nothing here knows build 0x14 with CAL_ID 0x6ADB"), (0x14, 0xFA90, None, "the image has None")])
 def test_a_patch_that_says_another_build_or_calibration_is_refused_on_a_car(car, monkeypatch, build, says, has, why):
@@ -329,7 +290,6 @@ def test_a_patch_that_says_another_build_or_calibration_is_refused_on_a_car(car,
   c.patches[:] = [P.make(c.img["stock"], img, "x", for_car=True, build=build, cal_id=says)]
   ctx = c.ctx()
   ctx.tr = SimpleNamespace(hardware=True)
-  assert (S.usable_patch(ctx.patches, c.sha["stock"], True)[0] is None) is (build is None or not S.R.offered(build))      # without a build not even offered
   if why is None:
     S.image_guard(ctx, img, c.img["stock"])
   else:
@@ -353,7 +313,7 @@ def test_the_shipped_patches_say_what_their_images_are():
 
 
 @pytest.mark.parametrize("plus", [True, False])
-@pytest.mark.parametrize("name", ["v6", "V5.3", "TEST-ONLY"])
+@pytest.mark.parametrize("name", ["v6", "V5.2", "TEST-ONLY"])
 def test_our_code_with_stocks_part_number_is_refused(car, monkeypatch, plus, name):
   c = car()
   img = c.img["v6"] if plus else checksums.fix(patched(c.img["v6"], [(0x37ED7, b"-")]))
@@ -362,11 +322,11 @@ def test_our_code_with_stocks_part_number_is_refused(car, monkeypatch, plus, nam
   pin(monkeypatch, P.sha256(img))
   monkeypatch.setattr(S, "v6_change_outside", lambda *a: None)
   if plus:
-    S.run_flash(c.ctx(), "update", rom="R")
+    S.run_flash(c.ctx(), "update")
     assert c.held() == "v6"
   else:
     with pytest.raises(S.Abort, match="not an image for a car"):
-      S.run_flash(c.ctx(), "update", rom="R")
+      S.run_flash(c.ctx(), "update")
     assert not c.eps.tried and V6R.BEFORE not in (c.journal() or {})
 
 
@@ -383,16 +343,16 @@ def test_one_wrong_byte_in_the_fourth_place_is_found_after_writing(car, at, bit)
 
 
 def test_the_fourth_places_guard_may_not_change():
-  v53, v6 = {"build": S.V52_BUILD, "result_sha256": S.V6_BASE_SHA256}, {"build": A.V6_BUILD}
   src = bytes(0x60000)
+
   def why(*at):
     b = bytearray(src)
     for a in (0x1D12C, V.PN_AT, 0x4F00C, 0x5FF80, *at):     # one allowed byte in each block V6 writes
       b[a] = 1
-    return S.v6_change_outside(v53, v6, src, bytes(b))
+    return S.v6_change_outside(src, bytes(b))
   assert why() is None and why(0x479F0, 0x47FFF) is None
   for a in (0x479DF, 0x479E0, 0x479EF, 0x48000):
-    assert why(a) == f"a V6 change outside its allowed bytes (0x{a:05X}): refusing"
+    assert why(a) == f"V6 changes a byte outside its places (0x{a:05X}): refusing"
 
 
 @pytest.mark.parametrize("lo", [lo for lo, _ in B1.CAVE])
@@ -448,7 +408,7 @@ def test_a_hung_unit_is_restored_through_the_window(car, name):
   assert not c.locked and c.journal()["phase"] == "done"
 
 
-def test_a_hung_install_of_v53_leaves_0x10000_alone(car):
+def test_a_hung_older_release_leaves_0x10000_alone(car):
   c = car()
   hang(c, c.img["new"], {})
   assert c.tap("restore_stock") and c.held() == "stock" and 0x10000 not in c.eps.tried
@@ -481,7 +441,7 @@ ODD = (GONE, None, 7, -1.5, True, "", "x", "0x10000", "ab" * 32, [], [[1]], ["0x
 @pytest.mark.parametrize("where", ["journal", "put aside", "app"])
 def test_no_odd_value_stops_the_page_or_the_restore(car, field, where):
   """V6's own fields and the shared ones: missing, of a wrong type, or a sha no one knows. In the journal of a cut V6 update, in the
-  copy V5.3's kit put aside, and beside a V6 that runs. The way back to stock is there and works in every case."""
+  copy an older kit put aside, and beside a V6 that runs. The way back to stock is there and works in every case."""
   c = car()
   c.cut_after_write("update", 0x10000)
   base, cut = c.journal(), bytes(c.eps.flash)
@@ -525,13 +485,12 @@ def refused_0x10000(c, target):
   assert c.eps.where == "boot"
 
 
-@pytest.mark.parametrize("way", ["update --rom R", "update", "install", "restore"])
-def test_a_planted_v6_image_is_never_what_is_written(car, way):
-  c = car({"update": "old", "install": "stock"}.get(way, "new"))
-  c.plain = True
+@pytest.mark.parametrize("start,way", [("stock", "flash"), ("old", "update"), ("new", "update"), ("new", "restore")])
+def test_a_planted_v6_image_is_never_what_is_written(car, start, way):
+  c = car(start)
   plant(c)
-  S.run_flash(c.ctx(), {"install": "flash", "restore": "restore"}.get(way, "update"), rom="R" if "rom" in way else None)
-  assert c.held() == {"update --rom R": "v6", "restore": "stock"}.get(way, "new")
+  S.run_flash(c.ctx(), way)
+  assert c.held() == ("stock" if way == "restore" else "v6")
 
 
 def test_a_planted_v6_image_is_not_finished(car):
@@ -563,7 +522,7 @@ def test_a_repair_still_knows_the_v6_image_before_a_correction(car):
   assert c.held() == "v6"
 
 
-@pytest.mark.parametrize("build", [A.V6_BUILD, S.V53_BUILD])
+@pytest.mark.parametrize("build", [A.V6_BUILD, 0x14])
 @pytest.mark.parametrize("repair", [False, True])
 def test_the_last_check_before_an_erase_asks_for_the_pin(car, build, repair):
   """Whatever chose it, and also under another build's name: that patch is refused when it is applied, this is behind it."""
@@ -576,16 +535,14 @@ def test_the_last_check_before_an_erase_asks_for_the_pin(car, build, repair):
   assert not c.eps.tried
 
 
-@pytest.mark.parametrize("way", ["install", "update"])
-def test_a_planted_v6_image_in_the_place_of_v53(car, way):
-  c = car("stock" if way == "install" else "old")
-  c.plain = True
-  plant(c, S.V53_BUILD)
-  c.patches[:] = [p for p in c.patches if p["result_sha256"] != c.sha["new"]]
-  before = bytes(c.eps.flash)
+def test_a_patch_without_rom_r_that_changes_block_0x10000_is_never_applied(car):
+  """Planted as an older release that ran here: neither the update from it nor its Finish builds it."""
+  c = car("old")
+  plant(c, 0x14)
   with pytest.raises(S.Abort, match="without rom R changes block 0x10000"):
-    S.run_flash(c.ctx(), "flash" if way == "install" else "update")
-  assert not c.eps.tried and bytes(c.eps.flash) == before
+    S.plan_images(c.ctx(), "update", c.sha["evil"])
+  with pytest.raises(S.Abort, match="without rom R changes block 0x10000"):
+    S.plan_images(c.ctx(), "flash", None, c.sha["evil"])
 
 
 @pytest.mark.parametrize("repair", [False, True])

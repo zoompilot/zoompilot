@@ -469,7 +469,8 @@ other way from 0.3.
 ## LKAS_FAULT and the camera's ERR_BIT_1
 
 The camera's ERR_BIT_1 ("LKAS Fault: Restart the Car", the cluster's "Front Camera Sensor System
-Malfunction" once the HUD frame forwards ERR_BIT) follows a bit the EPS raises first:
+Malfunction" once the HUD frame forwards the camera's fault), when it is an EPS fault, follows a bit
+the EPS raises first (sun or a blocked view set it too, see the fault class below):
 `STEER_RATE.LKAS_FAULT`, byte 6 bit 5, decoded since 2026-09-06. Over 64 h and 16 camera faults
 it is set before 15 of them, the camera follows 5.25 to 5.55 s after every known onset, and it
 never clears (57 runs). The camera is reacting to the EPS, not to our request: `000001bb` had
@@ -518,6 +519,39 @@ car's own detector) and more frequent with `80bb222e8b` (2026-08-29, `STEER_DELT
 with the panda left at 25: routes 00000139, 00000148), matched panda-side on 2026-09-01. Not yet
 run: the EPS/FSC DTC read (`tools/scripts/car/read_dtc_status.py`, parked, before clearing).
 Full investigation: zoompilot-research notes/mazda-camera-fault-2026-09-06.md.
+
+### The camera's fault class
+
+ERR_BIT in CAM_LANEINFO (0x440, bit 40) is only the lowest bit of a 3-bit class, FAULT_CLASS (bits
+42 to 40), so ERR_BIT alone neither tells an EPS fault from a camera that cannot see nor shows class
+4 at all. From the camera's firmware (GSH7-67XK2-K decompiled; the class masks and timers are the
+same in KDD1-A and B61L-P):
+
+| Class | Meaning |
+|---|---|
+| 1 | a vehicle or EPS frame fault, `LKAS_FAULT` held 5 s among them |
+| 2 | a passing condition; the only class that leaves ERR_BIT_1 clear |
+| 3 | sun, glare or fog |
+| 4 | internal |
+| 5 | view blocked or dark (30 s), blurred (600 s) or out of focus (1 s) |
+| 7 | any other fault |
+
+Byte 7 bit 5, VIEW_MONITOR, comes on when the camera's view monitor trips. Classes 3 and 5 are
+conditions that clear; every class 1 and 4 in the logs with the EPS bit in view followed
+`LKAS_FAULT`, and none cleared.
+
+Route 85d88b45455d79b3/00000341, a dark road: VIEW_MONITOR came on at 10.6 m/s with the wheel
+straight, class 5 (`030000000005f060`) 31.4 s later and for 104 s, with ERR_BIT_1 and ERR_BIT_2 on
+0x243 and no `LKAS_FAULT`. Openpilot steered throughout. The HUD frame then forwarded ERR_BIT only,
+so the cluster got class 1. Since 2026-12-26 `create_alert_command` forwards the whole class; class 0
+and 1 give the same frame as before. VIEW_MONITOR and byte 6's 0x80 and 0x20 are not forwarded.
+Carstate still tells a faulted camera by ERR_BIT and ERR_BIT_1 (the LAS switch above, the FSC settle
+gate), and card logs the class and the flag as `CarStateZP.cameraFaultClass` and `cameraViewMonitor`; zoomlink's lateral
+report lists the onsets. None of it alerts, disengages or changes the steering.
+
+Limits: three class 5 events in 175 h of logs, the flag 31.4, 31.5 and 174 s ahead; the tester's own
+camera image (-S) was not read, what the cluster shows for each class
+has not been seen, classes 2 and 7 were never logged, and no log has class 3 or 5 with cruise engaged.
 
 ## The camera's own TJA/CTS state
 

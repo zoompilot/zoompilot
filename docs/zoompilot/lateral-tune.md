@@ -291,12 +291,12 @@ Wire. The per-bin values do not ride on `lateralTorqueParameters` (comma's struc
 upstream sync would collide on). The learner publishes its own `liveTorqueParametersSP`
 message beside every upstream one, at the same 4 Hz cadence and validity: `version`,
 `speedBinCenters`, `speedBinLatAccelFactors`, `speedBinFrictions`, `speedBinValid`, and the
-cache-only `speedBinPoints`, `speedBinDecays` and `speedBinLearned` (empty on the wire). On the wire the service is `customReserved19`, the
+cache-only `speedBinPointsPacked` (before 2026-12-26 `speedBinPoints`, still read), `speedBinDecays` and `speedBinLearned` (empty on the wire). On the wire the service is `customReserved19`, the
 last of sunnypilot's reserved Event slots, so `log.capnp` stays byte-identical to upstream;
 `speed_bin_learner.LIVE_TORQUE_PARAMETERS_SP_SERVICE` names it and `LiveTorqueParametersSP`
 aliases the struct (`custom.CustomReserved19`).
 
-Cache. torqued writes `LiveTorqueParameters` every 240 frames (60 s) with `with_points=True`;
+Cache. torqued writes `LiveTorqueParameters` every 1200 frames (60 s; until 2026-12-26 every 240, which is 12 s) with `with_points=True`;
 that same call is the extension's hook, which writes the same fork struct with the point
 buckets filled to `LiveTorqueParametersSP`. Upstream's cache keeps the restore key (and the
 decay a pre-2026-10-21 fork cache falls back to); the fork's carries its own `version`, the
@@ -305,7 +305,7 @@ centers, the values, the per-bin decays and learned flags, and the points.
 Restore (`_restore_ext_cache`, guards added 2026-09-02 in `fbabecf35c`): both caches
 must carry upstream's restore key (fingerprint, tuning type, offline seeds, VERSION, via
 the CarParams torqued stored beside the cache in `LiveTorqueCarParams`, or `CarParamsPrevRoute`
-for a cache from before 2026-12-08; only a torque-steered car writes either cache, so an
+for a cache from before 2026-12-08, copied there at the first start; only a torque-steered car writes either cache, so an
 angle-mode drive leaves the torque learning as it was) and the fork cache this config's `seed_version` and bin centers. Each
 bin is judged on its own: its value and decay restore only when it was written learned (fit
 since its last reseed; a pre-2026-10-21 cache has no flag and uses the valid flag), so a bin
@@ -439,5 +439,5 @@ The 6.5 m/s friction had been cut to 0.125 by hand on 10-21; the learner took it
 | CX-5 speed bins | 6.5, 9.5, 12.0, 16.4, 21.0, 28.0, 34.5, 37.0 m/s | device values converted, new centers interpolated; 37.0 learns 2.76 vs 2.20 at 34.5; crawl bin and 13 m/s split not supported by CV | device cache 2026-09-29; builds from 2026-09-01, 511 segments |
 | bin sanity | +-0.3 LAF, +-0.5 friction (relaxed 1.0 / 1.0) | upstream's FACTOR_SANITY / FRICTION_SANITY | |
 | filter decay | 50 to 250 (MIN / MAX_FILTER_DECAY) | restored from cache; resetting to MIN re-learned 5x faster per boot | |
-| cache cadence | every 240 sm frames (60 s) | upstream's `LiveTorqueParameters` write | |
+| cache cadence | every 1200 sm frames (60 s) | upstream's `LiveTorqueParameters` write | |
 | `MAZDA_STEER_TO_ZERO_TORQUE_TUNE` | 2.0 | seeded when `TorqueControlTune` is unset on a Mazda with `MazdaFlags.STEER_TO_ZERO_EPS` | |

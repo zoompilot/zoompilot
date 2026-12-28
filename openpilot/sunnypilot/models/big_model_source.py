@@ -6,7 +6,7 @@ See the LICENSE.md file in the root directory for more details.
 
 The built-in big driving model, which zoompilot does not ship.
 
-zoompilot's .lfsconfig leaves big_driving_tinygrad.pkl out of every install
+zoompilot's .lfsconfig leaves big_driving_tinygrad.safetensors out of every install
 and update fetch (about 800 MB, and most devices never run it), so on a
 zoompilot install it is a git lfs pointer. A chestnut instead runs the Default
 big model as an ordinary download through the model manager

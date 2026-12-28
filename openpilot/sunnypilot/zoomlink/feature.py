@@ -13,11 +13,12 @@ from openpilot.sunnypilot.zoomlink import outbox
 
 class Drive:
   """The drive as drive_summary last read it: features read this instead of parsing the same messages again."""
-  __slots__ = ("alert", "dist", "lat_active", "long_active", "pressed", "torque", "v")
+  __slots__ = ("alert", "dist", "lat_active", "long_active", "pressed", "qlog", "torque", "v")
 
   def __init__(self):
     self.v = self.torque = self.dist = 0.   # dist: m driven so far
     self.pressed = self.long_active = self.lat_active = False
+    self.qlog = ""     # the segment's qlog being read
     self.alert = ""    # selfdriveState.alertType: "<event>/<event type>", "" when none
 
 

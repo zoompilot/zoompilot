@@ -4,7 +4,7 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-"update to V6" on the comma 4's page: what it sends, and the whole update through it on the simulated unit.
+Install and Update of V6 on the comma 4's page: what it sends, and the whole update through it on the simulated unit.
 """
 import os
 
@@ -22,7 +22,7 @@ from openpilot.sunnypilot.system.eps_flash.tests.v6_car import V6Car
 class Page:
   """The page over the simulated daemon: a tap is the button and its slider, the command goes in as the daemon's loop takes it."""
 
-  def __init__(self, tmp_path, monkeypatch, status=None):
+  def __init__(self, tmp_path, monkeypatch, status=None, start="new"):
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts import eps_flash
     from openpilot.system.ui.lib.application import gui_app
     self.gui, self.dialog = gui_app, eps_flash.BigConfirmationDialog
@@ -31,8 +31,7 @@ class Page:
     self.n = 0
     self.c = None
     if status is None:
-      self.c = V6Car(tmp_path, monkeypatch)
-      self.c.plain = True                     # the command says rom R, or nobody does
+      self.c = V6Car(tmp_path, monkeypatch, start)
     monkeypatch.setattr(gui_app, "push_widget", self.pushed.append)
     self.layout = eps_flash.EpsFlashLayoutMici(status_source=lambda: self.seen if status is None else status, send=self.sent.append)
     if self.c:
@@ -79,19 +78,12 @@ class Page:
 def test_it_sends_what_the_command_sends(gui, params, tmp_path, monkeypatch):
   p = Page(tmp_path, monkeypatch, STATES["v6_offered"])
   p.look()
-  p.layout._on_action("update_v6")
+  p.layout._on_action("update")
   assert p.sent == [] and len(p.pushed) == 1, "nothing goes out before the slider"
   p.pushed.pop()._confirm_callback()
-  want = cmdline.command(cmdline.parse(["update", "--rom", "R"]), 1)
+  want = cmdline.command(cmdline.parse(["update"]), 1)
   (got,) = p.sent
   assert {**got, "id": 0, "at": 0} == {**want, "id": 0, "at": 0} and type(got["id"]) is type(want["id"]) and got["at"] >= 0
-
-
-def test_other_buttons_name_no_rom(gui, params, tmp_path, monkeypatch):
-  p = Page(tmp_path, monkeypatch, STATES["v6_offered"])
-  for a in ("update", "restore_stock", "install", "finish"):
-    p.confirm(a)
-    assert p.sent[-1]["cmd"] == a and "rom" not in p.sent[-1]
 
 
 def test_a_double_tap_is_one_slider_and_one_command(gui, params, tmp_path, monkeypatch):
@@ -104,8 +96,8 @@ def test_a_double_tap_is_one_slider_and_one_command(gui, params, tmp_path, monke
   assert len(ended) == 1 and sent == []                      # it goes out as the slider leaves, once
   # two commands all the same: the daemon runs one, and the button is gone after it
   p = Page(tmp_path, monkeypatch)
-  p.confirm("update_v6")
-  p.confirm("update_v6")
+  p.confirm("update")
+  p.confirm("update")
   runs, real = [], p.c.d._run
   p.c.d._run = lambda a: (runs.append(a), p.c.d.handle(p.sent[1]), real(a))
   p.c.d.handle(p.sent[0])
@@ -113,20 +105,20 @@ def test_a_double_tap_is_one_slider_and_one_command(gui, params, tmp_path, monke
   assert runs == ["update"] and p.c.held() == "v6"
   p.seen = p.c.d.snapshot()
   p.look()
-  assert "update_v6" not in p.shown()
+  assert "update" not in p.shown()
 
 
 def test_the_whole_update_from_the_page(gui, params, tmp_path, monkeypatch):
   p = Page(tmp_path, monkeypatch)
-  assert p.shown() == ["update_v6", "restore_stock"]
+  assert p.shown() == ["update", "restore_stock"]
   busy = []
 
   def during(req):
     st = {**p.c.d.snapshot(), "busy": True}
     busy.append((view.card(st).title, [a for a, _ in view.buttons(st)]))
   p.c.eps.on_request = during
-  assert p.tap("update_v6") and p.c.held() == "v6" and p.c.eps.tried and not p.c.locked
-  assert {t for t, _ in busy} == {"updating"} and not any("update_v6" in b for _, b in busy)
+  assert p.tap("update") and p.c.held() == "v6" and p.c.eps.tried and not p.c.locked
+  assert {t for t, _ in busy} == {"updating"} and not any("update" in b for _, b in busy)
   assert p.card().title == "updated" and p.card().detail == view.RESTART and p.shown() == ["restore_stock"]
   p.c.eps.on_request = lambda req: None
   p.open()                                                   # after ignition off and on
@@ -137,30 +129,34 @@ def test_the_whole_update_from_the_page(gui, params, tmp_path, monkeypatch):
 def test_a_refusal_of_block_0x10000_and_the_way_back(gui, params, tmp_path, monkeypatch):
   p = Page(tmp_path, monkeypatch)
   p.c.eps.erases[0x10000] = ["locked"]
-  assert not p.tap("update_v6") and p.card().title == "stopped" and "update_v6" not in p.shown()
+  assert not p.tap("update") and p.card().title == "stopped" and "update" not in p.shown()
   p.open()
   assert p.shown() == ["restore_stock"] and p.tap("restore_stock") and p.c.held() == "new"
   p.open()
-  assert "update_v6" not in p.shown() and p.c.eps.runs()     # no second try at V6
+  assert "update" not in p.shown() and p.c.eps.runs()     # no second try at V6
 
 
 @pytest.mark.parametrize("way", ["finish", "restore_stock"])
 def test_a_cut_and_the_way_on_and_back(gui, params, tmp_path, monkeypatch, way):
   p = Page(tmp_path, monkeypatch)
   p.c.cut_at("half", 0x10000)
-  assert not p.tap("update_v6") and not p.c.eps.runs()
+  assert not p.tap("update") and not p.c.eps.runs()
   p.open()
   assert p.shown() == ["finish", "restore_stock"] and p.card().title == "flash unfinished"
   assert p.tap(way) and p.c.held() == ("v6" if way == "finish" else "stock")
   p.open()
-  assert "update_v6" not in p.shown()
+  assert "update" not in p.shown()
 
 
 def test_a_refusal_before_the_erase_from_the_page(gui, params, tmp_path, monkeypatch):
-  """The file goes between the look and the slider: the daemon asks again."""
-  from openpilot.sunnypilot.system.eps_flash import release
-  monkeypatch.setattr(release, "V6_RELEASED", False)
+  """The image goes between the look and the slider: the daemon asks again."""
   p = Page(tmp_path, monkeypatch)
-  os.remove(release.V6_TEST_FILE)
-  assert not p.tap("update_v6") and not p.c.eps.tried and p.c.held() == "new"
-  assert "update_v6" not in p.shown()
+  os.remove(tmp_path / "patches" / "16.json")
+  assert not p.tap("update") and not p.c.eps.tried and p.c.held() == "new"
+  assert "update" not in p.shown()
+
+
+@pytest.mark.parametrize("start", ["stock", "older", "old"])
+def test_v6_from_stock_and_from_every_release(gui, params, tmp_path, monkeypatch, start):
+  p = Page(tmp_path, monkeypatch, start=start)
+  assert p.tap("install" if start == "stock" else "update") and p.c.held() == "v6"

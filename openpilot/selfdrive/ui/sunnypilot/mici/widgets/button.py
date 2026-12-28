@@ -9,6 +9,7 @@ See the LICENSE.md file in the root directory for more details.
 
 import math
 from collections.abc import Callable
+from enum import Enum
 
 import raylib_nb as rl
 
@@ -334,7 +335,9 @@ class BigMultiParamToggleSP(SupersededPill, BigMultiParamToggle):
     self._store(self._options.index(self.value))
 
   def _store(self, idx: int):
-    self._params.put(self._param, self._values[idx] if self._values is not None else idx, block=True)
+    value = self._values[idx] if self._values is not None else idx
+    # Params takes the exact type of the key, and an IntEnum member is not one
+    self._params.put(self._param, value.value if isinstance(value, Enum) else value, block=True)
 
   def _select_skipping(self, mouse_pos, blocked: set[int]):
     BigToggle._handle_mouse_release(self, mouse_pos)

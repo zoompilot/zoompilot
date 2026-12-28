@@ -28,8 +28,8 @@ A stop that can be withdrawn (forced offroad, through its exit button) proceeds 
 restored or notNeeded and stays open on failed: the vehicle keeps neutral replacement traffic
 going and a late recovery still completes it. A stop with no cancel (cycle, reboot, shutdown,
 uninstall) proceeds on any answer, and on failed leaves FAILED_KEY for the next session's
-alert (only an onroad cycle keeps it: manager start and ignition clear it). Either proceeds after HANDBACK_WAIT_T with no answer at all,
-which means no card is alive to give one. Ignition off and power loss cannot be held.
+alert (only an onroad cycle keeps it: manager start and ignition clear it). Either proceeds after HANDBACK_WAIT_T disengaged with no
+answer at all, which means no card is alive to give one. Ignition off and power loss cannot be held.
 """
 import time
 
@@ -121,7 +121,9 @@ class StockEcuHandBackGate:
       cloudlog.warning(f"stock ECU hand-back {self.request_id} withdrawn by another consumer, asking again")
       self._open()
       return False
-    if self.now() - self.requested_ts > HANDBACK_WAIT_T:
+    if self.params.get_bool("IsEngaged"):
+      self.requested_ts = self.now()  # card holds its answer until the driver disengages
+    elif self.now() - self.requested_ts > HANDBACK_WAIT_T:
       cloudlog.error(f"stock ECU hand-back {self.request_id} unanswered, ending onroad anyway")
       self._close()
       return True
@@ -170,15 +172,16 @@ class StockEcuHandBackServer:
       CC_SP.stockEcuHandBack = self.restored
       return
     request_id = self.request["id"]
+    # Never start on an engaged car: the stop that follows drops steering, and the hand-back
+    # revokes availability under the driver. Once started it runs to its end, and the answer that
+    # ends onroad waits for a driver who engaged meanwhile.
+    if not self.started and enabled:
+      return
     if state == StockEcuState.NOT_NEEDED:
       self._answer(request_id, state)
       return
-    # Never start on an engaged car: the hand-back revokes availability under the driver.
-    # Once started it runs to its end.
-    if not self.started and enabled:
-      return
     self.started = True
     CC_SP.stockEcuHandBack = True
-    if state in ANSWERS:
+    if state in ANSWERS and not enabled:
       self._answer(request_id, state)
       self.restored = state == StockEcuState.RESTORED

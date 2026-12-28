@@ -1,3 +1,37 @@
+zoompilot 1.0
+=============
+* openpilot 1.0 and later fixes, and sunnypilot of 2026-12-27. Updating installs a new AGNOS.
+* Mazda longitudinal is now the default
+  * New installs on CX-5 2022+, CX-8, CX-9 2021+, and Mazda 3 and 6 with a 2022+ EPS. No alpha toggle needed.
+  * Already installed? Your setting is kept. On stock MRCC, turn off Use Mazda Cruise to try it. On alpha longitudinal, set radar to active.
+  * Uses the new Radar Active, so radar and emergency braking (AEB) stay on. AEB is not validated: don't count on it.
+  * If Radar Active keeps faulting on your car, it switches to Radar Disabled, which has no radar AEB.
+  * Ready the moment the car starts.
+  * Four following distances on the dash's distance bars, tuned to match stock MRCC.
+  * Smoother gas and braking, and smoother into and out of Auto Hold.
+* Mazda angle steering EPS firmware (experimental, optional)
+  * Back up, flash and restore the EPS from Developer settings.
+  * V6 for every Mazda with the same EPS: up to 39% more steering torque, mostly 30 to 50 mph.
+  * Only V6 steers by angle now. On an older version, update it to V6 from any release. Until then it steers by torque.
+  * Restore stock before you uninstall or switch forks.
+* Mazda fixes
+  * The TJA button no longer sets off a front camera malfunction.
+  * Fixed a steering fault at startup.
+* Slow for Curves no longer brakes for a turn you signal, or right after it.
+* Lane turn desire: fewer turns started too early, and steering against one stops it right away.
+* Smoked Cheddar is the default driving model on new installs. Your current model is kept.
+* Springbock is the default big model on a chestnut, and a chestnut fault that gave wrong model results is fixed.
+* New Wi-Fi manager from comma, which scans for networks by itself.
+  * Your saved networks are kept. Enterprise Wi-Fi and static IP addresses are no longer supported.
+* New Cloud menu
+  * Send a Drive: securely send me a drive's logs directly from comma (no video, but they include your VIN and where you drove).
+  * Shows a Support Name to give on Discord when you ask for help.
+  * zoompilot now reports your version, comma's IDs and car fingerprint to me (no VIN).
+  * It also reports drive stats: turns with the blinker on, and on Mazda steering, Radar Active and faults (no video or location).
+* jetlink: faster and more reliable model downloads, which keep going while you drive.
+* Fixed video freezing for a whole drive.
+* Fixed a crash when changing the speed limit source.
+
 zoompilot v2026.12.24
 =====================
 * Mazda longitudinal is now the default

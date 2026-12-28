@@ -19,13 +19,13 @@ from openpilot.system.manager.process import ManagerProcess, NativeProcess, Pyth
 from openpilot.sunnypilot import jetlink_adapter
 
 AUDIO_PROCESSES = ("micd", "soundd")
+ENCODER_PROCESSES = ("encoderd", "stream_encoderd")
 
 
-class RestartingPythonProcess(PythonProcess):
-  """A PythonProcess that manager starts again after it dies: start() leaves
-  a proc that has exited in place for good. For jetlinkd, which holds the USB
-  gadget for as long as the link is on; jetlink's owner adopts what a dead
-  one left and holds a crash loop back itself.
+class RestartMixin(ManagerProcess):
+  """In front of PythonProcess or NativeProcess: manager starts the process
+  again after it dies, where start() leaves a proc that has exited in place
+  for good.
 
   One that dies within QUICK_DEATH of its start never got that far (an
   import error, a raise before the owner's loop, a second owner stepping
@@ -49,20 +49,32 @@ class RestartingPythonProcess(PythonProcess):
   def start(self) -> None:
     now = self.now()
     if self.proc is not None and self.proc.exitcode is not None:
-      if self.shutting_down:
-        pass  # manager asked for this exit (a non-blocking stop): not a crash
-      elif now - self.started_at < self.QUICK_DEATH:
-        self.backoff = min(self.BACKOFF_MAX, 2 * self.backoff or self.BACKOFF)
-        self.next_start = now + self.backoff
-        cloudlog.warning(f"{self.name} died {now - self.started_at:.1f} s after it started, starting it again in {self.backoff:.0f} s")
-      else:
-        self.backoff = 0.0
-      self.stop()  # reaps it, logs the exit code and clears proc
+      if not self.shutting_down:  # else manager asked for this exit (a non-blocking stop): not a crash
+        self.died(now - self.started_at, now)
+      super().stop()  # reaps it, logs the exit code and clears proc
     if self.proc is None:
       if now < self.next_start:
         return
       self.started_at = now
     super().start()
+
+  def died(self, lifetime: float, now: float) -> None:
+    self.back_off(lifetime, now)
+    if self.backoff:
+      cloudlog.warning(f"{self.name} died {lifetime:.1f} s after it started, starting it again in {self.backoff:.0f} s")
+
+  def back_off(self, lifetime: float, now: float) -> None:
+    if lifetime < self.QUICK_DEATH:
+      self.backoff = min(self.BACKOFF_MAX, 2 * self.backoff or self.BACKOFF)
+      self.next_start = now + self.backoff
+    else:
+      self.backoff = 0.0
+
+
+class RestartingPythonProcess(RestartMixin, PythonProcess):
+  """For jetlinkd, which holds the USB gadget for as long as the link is on;
+  jetlink's owner adopts what a dead one left and holds a crash loop back
+  itself."""
 
 
 class AudioProcess(RestartingPythonProcess):
@@ -82,7 +94,7 @@ class AudioProcess(RestartingPythonProcess):
     if self.proc is None and not self.sound_card_present():
       self.wanted = True
       return
-    super().start()  # its reap of a dead proc goes through stop()
+    super().start()
     self.wanted = True
 
   def stop(self, *args, **kwargs):
@@ -97,6 +109,86 @@ class AudioProcess(RestartingPythonProcess):
     return state
 
 
+class CrashRestartMixin(RestartMixin):
+  """For a process the driver misses at once. The first death is followed by a
+  start in the same manager pass; the backoff begins with the next one, if it
+  comes within QUICK_DEATH of that start. A stop by manager ends the count, so
+  a new drive does not wait out the last one's. Every death manager did not
+  ask for is an error event."""
+  QUICK_DEATH = 60.0
+  REPORT_MISSING: bool  # whether shouldBeRunning stays set while it is dead or waiting, which is processNotRunning
+
+  def __init__(self, *args, **kwargs):
+    super().__init__(*args, **kwargs)
+    self.wanted = False
+    self.restarted = False
+
+  def start(self) -> None:
+    proc = self.proc
+    super().start()
+    if self.proc is not None and self.proc is not proc:
+      self.started_at = self.now()  # after the stop of an earlier one, which can block for seconds
+    self.wanted = True
+
+  def stop(self, *args, **kwargs):
+    if self.proc is not None and self.proc.exitcode is not None and not self.shutting_down:
+      self.log_death(self.now() - self.started_at)  # died just before manager stopped wanting it
+    self.wanted = self.restarted = False
+    self.backoff = self.next_start = 0.0
+    return super().stop(*args, **kwargs)
+
+  def died(self, lifetime: float, now: float) -> None:
+    if self.restarted:
+      self.back_off(lifetime, now)
+    self.restarted = True
+    self.log_death(lifetime)
+
+  def log_death(self, lifetime: float) -> None:
+    assert self.proc is not None
+    cloudlog.event("process died", name=self.name, exit_code=self.proc.exitcode, lifetime=lifetime, restart_in=self.backoff, error=True)
+
+  def get_process_state_msg(self):
+    state = super().get_process_state_msg()
+    if not state.running:
+      state.shouldBeRunning = self.REPORT_MISSING and self.wanted
+    return state
+
+
+class UIProcess(CrashRestartMixin, PythonProcess):
+  """The driver is told that the screen is gone, even when the next ui starts
+  before managerState could show it: one message after each death reports it
+  missing. selfdrived soft-disables on that and recovers with the next."""
+  REPORT_MISSING = True
+
+  def __init__(self, *args, **kwargs):
+    super().__init__(*args, **kwargs)
+    self.report_death = False
+    self.death_reported = False  # it died between the pass and the message, which showed it
+
+  def died(self, lifetime: float, now: float) -> None:
+    super().died(lifetime, now)
+    self.report_death = not self.death_reported
+    self.death_reported = False
+
+  def stop(self, *args, **kwargs):
+    self.report_death = self.death_reported = False
+    return super().stop(*args, **kwargs)
+
+  def get_process_state_msg(self):
+    state = super().get_process_state_msg()
+    if self.report_death:
+      state.running = False
+      state.shouldBeRunning = True
+      self.report_death = False
+    elif self.proc is not None and not state.running:
+      self.death_reported = True
+    return state
+
+
+class EncoderProcess(CrashRestartMixin, NativeProcess):
+  REPORT_MISSING = False  # losing video must not disengage or block engaging
+
+
 def use_github_runner(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started and not PC and params.get_bool("EnableGithubRunner") and (
     not params.get_bool("NetworkMetered") and not params.get_bool("GithubRunnerSufficientVoltage"))
@@ -106,11 +198,22 @@ def always(started: bool, params: Params, CP: car.CarParams) -> bool:
   return True
 
 
+def restarting(p: ManagerProcess) -> ManagerProcess:
+  """The same process in the class that starts it again, for the ones that have one."""
+  if isinstance(p, PythonProcess) and p.name in AUDIO_PROCESSES:
+    return AudioProcess(p.name, p.module, p.should_run, enabled=p.enabled)
+  if isinstance(p, PythonProcess) and p.name == "ui" and not PC:  # on a PC closing the window ends it
+    return UIProcess(p.name, p.module, p.should_run, enabled=p.enabled)
+  if isinstance(p, NativeProcess) and p.name in ENCODER_PROCESSES:
+    return EncoderProcess(p.name, p.cwd, p.cmdline, p.should_run, enabled=p.enabled)
+  return p
+
+
 def extend_procs(procs: list[ManagerProcess]) -> list[ManagerProcess]:
-  """process_config's list with micd and soundd as AudioProcess, jetlinkd beside
-  the model manager, zoomlinkd, and the GitHub runner at the end."""
-  procs = [AudioProcess(p.name, p.module, p.should_run, enabled=p.enabled) if p.name in AUDIO_PROCESSES else p
-           for p in procs]
+  """process_config's list with micd, soundd, ui and the encoders in their
+  restarting classes, jetlinkd beside the model manager, zoomlinkd, and the
+  GitHub runner at the end."""
+  procs = [restarting(p) for p in procs]
 
   # runs onroad too: jetlinkd holds the USB gadget open for as long as the link
   # is enabled. A gadget whose owner exits leaves the bus, and that is the

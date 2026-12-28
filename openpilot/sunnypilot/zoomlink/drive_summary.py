@@ -69,6 +69,7 @@ def count(qlogs: list[str], features=None) -> tuple[dict, list]:
   subs = _subscribers(feats)
   t0 = last_cs = None
   for q in qlogs:
+    drive.qlog = q
     try:
       for e in logstream.events(q, services):
         w, mono = e.which(), e.logMonoTime

@@ -4,10 +4,9 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-V6 through the kit with the real images, on the kit's simulated unit (V6Car): stock, V5.2, V5.3 and the newest trial build of V6. Everything
-of the kit runs as shipped, its lists and its look at the image too; only V6's three locks (placeholder mark, pin, switch file) are opened,
-for this simulated unit. The images are not in this repo: EPS_STOCK_IMAGE, EPS_V52_IMAGE, EPS_V53_IMAGE, EPS_V6_CARLIKE. Nothing here is a
-flash of a real EPS.
+V6 through the kit with the real images, on the kit's simulated unit (V6Car): stock, every older release, the first V6 and V6. Everything of
+the kit runs as shipped, its lists, its patches (but for the test-only mark) and its look at the image too. The patches need the stock image and nothing else:
+EPS_STOCK_IMAGE, which is not in this repo. Nothing here is a flash of a real EPS.
 """
 import json
 import os
@@ -16,29 +15,36 @@ import struct
 import pytest
 
 from opendbc.car.mazda import angle as A
-from openpilot.sunnypilot.system.eps_flash import block1 as B1, checksums, patch as P, release as R, session as S, v6_layout as L, vbf as V
+from openpilot.sunnypilot.system.eps_flash import block1 as B1, checksums, patch as P, session as S, v6_layout as L, vbf as V
 from openpilot.sunnypilot.system.eps_flash.tests import v6_car as VC
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash_v6 import pin
 
-ENV = {"stock": "EPS_STOCK_IMAGE", "v52": "EPS_V52_IMAGE", "v53": "EPS_V53_IMAGE", "v6": "EPS_V6_CARLIKE"}
-pytestmark = pytest.mark.skipif(not all(os.path.isfile(os.environ.get(e, "")) for e in ENV.values()), reason=f"{', '.join(ENV.values())} not set")
-BLOCKS = L.BASE_TO_V6_BLOCKS
+STOCK = os.environ.get("EPS_STOCK_IMAGE", "")
+pytestmark = pytest.mark.skipif(not os.path.isfile(STOCK), reason="EPS_STOCK_IMAGE does not name the stock image")
+BLOCKS = L.V6_BLOCKS
+# the older releases by their names, the first V6 (on cars since 2026-12-24) and V6
+OLDER = {"0A": 0x0A, "0C": 0x0C, "V3": 0x10, "V4": 0x11, "V5": 0x12, "V5.1": 0x13, "V5.2": 0x14}
 # before V6Car puts its own in their place
-REAL = (B1.problems, checksums.report, {n: getattr(S, n) for n in ("STOCK_SHA256", "STOCK_REST_SHA256", "V52_RESULT_SHA256", "V53_RESULT_SHA256",
-                                                                   "V6_BASE_SHA256")})
+REAL = (B1.problems, checksums.report, {n: getattr(S, n) for n in ("STOCK_SHA256", "STOCK_REST_SHA256", "V6_RESULT_SHA256", "V6_EARLIER_SHA256")})
+LOAD_RELEASES = S.load_releases
 IMG: dict[str, bytes] = {}
+PATCH: dict[str, dict] = {}
 
 
 @pytest.fixture(autouse=True, scope="module")
 def images():
-  for n, e in ENV.items():
-    with open(os.environ[e], "rb") as f:
-      IMG[n] = f.read()
+  with open(STOCK, "rb") as f:
+    IMG["stock"] = f.read()
+  for _, p in S.load_patches(S.PATCH_DIRS[:1]):
+    name = {REAL[2]["V6_RESULT_SHA256"]: "v6", REAL[2]["V6_EARLIER_SHA256"][0]: "v6 first"}.get(p["result_sha256"]) or \
+      next((n for n, b in OLDER.items() if b == p["build"]), None)
+    if name is not None:
+      IMG[name], PATCH[name] = P.apply(p, IMG["stock"]), p
 
 
 def v6_patch(img=None, **kw) -> dict:
   img = IMG["v6"] if img is None else img
-  return P.make(IMG["stock"], img, "V6 trial", for_car=True, **{"build": A.V6_BUILD, "cal_id": B1.cal_id_of(img), "rom": "R", **kw})
+  return P.make(IMG["stock"], img, "V6", for_car=True, **{"build": A.V6_BUILD, "cal_id": B1.cal_id_of(img), "rom": "R", **kw})
 
 
 class Real(VC.V6Car):
@@ -46,13 +52,11 @@ class Real(VC.V6Car):
     super().__init__(tmp_path, mp, "new")
     mp.setattr(B1, "problems", REAL[0])
     mp.setattr(checksums, "report", REAL[1])
+    mp.setattr(S, "load_releases", LOAD_RELEASES)
     for n, v in REAL[2].items():
       mp.setattr(S, n, v)
-    mp.setattr(R, "V53_RELEASED", False)                   # as shipped: the page's Install writes V5.2
     self.img, self.sha = dict(IMG), {n: P.sha256(i) for n, i in IMG.items()}
-    self.give([P.make(IMG["stock"], IMG["v52"], "V5.2", for_car=True, build=S.V52_BUILD, cal_id=A.CAL_ID_R9C),
-               P.make(IMG["stock"], IMG["v53"], "V5.3", for_car=True, build=S.V53_BUILD, cal_id=A.CAL_ID_R9G), v6_patch()])
-    pin(mp, self.sha["v6"])
+    self.give([{**p, "test_only": False} for p in PATCH.values()])      # every patch as one for a car
     st = self.d.store()
     e = st.backups()[0]
     with open(os.path.join(st.dumps, "c1.bin"), "wb") as f:
@@ -60,9 +64,12 @@ class Real(VC.V6Car):
     S._write_json(st.backup_path, [{**e, "code_sha256": self.sha["stock"], "assist_sets": [5, 5]}])
     self.eps = VC.V6Eps(IMG[start])
     self.eps.images = list(IMG.values())
-    src = "v52" if start == "v6" else "stock"
-    st.set_journal({"direction": "update" if start == "v6" else "flash", "phase": "done", "source_sha256": self.sha[src],
-                    "target_sha256": self.sha[start], "target_f188": V.part_number(IMG[start])})
+    if start == "stock":
+      os.remove(st.journal_path)
+    else:
+      src = "V5.2" if start.startswith("v6") else "stock"
+      st.set_journal({"direction": "update" if start.startswith("v6") else "flash", "phase": "done", "source_sha256": self.sha[src],
+                      "target_sha256": self.sha[start], "target_f188": V.part_number(IMG[start])})
 
   def give(self, patches):
     self.patches[:] = patches
@@ -71,9 +78,23 @@ class Real(VC.V6Car):
     for i, p in enumerate(patches):
       (self.tmp_path / "patches" / f"{i}.json").write_text(json.dumps(p))
 
-  def install_v52(self):
+  def install(self):
     self.recover()
-    return self.tap("install")
+    return self.tap("install") and self.is_all("v6")
+
+  def start(self, start):
+    """The page's Install from stock, its Update from a release."""
+    return self.run("install" if start == "stock" else "update")
+
+  def run(self, action):
+    self.page()
+    try:
+      self.d._run(action)
+    except VC.Crash:
+      self.eps.on_request = lambda req: None
+      self.boot_comma()
+      return False
+    return self.d.result["ok"]
 
   def is_all(self, name) -> bool:
     return bytes(self.eps.flash) == IMG[name] and self.held() == name
@@ -87,54 +108,58 @@ def car(tmp_path, monkeypatch):
 # ------------------------------------------------------------------ the images and the kit's lists
 
 def test_the_images_are_the_real_ones():
-  assert [P.sha256(IMG[n]) for n in ("stock", "v52", "v53")] == [REAL[2][k] for k in ("STOCK_SHA256", "V52_RESULT_SHA256", "V53_RESULT_SHA256")]
-  assert REAL[2]["V6_BASE_SHA256"] == REAL[2]["V52_RESULT_SHA256"] and REAL[2]["V6_BASE_SHA256"].startswith("64d140e7") and B1.v6_code(IMG["v6"])
+  assert P.sha256(IMG["stock"]) == REAL[2]["STOCK_SHA256"] and P.sha256(IMG["v6"]) == REAL[2]["V6_RESULT_SHA256"]
+  assert set(IMG) == {"stock", *OLDER, "v6 first", "v6"}
+  assert {n for n, i in IMG.items() if B1.v6_code(i)} == {"v6 first", "v6"}
 
 
 def test_v6s_places_are_the_lists():
-  """Every byte that differs from V5.2 is in a list, every guard is empty, every place is used, and the four blocks are the four."""
-  a, b = IMG["v52"], IMG["v6"]
+  """Every byte that differs from stock is in a list, every guard is empty, every place is used, and the four blocks are the four."""
+  a, b = IMG["stock"], IMG["v6"]
   diff = [i for i in range(len(a)) if a[i] != b[i]]
-  assert [i for i in diff if not any(lo <= i < hi for lo, hi in L.BASE_TO_V6_RANGES)] == []
+  assert [i for i in diff if not any(lo <= i < hi for lo, hi in L.V6_RANGES)] == []
   assert sorted({i & ~0xFFFF for i in diff}) == list(BLOCKS)
   assert all(b[lo:hi] == b"\xFF" * (hi - lo) for lo, hi in L.GUARDS)
-  assert all(any(lo <= i < hi for i in diff) for lo, hi in L.BASE_TO_V6_RANGES)
+  assert all(any(lo <= i < hi for i in diff) for lo, hi in L.V6_RANGES)
   assert struct.unpack(">9h", b[slice(*L.APP_AXIS)]) == struct.unpack(">9h", b[slice(*L.MON_AXIS)]) == L.V6_AXIS
+
+
+def test_the_two_v6_images_have_the_same_torque_tables():
+  """What differs is for whom the raise is on, never how high it is."""
+  for span in (L.APP_AXIS, L.APP_TABLE, L.MON_AXIS, L.MON_TABLE):
+    assert IMG["v6"][slice(*span)] == IMG["v6 first"][slice(*span)]
 
 
 def test_the_kits_look_at_every_image():
   assert {n: B1.problems(i, IMG["stock"]) for n, i in IMG.items()} == {n: [] for n in IMG}
   P.check(v6_patch())
-  old, new = {"build": S.V52_BUILD, "result_sha256": S.V52_RESULT_SHA256}, {"build": A.V6_BUILD, "rom": "R"}
-  assert S.v6_change_outside(old, new, IMG["v52"], IMG["v6"]) is None
+  assert S.v6_change_outside(IMG["stock"], IMG["v6"]) is None
 
 
-def test_todays_locks_still_refuse(car, monkeypatch):
-  c = car("v52")
-  monkeypatch.setattr(R, "V6_PLACEHOLDERS", True)
-  assert not c.start_v6() and "no released V6 image yet" in c.d.result["msg"] and c.is_all("v52") and not c.eps.tried
-  monkeypatch.setattr(R, "V6_PLACEHOLDERS", False)
-  os.unlink(R.V6_TEST_FILE)
-  assert not c.start_v6() and "it needs" in c.d.result["msg"] and c.is_all("v52") and not c.eps.tried
+@pytest.mark.parametrize("start", ["stock", "V5.2"])
+def test_a_test_build_is_offered_to_no_car(car, start):
+  c = car(start)
+  c.give([{**p, "test_only": p["result_sha256"] == c.sha["v6"]} for p in PATCH.values()])
+  assert not {"install", "update"} & {*c.page()[1]}
 
 
 # ------------------------------------------------------------------ there and back
 
-def test_from_v52_to_v6_and_back_byte_for_byte(car):
-  c = car("v52")
-  assert c.start_v6(), c.d.result
-  assert c.is_all("v6") and sorted(c.eps.tried) == list(BLOCKS)
+@pytest.mark.parametrize("start", ["stock", *OLDER])
+def test_to_v6_and_back_byte_for_byte(car, start):
+  c = car(start)
+  assert c.page()[1] == (["install"] if start == "stock" else ["update", "restore_stock"])
+  assert c.start(start), c.d.result
+  assert c.is_all("v6") and sorted(c.eps.tried) == list(BLOCKS) and not c.locked
   assert c.tap("restore_stock"), c.d.result
   assert bytes(c.eps.flash) == IMG["stock"]
-  assert c.install_v52() and c.is_all("v52"), c.d.result
-  assert c.start_v6() and c.is_all("v6")                    # and there again
+  assert c.install()                                        # and there again
 
 
-@pytest.mark.parametrize("start", ["stock", "v53"])
-def test_v6_starts_from_v52_alone(car, start):
-  c = car(start)
-  assert not c.start_v6() and bytes(c.eps.flash) == IMG[start] and not c.eps.tried
-  assert start == "stock" or "V6 starts from V5.2" in c.d.result["msg"]
+def test_the_first_v6_is_updated_by_command_alone(car):
+  c = car("v6 first")
+  assert c.page()[1] == ["restore_stock"]
+  assert c.run("update") and c.is_all("v6")
 
 
 @pytest.mark.parametrize("comma", [False, True])
@@ -145,7 +170,6 @@ def test_the_way_back_is_cut(car, block, kind, comma):
   c.page()
   c.cut_at(kind, block, comma)
   c.run("restore_stock")
-  assert bytes(c.eps.flash) != IMG["v52"]
   got = c.recover()
   if got == "v6":
     # cut before the first erase: V6 is whole and runs. The page wants its Check first and offers Restore stock only then
@@ -155,34 +179,35 @@ def test_the_way_back_is_cut(car, block, kind, comma):
     assert c.tap("restore_stock"), c.d.result
     got = c.held()
   assert got == "stock" and bytes(c.eps.flash) == IMG["stock"], c.d.result
-  assert c.install_v52() and c.is_all("v52")
+  assert c.install()
 
 
 @pytest.mark.parametrize("comma", [False, True])
 @pytest.mark.parametrize("kind", ["announced", "half", "written", "erased", "saved"])
 @pytest.mark.parametrize("block", BLOCKS)
-def test_the_way_to_v6_is_cut(car, block, kind, comma):
-  """Whatever is cut, the unit ends whole on one of the four images, and from it V5.2 is reached byte for byte."""
-  c = car("v52")
-  c.eps.reset()
-  c.d._run("identify")
+@pytest.mark.parametrize("start", ["stock", "V5.2"])
+@pytest.mark.parametrize("button", ["finish", "restore_stock"])
+def test_the_way_to_v6_is_cut(car, start, block, kind, comma, button):
+  """Whatever is cut and whichever button is taken, the unit ends whole on an image of ours, and from it V6 is reached byte for byte."""
+  c = car(start)
+  c.page()
   c.cut_at(kind, block, comma)
-  c.run("update")
-  got = c.recover()
-  assert got in ("v52", "v6", "stock") and bytes(c.eps.flash) == IMG[got], (got, c.d.result)
-  assert not (got == "v52" and (kind, block) != ("announced", 0x50000))
-  if got == "v6":
-    if "restore_stock" not in c.page()[1]:
-      assert c.tap("check"), c.d.result
-    assert c.tap("restore_stock"), c.d.result
-  assert (got == "v52" or c.install_v52()) and c.is_all("v52")
+  c.run("install" if start == "stock" else "update")
+  got = c.recover(button)
+  assert got in (start, "v6", "stock") and bytes(c.eps.flash) == IMG[got], (got, c.d.result)
+  if "check" in c.page()[1]:                                # nothing was erased yet
+    assert (kind, block) == ("announced", 0x50000) and got == start and c.tap("check"), c.d.result
+  if got == "V5.2":
+    assert (kind, block) == ("announced", 0x50000) and c.tap("restore_stock"), c.d.result
+  assert got == "v6" or c.install()
+  assert c.is_all("v6")
 
 
 def end_of(c, tries=6) -> str | None:
   """What the page alone can reach: Restore stock while it is there (after its Check), as the runbook says."""
   for _ in range(tries):
     got = c.recover()
-    if got in ("stock", "v52"):
+    if got in ("stock", "V5.2"):
       break
     offers = c.page()[1]
     if not {"check", "restore_stock"} & set(offers):
@@ -196,21 +221,23 @@ REFUSED = {"once": ["locked", "ok"], "always": ["locked"] * 20, "damaged, then g
 
 
 @pytest.mark.parametrize("how", REFUSED)
-def test_block_10000_refuses_on_the_way_to_v6(car, how):
-  """0x50000 is erased before it: the unit stands in its boot, without power steering. V5.2 comes back whole from there, and without
+@pytest.mark.parametrize("start", ["stock", "V5.2"])
+def test_block_10000_refuses_on_the_way_to_v6(car, how, start):
+  """0x50000 is erased before it: the unit stands in its boot, without power steering. What ran comes back whole from there, and without
   another erase of 0x10000 where that block is unchanged. V6 is closed on the unit from then on."""
-  c = car("v52")
+  c = car(start)
   c.eps.erases = {0x10000: list(REFUSED[how])}
-  assert not c.start_v6()
+  assert not c.start(start)
   assert c.eps.tried == [0x50000, 0x10000] and c.held() is None
-  assert c.recover() == "v52" and c.is_all("v52") and not c.locked
+  assert c.recover() == start and c.is_all(start) and not c.locked
   assert c.eps.tried.count(0x10000) == (2 if how.startswith("damaged") else 1)
-  assert not c.start_v6() and c.is_all("v52")
+  assert not {"install", "update"} & {*c.page()[1]}
+  assert not c.start(start) and c.is_all(start)
 
 
 @pytest.mark.parametrize("how", REFUSED)
 def test_block_10000_refuses_on_the_way_back(car, how):
-  """Stock and V5.2 both need that erase. Refused with the block unchanged, V6 is made whole again: power steering, no angle steering."""
+  """Stock needs that erase. Refused with the block unchanged, V6 is made whole again: power steering, no angle steering."""
   c = car("v6")
   c.page()
   c.eps.erases = {0x10000: list(REFUSED[how])}
@@ -223,21 +250,21 @@ def test_block_10000_refuses_on_the_way_back(car, how):
     assert end_of(c) == "v6" and c.is_all("v6") and c.locked and c.eps.tried.count(0x10000) == 2
     return
   assert end_of(c) == "stock" and bytes(c.eps.flash) == IMG["stock"]
-  assert c.install_v52() and c.is_all("v52")
+  assert "install" not in c.page()[1]                       # V6 stays closed: that block has refused once
 
 
-@pytest.mark.parametrize("start,action", [("v52", "update"), ("v6", "restore_stock")])
+@pytest.mark.parametrize("start,action", [("stock", "install"), ("V5.2", "update"), ("v6", "restore_stock")])
 def test_block_10000_damaged_and_never_erased_again(car, start, action):
   """The one end without a way out, in either order: its own erase damaged it, and it takes no other. The unit stays in its boot."""
   c = car(start)
   c.eps.erases = {0x10000: ["half"] * 40}
-  assert not (c.start_v6() if action == "update" else c.tap(action))
+  assert not c.tap(action)
   assert end_of(c) is None
 
 
 def rescue_journal() -> dict:
-  """What eps_rescue.sh writes for a new comma when the old one is lost with its journal: any part may be damaged, from V6's base."""
-  base, blocks = S.V6_BASE_SHA256, [f"0x{a:05X}" for a, _ in S.KIT_BLOCKS]
+  """What eps_rescue.sh writes for a new comma when the old one is lost with its journal: any part may be damaged, from V5.2."""
+  base, blocks = P.sha256(IMG["V5.2"]), [f"0x{a:05X}" for a, _ in S.KIT_BLOCKS]
   return {"direction": "update", "what": "rescue copy: a V6 flash was cut and its journal is lost", "phase": "aborted after erase", "source_sha256": base,
           "target_sha256": S.V6_RESULT_SHA256, "prior_sha256": base, "before_v6_sha256": base, "target_f188": V.part_number(IMG["v6"]),
           "open": blocks, "erased_blocks": blocks, "no_resume": True, "resume": False, "ts": "rescue"}
@@ -247,14 +274,11 @@ def rescue_journal() -> dict:
 @pytest.mark.parametrize("kind", ["half", "erased"])
 @pytest.mark.parametrize("block", BLOCKS)
 def test_another_comma_with_the_rescue_copy(car, block, kind, way):
-  c = car("v52" if way == "update" else "v6")
-  c.eps.reset()
-  c.d._run("identify")
-  if way == "restore_stock":
-    c.page()
+  c = car("V5.2" if way == "update" else "v6")
+  c.page()
   c.cut_at(kind, block, True)
   c.run(way)
-  assert bytes(c.eps.flash) not in (IMG["v52"], IMG["stock"])
+  assert bytes(c.eps.flash) not in (IMG["V5.2"], IMG["stock"])
   c.d.store().set_journal(rescue_journal())
   for _ in range(4):
     offers = c.page()[1]
@@ -262,7 +286,7 @@ def test_another_comma_with_the_rescue_copy(car, block, kind, way):
       break
     assert c.tap("check" if "check" in offers else "restore_stock") or c.recover(), c.d.result
   assert bytes(c.eps.flash) == IMG["stock"], (c.page(), c.d.result)
-  assert c.install_v52() and c.is_all("v52")
+  assert c.install()
 
 
 # ------------------------------------------------------------------ one stray byte
@@ -275,56 +299,56 @@ PLACES = {"monitor's speeds": L.MON_AXIS[0] + 1, "monitor's table": L.MON_TABLE[
 
 @pytest.mark.parametrize("where", PLACES)
 def test_a_stray_byte_on_the_unit_is_found(car, where):
-  """One wrong byte anywhere V6 writes or keeps empty, after the way back: that is no V5.2, and on V6 it is no V6."""
+  """One wrong byte anywhere V6 writes or keeps empty: that is no V6, and after the way back no stock."""
   c = car("v6")
-  assert c.held() == "v6"
-  c.eps.flash[PLACES[where]] ^= 1
-  c.eps.reset()
-  assert c.held() is None
-  c.eps.flash[PLACES[where]] ^= 1
-  assert c.tap("restore_stock") and c.install_v52() and c.is_all("v52")
-  c.eps.flash[PLACES[where]] ^= 1
-  assert c.held() is None
+  for name in ("v6", "stock"):
+    assert c.held() == name
+    c.eps.flash[PLACES[where]] ^= 1
+    c.eps.reset()
+    assert c.held() is None
+    c.eps.flash[PLACES[where]] ^= 1
+    assert name == "stock" or c.tap("restore_stock")
 
 
 @pytest.mark.parametrize("where", [w for w in PLACES if w not in ("CRC-B", "sum")])
 def test_a_stray_byte_in_the_image_is_refused_or_another_pin(car, monkeypatch, where):
   """The same byte in the image itself, sealed again: without a new pin it is never written. With one, still not where a guard, the letter
   or the table is: the kit looks at the image too."""
-  c = car("v52")
+  c = car("V5.2")
   b = bytearray(IMG["v6"])
   b[PLACES[where]] ^= 1
   b = checksums.fix(bytes(b))
-  for patches, pinned in (([*c.patches[:2], v6_patch(b)], False), ([*c.patches[:2], v6_patch(b)], True)):
-    c.give(patches)
+  c.give([PATCH["V5.2"], v6_patch(b)])
+  for pinned in (False, True):
     if pinned:
       pin(monkeypatch, P.sha256(b))
-    ok = c.start_v6()
+    ok = c.start("V5.2")
     looks = pinned and where in LOOKED_AT_BY_THE_PIN_ALONE
-    assert ok is looks and bytes(c.eps.flash) == (b if looks else IMG["v52"]) and (looks or not c.eps.tried), c.d.result
+    assert ok is looks and bytes(c.eps.flash) == (b if looks else IMG["V5.2"]) and (looks or not c.eps.tried), c.d.result
 
 
 # the image's meaning inside V6's own code and calibration is the builder's proof; the kit has only the sha for it
 LOOKED_AT_BY_THE_PIN_ALONE = ("code 1", "code 2", "code 2, end", "code 3", "code 3, end", "code 4", "code 4, end", "calibration", "cal6", "cal53")
 
 
-def test_a_wrong_image_is_refused(car, monkeypatch):
-  """V5.3 given as V6, V6 with stock's speeds, V6 with speeds of the right order but not V6's, and V6 without its rom mark."""
-  c = car("v52")
+@pytest.mark.parametrize("start", ["stock", "V5.2"])
+def test_a_wrong_image_is_refused(car, monkeypatch, start):
+  """V5.2 given as V6, V6 with stock's speeds, V6 with speeds of the right order but not V6's, and V6 without its rom mark."""
+  c = car(start)
 
   def with_axis(axis):
     b = bytearray(IMG["v6"])
     for lo, hi in (L.APP_AXIS, L.MON_AXIS):
       b[lo:hi] = struct.pack(">9h", *axis)
     return checksums.fix(bytes(b))
-  bad = {"V5.3": P.make(IMG["stock"], IMG["v53"], "V6", for_car=True, build=A.V6_BUILD, cal_id=A.CAL_ID_R9G, rom="R"),
+  bad = {"V5.2": P.make(IMG["stock"], IMG["V5.2"], "V6", for_car=True, build=A.V6_BUILD, cal_id=0xFA90, rom="R"),
          "stock's speeds": v6_patch(with_axis((20, 40, 60, 80, 100, 120, 160, 200, 240))),
          "other speeds": v6_patch(with_axis((40, 80, 90, 100, 120, 160, 200, 222, 240))),
          "no rom": {k: v for k, v in v6_patch().items() if k != "rom"}}
   for name, p in bad.items():
-    c.give([*c.patches[:2], p])
+    c.give([p] if name == "V5.2" else [PATCH["V5.2"], p])
     pin(monkeypatch, p["result_sha256"])
-    assert not c.start_v6() and bytes(c.eps.flash) == IMG["v52"] and not c.eps.tried, name
+    assert not c.start(start) and bytes(c.eps.flash) == IMG[start] and not c.eps.tried, name
 
 
 # ------------------------------------------------------------------ the planted errors: what each new check is for
@@ -339,17 +363,10 @@ def test_planted_the_lists_of_before(car, monkeypatch):
   assert not c.d.result["ok"] and bytes(c.eps.flash) == IMG["v6"] and not c.eps.tried
 
 
-@pytest.mark.parametrize("lost", [r for r in L.BASE_TO_V6_RANGES if r != L.CRC_B_WORD])
+@pytest.mark.parametrize("lost", [r for r in L.V6_RANGES if r != L.CRC_B_WORD])
 def test_planted_a_place_missing_from_the_list(monkeypatch, lost):
-  old, new = {"build": S.V52_BUILD, "result_sha256": S.V52_RESULT_SHA256}, {"build": A.V6_BUILD, "rom": "R"}
-  monkeypatch.setattr(S, "V6_BASE_RANGES", tuple(r for r in L.BASE_TO_V6_RANGES if r != lost))
-  assert "outside its allowed bytes" in S.v6_change_outside(old, new, IMG["v52"], IMG["v6"])
-
-
-def test_planted_another_base(car, monkeypatch):
-  c = car("v52")
-  monkeypatch.setattr(S, "V6_BASE_SHA256", S.V53_RESULT_SHA256)
-  assert not c.start_v6() and c.is_all("v52") and not c.eps.tried
+  monkeypatch.setattr(L, "V6_RANGES", tuple(r for r in L.V6_RANGES if r != lost))
+  assert "a byte outside its places" in S.v6_change_outside(IMG["stock"], IMG["v6"])
 
 
 def test_planted_a_restore_that_leaves_a_byte(car):

@@ -4,9 +4,10 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-One EPS flash command from a shell (D11 K7), V6 (--rom R) included: the page's "update to V6" sends the same.
+One EPS flash command from a shell, the same as the page's button. update also writes the present V6 image over an earlier one,
+which the page doesn't offer (session.V6_EARLIER_SHA256).
 
-  PYTHONPATH=/data/openpilot /usr/local/venv/bin/python3 -m openpilot.sunnypilot.system.eps_flash.cmd update --rom R
+  PYTHONPATH=/data/openpilot /usr/local/venv/bin/python3 -m openpilot.sunnypilot.system.eps_flash.cmd update
 
 The EPS firmware page must be open on the device: it holds the device offroad and sets EpsFlashListen, which the rest
 gate's bus-quiet check needs. The command is refused unless epsflashd's status is fresh (under 2 s old) and no
@@ -28,21 +29,11 @@ DONE = ("done", "failed", "fatal")
 def parse(argv):
   ap = argparse.ArgumentParser(prog="eps_flash.cmd", description="Send one command to epsflashd and follow it.")
   ap.add_argument("action", choices=PAGE_ACTIONS)
-  ap.add_argument("--rom", choices=("R",))
-  ap.add_argument("--build", choices=("0x14", "0x15"), help="install --build 0x14: V5.2 from stock; update --build 0x15: lifts the hold on its update")
-  args = ap.parse_args(argv)
-  if args.build is not None and (args.action, args.build, args.rom) not in (("install", "0x14", None), ("update", "0x15", None)):
-    ap.error("--build goes with install 0x14 or update 0x15")
-  return args
+  return ap.parse_args(argv)
 
 
 def command(args, cmd_id: int) -> dict:
-  cmd = {"cmd": args.action, "id": cmd_id, **stamp()}       # epsflashd drops a command without the time it was given
-  if args.rom is not None:
-    cmd["rom"] = args.rom
-  if args.build is not None:
-    cmd["build"] = int(args.build, 16)
-  return cmd
+  return {"cmd": args.action, "id": cmd_id, **stamp()}       # epsflashd drops a command without the time it was given
 
 
 def ready(status, now: float) -> str | None:
@@ -69,7 +60,7 @@ def main(argv=None, params=None, now=time.monotonic, sleep=time.sleep, out=print
     return 2
   sent_t, sent_wall = now(), wall()
   params.put(COMMAND, command(args, time.monotonic_ns() if cmd_id is None else cmd_id))
-  out(f"sent {args.action}" + (f" rom {args.rom}" if args.rom is not None else ""))
+  out(f"sent {args.action}")
   seen: list[str] = list(status.get("lines") or [])       # the last operation's lines are not this one's
   started = False
   while True:

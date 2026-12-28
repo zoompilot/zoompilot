@@ -141,7 +141,7 @@ def test_a_run_from_the_row_to_the_end(stack, params):
     assert stack.get_active_widget() is not layout._job
     layout.act(layout.rows.action)
     stack.get_active_widget()._confirm_button_callback()
-    assert (sent[-1]["cmd"], sent[-1]["rom"]) == ("update", "R")
+    assert sent[-1]["cmd"] == "update"
     poll(layout, STATES["v6_updating"])
     assert stack.get_active_widget() is layout._job and layout.going is not None and layout._ctl._in_view()
     layout._drawn -= 60                         # the job screen covers the page for minutes

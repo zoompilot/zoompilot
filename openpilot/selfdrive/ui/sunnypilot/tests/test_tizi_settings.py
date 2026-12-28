@@ -496,13 +496,12 @@ def test_curve_speed_follows_slow_for_curves(params, monkeypatch, has_long, visi
   ("toyota", True, False),
 ])
 def test_steer_by_angle_shows_on_a_mazda_angle_eps(params, monkeypatch, brand, plus, visible):
-  from opendbc.car.mazda.values import ANGLE_EPS_FW
+  from opendbc.car.mazda.values import V6_EPS_FW
   from opendbc.car.structs import car
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.steering import SteeringLayout
   from openpilot.selfdrive.ui.ui_state import ui_state
 
-  angle = sorted(ANGLE_EPS_FW)[0]
-  eps = angle if plus else angle.replace(b"+", b"-")
+  eps = V6_EPS_FW if plus else V6_EPS_FW.replace(b"+", b"-")
   monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand=brand, carFw=[{'ecu': 'eps', 'fwVersion': eps}]))
   layout = SteeringLayout()
   layout._update_state()

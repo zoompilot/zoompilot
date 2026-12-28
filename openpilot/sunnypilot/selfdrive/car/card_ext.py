@@ -125,6 +125,12 @@ def fill_coast_model(coast_model, car_state) -> None:
   coast_model.observerFrozen = bool(coast.observer_frozen)
 
 
+def fill_camera_fault(zp, car_state) -> None:
+  """The car's own camera's fault class and view flag, on the brands whose carstate reads them (logged only)."""
+  zp.cameraFaultClass = int(getattr(car_state, "camera_fault_class", 0))
+  zp.cameraViewMonitor = bool(getattr(car_state, "camera_view_monitor", False))
+
+
 class CardExt:
   """sunnypilot's per-frame hooks into card, one object so card.py carries one-line call sites.
 
@@ -178,6 +184,7 @@ class CardExt:
     fill_angle_eps(CS_SP.zoompilot.angleEps, self.car_state, self.controller)
     # the PCM's coast line, on the brands whose carstate models it (logged only)
     fill_coast_model(CS_SP.zoompilot.coastModel, self.car_state)
+    fill_camera_fault(CS_SP.zoompilot, self.car_state)
 
   @property
   def stock_ecu_state(self) -> StockEcuState:
@@ -192,7 +199,9 @@ class CardExt:
     self.race_trial.apply(CC_SP)
     # a state that silences nothing (stock_ecu.py) leaves no stock ECU to hand back
     silenced = getattr(self.controller, "stock_ecu_silenced", True)
-    self.handback.update(CC.enabled, self.stock_ecu_state if silenced else StockEcuState.NOT_NEEDED, CC_SP)
+    # MADS stays enabled, paused, in Park, where it cannot steer: a parked stop (the EPS page) goes ahead
+    engaged = CC.enabled or (CC_SP.mads.enabled and CS.gearShifter != structs.CarState.GearShifter.park)
+    self.handback.update(engaged, self.stock_ecu_state if silenced else StockEcuState.NOT_NEEDED, CC_SP)
     return CC_SP
 
   def update_params(self) -> None:
