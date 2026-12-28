@@ -111,6 +111,19 @@ class TestSmallReset(OpenpilotTestCase):
     np.testing.assert_array_equal(packed, 0)
     np.testing.assert_array_equal(model.prev_desire, 0)
 
+  def test_a_modeld_v2_native_bundles_swapped_state(self):
+    # NativeTinygradAdapter swaps as stock modeld does
+    adapter = SimpleNamespace(is_native=True, input_queues={'state_img_q': state(5, 6, 2, 4, dtype=np.uint8)},
+                              state_pairs={'state_img_q': 'next_state_img_q'}, packed_input=np.ones(64, np.uint8),
+                              outputs={'next_state_img_q': state(5, 6, 2, 4, dtype=np.uint8)})
+    reset = small_reset(SimpleNamespace(adapter=adapter, prev_desire=np.ones(8)))
+    queues, outputs = adapter.input_queues, adapter.outputs
+    for frames in range(3):
+      queues['state_img_q'], outputs['next_state_img_q'] = outputs['next_state_img_q'], queues['state_img_q']
+      queues['state_img_q'].assign(7).realize()
+      reset()
+      np.testing.assert_array_equal(queues['state_img_q'].numpy(), 0, err_msg=f'after {frames + 1} swaps')
+
   def test_a_modeld_v2_legacy_bundle(self):
     # a split bundle: no feature queue, and the packed NPY tensor is not a
     # queue; every numpy input is a view into it
@@ -135,10 +148,10 @@ class TestSmallReset(OpenpilotTestCase):
     # fallback to the small model
     adapters = ROOT / 'openpilot/sunnypilot/modeld_v2/model_adapters.py'
     for path, cls, names in ((ROOT / 'openpilot/selfdrive/modeld/modeld.py', 'ModelState',
-                              {'input_queues', 'state_pairs', 'packed_input', 'prev_desire'}),
+                              {'input_queues', 'state_pairs', 'packed_input', 'outputs', 'prev_desire'}),
                              (ROOT / 'openpilot/sunnypilot/modeld_v2/modeld.py', 'ModelState', {'adapter', 'prev_desire'}),
                              (adapters, 'BaseModelAdapter', {'is_native'}),
-                             (adapters, 'NativeTinygradAdapter', {'input_queues', 'state_pairs', 'packed_input', 'is_native'}),
+                             (adapters, 'NativeTinygradAdapter', {'input_queues', 'state_pairs', 'packed_input', 'outputs', 'is_native'}),
                              (adapters, 'LegacyModelAdapter', {'input_queues', 'numpy_inputs'})):
       with self.subTest(cls, path=path.name):
         self.assertLessEqual(names, assigned(path, cls))
