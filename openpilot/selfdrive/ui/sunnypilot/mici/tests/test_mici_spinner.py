@@ -45,7 +45,7 @@ def test_nothing_is_cut_off(draw, text):
   rows = np.flatnonzero(alone[:200].any(axis=1))  # above the progress bar
   logo = alone[rows[0]:rows[-1] + 1]
   top = shown.any(axis=1).argmax()
-  np.testing.assert_array_equal(shown[top:top + len(logo)], logo)
+  np.testing.assert_allclose(shown[top:top + len(logo)].astype(int), logo.astype(int), atol=2)  # a half pixel up rounds differently
 
 
 def test_a_message_is_shown_whole_and_as_large_as_it_fits(draw):
