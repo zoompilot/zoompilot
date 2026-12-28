@@ -8,10 +8,12 @@ card's side of the vehicle page: what it publishes and sends, and when it does n
 """
 import time
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
 from opendbc.can import CANPacker
+from opendbc.car import structs
 from opendbc.car.car_helpers import interfaces
 from opendbc.sunnypilot.car.stock_ecu import StockEcuState
 from openpilot.cereal import messaging
@@ -20,6 +22,7 @@ from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.pandad import can_list_to_can_capnp
 from openpilot.sunnypilot.selfdrive.car import card_ext
 from openpilot.sunnypilot.selfdrive.car.card_ext import FIRST_READ_FRAME, CardExt
+from openpilot.sunnypilot.selfdrive.car.race_trial import RaceTrial
 
 MAZDA = "MAZDA_CX5_2022"
 TIRE_ADDR = 0x720
@@ -91,7 +94,7 @@ def test_card_publishes_and_asks_only_while_the_page_is_open(prefix, monkeypatch
 
 def asks(frame=FIRST_READ_FRAME, state=StockEcuState.NOT_NEEDED, measuring=False):
   allowed = []
-  ext = SimpleNamespace(sm=SimpleNamespace(frame=frame), stock_ecu_state=state, race_read=SimpleNamespace(measure=measuring),
+  ext = SimpleNamespace(sm=SimpleNamespace(frame=frame), stock_ecu_state=state, measuring=measuring,
                         vehicle_info=SimpleNamespace(can_sends=lambda ok: allowed.append(ok) or []))
   CardExt.can_sends(ext)
   return allowed == [True]
@@ -110,3 +113,22 @@ def test_nothing_is_asked_while_a_stock_ecu_changes_hands(state):
 
 def test_nothing_is_asked_while_the_panda_measures_the_pcm():
   assert not asks(measuring=True)
+
+
+@pytest.mark.parametrize(("wanted", "standstill", "cruise", "off", "measuring"), [
+  (True, True, False, False, True),
+  (True, False, False, False, False),   # wanted all the way to the next stop: the tires read as dashes on the move
+  (True, True, True, False, False),     # stopped behind a car with the cruise on
+  (True, True, False, True, False),     # the race given up: the panda still wants it, nobody sends it
+  (False, True, False, False, False),
+])
+def test_the_panda_measures_only_stopped_with_the_cruise_off(wanted, standstill, cruise, off, measuring):
+  def want(CC_SP):
+    CC_SP.raceReadMeasure = wanted
+
+  trial = RaceTrial(SimpleNamespace(race=False))
+  trial.off = off
+  ext = SimpleNamespace(v_cruise_helper=mock.Mock(), race_read=SimpleNamespace(update=want), race_trial=trial, controller=None,
+                        car_state=SimpleNamespace(radar_acc_active=cruise), handback=mock.Mock(), stock_ecu_state=StockEcuState.NOT_NEEDED)
+  CardExt.controls_update(ext, structs.CarState(standstill=standstill), structs.CarControl(), structs.CarControlSP())
+  assert ext.measuring == measuring

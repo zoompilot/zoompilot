@@ -163,6 +163,8 @@ class CardExt:
     self.angle_eps_off = AngleEpsOff(params, self.car_state)
     # the vehicle page's readings, fed by card with every CAN packet
     self.vehicle_info = VehicleInfoPublisher(CI, params)
+    # the controller is sending the panda's measurement of the PCM's read
+    self.measuring = False
 
   def update_v_cruise_post(self, CS, CS_SP) -> None:
     helper = self.v_cruise_helper
@@ -207,6 +209,8 @@ class CardExt:
     self.v_cruise_helper.cruise_arbiter.gate_send_button(CC_SP)
     self.race_read.update(CC_SP)
     self.race_trial.apply(CC_SP)
+    # when Mazda's controller sends it. The panda asks from the moment the car moves until it has measured at a stop
+    self.measuring = CC_SP.raceReadMeasure and CS.standstill and not getattr(self.car_state, "radar_acc_active", False)
     # a state that silences nothing (stock_ecu.py) leaves no stock ECU to hand back
     silenced = getattr(self.controller, "stock_ecu_silenced", True)
     # MADS stays enabled, paused, in Park, where it cannot steer: a parked stop (the EPS page) goes ahead
@@ -217,7 +221,7 @@ class CardExt:
   def can_sends(self) -> list[CanData]:
     """What card sends beside the controller's frames: the vehicle page's diagnostic reads. Call every controls frame.
     They keep out of the way of a stock ECU changing hands and of the panda measuring the PCM's read."""
-    quiet = self.stock_ecu_state in ENGAGES_NORMALLY and not self.race_read.measure
+    quiet = self.stock_ecu_state in ENGAGES_NORMALLY and not self.measuring
     return self.vehicle_info.can_sends(quiet and self.sm.frame >= FIRST_READ_FRAME)
 
   def update_params(self) -> None:
