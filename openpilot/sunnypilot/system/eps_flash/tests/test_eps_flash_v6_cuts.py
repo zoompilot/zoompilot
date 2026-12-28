@@ -21,7 +21,8 @@ BLOCKS = [a for a, _ in S.KIT_BLOCKS]
 CUTS = [(k, b) for k in ("announced", "erasing", "erased", "half", "written", "saved") for b in BLOCKS] + \
        [(k, None) for k in ("whole", "running", "restarted")]
 NOISE = {"ts", "cycles", "wall", "refusal_log", "error", "what"}      # when and how often, and texts for the log: the kit decides nothing by them
-LEAST = {("v6", False): (445, 21160), ("v6", True): (445, 21360), ("new", True): (1602, 81095), ("stock", True): (1519, 92216)}      # states and cuts on 2026-12-22, from stock on 2026-12-27
+# states and cuts on 2026-12-22, from stock on 2026-12-27
+LEAST = {("v6", False): (445, 21160), ("v6", True): (445, 21360), ("new", True): (1602, 81095), ("stock", True): (1519, 92216)}
 COUNTERS = ("erase_cycles.json", "marker_writes.json")
 
 
