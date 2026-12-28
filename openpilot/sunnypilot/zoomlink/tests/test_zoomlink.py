@@ -289,31 +289,84 @@ def test_a_race_drive_reports_its_distance_and_faults_on_its_own(roots):
   assert not drive_summary.step(10)
 
 
+def drop_rlog(seg_dir, t0, drop_at, fcw=0, button=False, holds_per_s=50, until=None):
+  """2 s of the bus and the panda's telemetry either side of cruise's availability falling at drop_at s: the radar's
+  CRZ_CTRL with this FCW_ALARM from there on, MRCC's main button held for the 0.1 s before it. until: cut off there."""
+  from openpilot.cereal import messaging
+  from openpilot.sunnypilot.system.race_probe import telemetry
+  from openpilot.sunnypilot.zoomlink import race_snapshot
+  msgs = []
+  for i in range(-100, 100):
+    s = drop_at + i * 0.02
+    if until is not None and s > until:
+      break
+    m = messaging.new_message("can", 2)
+    pressed = button and -5 <= i < 0
+    frames = [(race_snapshot.CRZ_CTRL, bytes([0, 0, 2 if i < 0 else 0, 0, 0, 0, fcw if i >= 0 else 0, 0])),
+              (race_snapshot.CRZ_BTNS, bytes([0, 0x61 if pressed else 0x01, 0xFF, 0, 0, 0, 0, 0]))]
+    for c, (addr, dat) in zip(m.can, frames, strict=True):
+      c.src, c.address, c.dat = 0, addr, dat
+    raw = messaging.new_message(None)
+    holds = round((i + 100) * 0.02 * holds_per_s)
+    raw.customReservedRawData0 = telemetry.MAGIC + telemetry.BASE.pack(0, 0, holds, *([0] * 16), 0, 0, 0, 0)
+    t = t0 + round(s * 1e9)
+    msgs += [(t, m), (t, raw)]
+  write_qlog(seg_dir, msgs, name=drives.LOG_FILE)
+
+
+def radar_drop(i):
+  """The radar's at 2.0 s: available goes first, back at 3.5 s, no pedal. The driver's at 6.0 s: a brake, available falling after it."""
+  if i < 20:
+    return True, True, False
+  if i < 40:
+    return i < 23, i >= 35, False
+  if i < 60:
+    return True, True, False
+  return False, i < 62, 60 <= i < 65
+
+
 def test_the_radar_ending_cruise_counts_as_a_race_fault(roots):
-  # Route ff7df7d6f9c3403b/00000043: cruise still on, the radar drops CRZ_AVAILABLE, no pedal. A brake that ends
-  # cruise, and the availability falling after it, is the driver's.
+  # Route ff7df7d6f9c3403b/00000043: cruise still on, the radar drops CRZ_AVAILABLE with FCW_ALARM 6, no pedal, the panda
+  # holding the bus every cycle.
   from openpilot.sunnypilot.zoomlink import drive_summary
   route = "00000030--abcdef0123"
   segment(roots, route, 0)
-
-  def cruise(i):
-    if i < 20:
-      return True, True, False
-    if i < 40:
-      return i < 23, i < 20 or i >= 35, False   # the radar's: available goes first, at 2.0 s, back at 3.5 s
-    if i < 60:
-      return True, True, False
-    return False, i < 62, 60 <= i < 65          # the driver's: braking at 6.0 s
-  race_qlog(roots / f"{route}--0", 10**12, cruise=cruise)
+  race_qlog(roots / f"{route}--0", 10**12, cruise=radar_drop)
+  drop_rlog(roots / f"{route}--0", 10**12, 1.95, fcw=6)   # the qlog's carState shows it up to 0.1 s late
   assert drive_summary.step(10)
   s = drive_summary.load(route)
-  assert s["radar_ended"] == 1 and s["faults"] == {"accFaulted": 1}
+  assert s["radar_ended"] == 1 and s["faults"] == {"accFaulted": 1} and "cruise_drops_unread" not in s
   assert drive_summary.text(s) == "2 faults"
   [rep] = reports("race")
   body = rep["body"]
   assert body["race_faults"] == 2 and body["radar_ended"] == 1
   assert body["faults"] == {"accFaulted": 1, "radarEndedCruise": 1}
   assert body["fault_times"] == [["radarEndedCruise", 2.0], ["accFaulted", 8.0]]
+  [snap] = [n for n in body["snapshots"] if n["cause"] == "radarEndedCruise"]
+  assert snap["t"] == 2.0 and snap["holds_1s"] == 50 and snap["fcw_6"] and not snap["main_button"]
+
+
+@pytest.mark.parametrize("rlog", [{"button": True}, {}, {"until": 1.0}, None])
+def test_a_cruise_drop_the_radar_did_not_make_is_no_race_fault(roots, rlog):
+  # MRCC's main button drops CRZ_AVAILABLE as the radar does, without FCW_ALARM 6 (route 746d/00000150). Nor is one
+  # without the alarm or the button, and one the rlog doesn't show is counted apart.
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "00000031--abcdef0123"
+  segment(roots, route, 0)
+  race_qlog(roots / f"{route}--0", 10**12, cruise=radar_drop)
+  rlog_file = roots / f"{route}--0" / drives.LOG_FILE
+  if rlog is None:
+    rlog_file.unlink(missing_ok=True)
+  else:
+    drop_rlog(roots / f"{route}--0", 10**12, 1.95, **rlog)
+  assert drive_summary.step(10)
+  s = drive_summary.load(route)
+  unread = rlog is None or "until" in rlog
+  assert "radar_ended" not in s and s.get("cruise_drops_unread", 0) == unread
+  assert drive_summary.text(s) == "1 fault"
+  [rep] = reports("race")
+  assert rep["body"]["race_faults"] == 1 and rep["body"]["faults"] == {"accFaulted": 1}
+  assert rep["body"].get("cruise_drops_unread", 0) == unread
 
 
 @pytest.fixture
