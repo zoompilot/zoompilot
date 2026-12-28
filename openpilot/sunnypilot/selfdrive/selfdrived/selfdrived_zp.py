@@ -60,10 +60,10 @@ class SelfdrivedZP:
 
   @staticmethod
   def drop_events_after_key_off(CS_SP, events, events_sp) -> None:
-    """The car reported key-off and is shutting down; the device follows it offroad within ~0.3 s.
-    What is raised in between is the shutdown, not a fault: the processes stopping one by one as the
-    device goes offroad (commIssue, route 00000080). Engaged or MADS active, it would end the drive
-    with TAKE CONTROL IMMEDIATELY. Gated on the car, not deviceState.started: a device taken offroad
+    """The car reported key-off and is shutting down; the device follows it offroad within ~0.6 s.
+    What is raised in between is the shutdown, not a fault: the car's bus going quiet (canError, in 34 of
+    57 recorded key-offs) and our own processes stopping one by one (commIssue, route 00000080). Either
+    shows TAKE CONTROL IMMEDIATELY. Gated on the car, not deviceState.started: a device taken offroad
     while the car is on (Force Offroad, the EPS page) still warns."""
     if not CS_SP.zoompilot.keyOff:
       return

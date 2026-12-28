@@ -874,8 +874,8 @@ struct CarStateZP @0xc879af11c43cb400 {
   # cameraViewMonitor: the camera's view monitor has tripped, which class 5 follows. Both 0 on every other car.
   cameraFaultClass @10 :UInt8;
   cameraViewMonitor @11 :Bool;
-  # The car has reported key-off (Mazda: 0x9E left the run state), ahead of panda's ignitionCan
-  # sample. Nothing raised from then until the device is offroad is a fault: selfdrived drops it.
+  # The car has reported key-off (Mazda: 0x9E left the run state). Nothing raised from then until the device is
+  # offroad is a fault: selfdrived drops it.
   keyOff @12 :Bool;
 
   struct CoastModel {
