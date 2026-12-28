@@ -460,17 +460,12 @@ class TestJerkAwareToggle:
     assert layout._jerk_aware_toggle.enabled
 
   def test_nnlc_locked_while_jerk_aware_on(self, params):
-    from opendbc.car.structs import car
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.steering import SteeringLayoutMici
     from openpilot.selfdrive.ui.ui_state import ui_state
-
-    class _CP:
-      brand = "mazda"
-      flags = 0
-      steerControlType = car.CarParams.SteerControlType.torque
+    from openpilot.sunnypilot.selfdrive.car.tests.fakes import mazda_cp
 
     old_cp = ui_state.CP
-    ui_state.CP = _CP()
+    ui_state.CP = mazda_cp()
     try:
       params.put_bool("LateralJerkTorqueController", True, block=True)
       layout = SteeringLayoutMici()
@@ -506,20 +501,18 @@ class TestMadsLimitedCallSignature:
   test provides, so a stale call site renders fine in tests and TypeErrors on the device."""
 
   def test_update_state_with_fingerprinted_car(self, params):
-    from opendbc.car.structs import car
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.steering import SteeringLayoutMici
     from openpilot.selfdrive.ui.ui_state import ui_state
+    from openpilot.sunnypilot.selfdrive.car.tests.fakes import mazda_cp
 
-    class _CP:
-      brand = "mazda"
-      steerControlType = car.CarParams.SteerControlType.torque
-      flags = MazdaFlags.HAS_BSM
+    CP = mazda_cp()
+    CP.flags = int(MazdaFlags.HAS_BSM)
 
     class _CPSP:
       flags = 0
 
     old_cp, old_cp_sp = ui_state.CP, ui_state.CP_SP
-    ui_state.CP, ui_state.CP_SP = _CP(), _CPSP()
+    ui_state.CP, ui_state.CP_SP = CP, _CPSP()
     try:
       layout = SteeringLayoutMici()
       layout._update_state()  # raises TypeError if the call site misses an argument
