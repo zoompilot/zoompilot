@@ -5,7 +5,7 @@ import sys
 
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
-from openpilot.system.ui.text import wrap_text
+from openpilot.system.ui.lib.wrap_text import wrap_text
 from openpilot.system.ui.widgets import Widget
 from openpilot.sunnypilot.system.ui.glow_logo import GlowLogo
 
@@ -16,16 +16,20 @@ if gui_app.big_ui():
   TEXTURE_SIZE = 360
   WRAPPED_SPACING = 50
   CENTERED_SPACING = 150
+  MARGIN_H = 100
+  MARGIN_V = 40
+  FONT_SIZE = 96
 else:
   PROGRESS_BAR_WIDTH = 268
   PROGRESS_BAR_HEIGHT = 10
   TEXTURE_SIZE = 140
   WRAPPED_SPACING = 10
   CENTERED_SPACING = 20
+  MARGIN_H = 40
+  MARGIN_V = 10
+  FONT_SIZE = 40
+MIN_FONT_SIZE = 20
 DEGREES_PER_SECOND = 360.0  # one full rotation per second
-MARGIN_H = 100
-FONT_SIZE = 96
-LINE_HEIGHT = 104
 DARKGRAY = rl.Color(55, 55, 55, 255)
 
 
@@ -33,12 +37,29 @@ def clamp(value, min_value, max_value):
   return max(min(value, max_value), min_value)
 
 
+def line_height(font_size: int) -> int:
+  return round(font_size * 104 / 96)
+
+
+def fit_text(text: str) -> tuple[int, list[str]]:
+  """The largest font size at which all of the text fits below the logo, and its lines"""
+  room = gui_app.height - TEXTURE_SIZE - WRAPPED_SPACING - MARGIN_V
+  for font_size in range(FONT_SIZE, MIN_FONT_SIZE - 1, -2):
+    lines = wrap_text(gui_app.font(), text, font_size, gui_app.width - MARGIN_H)
+    if len(lines) * line_height(font_size) <= room:
+      return font_size, lines
+  # too long to read at a glance at any size: as much of it as fits
+  lines = lines[:room // line_height(font_size)]
+  return font_size, [*lines[:-1], lines[-1][:-3] + "..."]
+
+
 class Spinner(Widget):
   def __init__(self):
     super().__init__()
-    self._logo = GlowLogo()
+    self._logo = GlowLogo(TEXTURE_SIZE)
     self._progress: int | None = None
     self._wrapped_lines: list[str] = []
+    self._font_size = FONT_SIZE
 
   def set_text(self, text: str) -> None:
     if text.isdigit():
@@ -46,13 +67,13 @@ class Spinner(Widget):
       self._wrapped_lines = []
     else:
       self._progress = None
-      self._wrapped_lines = wrap_text(text, FONT_SIZE, gui_app.width - MARGIN_H)
+      self._font_size, self._wrapped_lines = fit_text(text)
 
   def _render(self, rect: rl.Rectangle):
     if self._wrapped_lines:
       # Calculate total height required for spinner and text
       spacing = WRAPPED_SPACING
-      total_height = TEXTURE_SIZE + spacing + len(self._wrapped_lines) * LINE_HEIGHT
+      total_height = TEXTURE_SIZE + spacing + len(self._wrapped_lines) * line_height(self._font_size)
       center_y = (rect.height - total_height) / 2.0 + TEXTURE_SIZE / 2.0
     else:
       # Center spinner vertically
@@ -61,7 +82,7 @@ class Spinner(Widget):
     y_pos = center_y + TEXTURE_SIZE / 2.0 + spacing
 
     center = rl.Vector2(rect.width / 2.0, center_y)
-    self._logo.draw(center, TEXTURE_SIZE)
+    self._logo.draw(center)
 
     # Display the progress bar or text based on user input
     if self._progress is not None:
@@ -72,9 +93,9 @@ class Spinner(Widget):
       rl.draw_rectangle_rounded(bar, 1, 10, rl.WHITE)
     elif self._wrapped_lines:
       for i, line in enumerate(self._wrapped_lines):
-        text_size = measure_text_cached(gui_app.font(), line, FONT_SIZE)
-        rl.draw_text_ex(gui_app.font(), line, rl.Vector2(center.x - text_size.x / 2, y_pos + i * LINE_HEIGHT),
-                        FONT_SIZE, 0.0, rl.WHITE)
+        text_size = measure_text_cached(gui_app.font(), line, self._font_size)
+        rl.draw_text_ex(gui_app.font(), line, rl.Vector2(center.x - text_size.x / 2, y_pos + i * line_height(self._font_size)),
+                        self._font_size, 0.0, rl.WHITE)
 
 
 def _read_stdin():

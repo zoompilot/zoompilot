@@ -5,7 +5,7 @@ name: zoompilot tests
 # develop and publish from, alongside the Mazda safety tests that pin the controller's steer
 # envelope to the panda's. And the suites that touch jetlink (the jetlink_repo submodule): its
 # adapter, the hooks in hardwared, selfdrived, manager and the model manager, and the UI that
-# shows it. Kept out of tests.yaml so upstream syncs stay clean.
+# shows it, with the boot spinner's suite beside them. Kept out of tests.yaml so upstream syncs stay clean.
 # The same gap applies to zoompilot's own regressions: tools/op.sh test uses unittest and
 # misses plain pytest tests. Split them between the two jobs that already build openpilot.
 # The sync guard catches what an upstream sync breaks in fork code: names it removed or renamed
@@ -139,7 +139,8 @@ jobs:
               openpilot/selfdrive/locationd/test/test_paramsd.py \
               openpilot/tools/lateral_excitation \
               openpilot/selfdrive/ui/sunnypilot/tests/test_accelerator_ui.py \
-              openpilot/selfdrive/ui/sunnypilot/tests/test_model_info.py; do
+              openpilot/selfdrive/ui/sunnypilot/tests/test_model_info.py \
+              openpilot/selfdrive/ui/sunnypilot/mici/tests/test_mici_spinner.py; do
             echo "$suite"
             uv run --with pytest --with pytest-mock pytest -q -p no:cacheprovider "$suite" || failed=1
           done
