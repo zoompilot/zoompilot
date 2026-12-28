@@ -106,8 +106,7 @@ ONROAD_CYCLE_PARAMS = {
   "ToyotaTSS2Smooth",
 }
 
-# Written offroad only. IsEngaged follows selfdriveState alone, so it misses MADS-only lateral, and a cycle
-# then drops steering mid-drive; onroad the device's own toggle, which checks MADS too, is the way.
+# Written offroad only; onroad the device's own toggle is the way.
 OFFROAD_ONLY_PARAMS = {
   "MazdaEpsAngleMode",  # the angle EPS's steering mode, read at fingerprint
   "MazdaRadarMode",  # alpha long's radar mode, read at fingerprint
@@ -297,6 +296,10 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
     key = REDIRECTED_PARAMS.get(key, key)
     if key in OFFROAD_ONLY_PARAMS and not Params().get_bool("IsOffroad"):
       cloudlog.warning(f"sunnylinkd.saveParams.blocked: {key} while onroad")
+      continue
+    # once on, the only change left is turning it off, always allowed
+    if key == "OffroadModeRequested" and Params().get_bool("IsEngaged") and not Params().get_bool(key):
+      cloudlog.warning(f"sunnylinkd.saveParams.blocked: {key} while engaged")
       continue
     if key in PLAIN_TEXT_PARAMS:
       value = base64.b64encode(value.encode()).decode()

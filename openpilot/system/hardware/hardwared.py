@@ -28,7 +28,7 @@ from openpilot.system.loggerd.config import get_available_percent
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.system.statsd import statlog
 from openpilot.system.hardware.power_monitoring import PowerMonitoring
-from openpilot.sunnypilot.system.hardware.hardwared_ext import HardwaredExt
+from openpilot.sunnypilot.system.hardware.hardwared_ext import HardwaredExt, is_engaged
 from openpilot.system.hardware.fan_controller import FanController
 from openpilot.system.hardware.chestnut.monitoring import chestnut_state_thread
 from openpilot.system.hardware.chestnut.status import ChestnutStatus
@@ -204,7 +204,8 @@ def hw_state_thread(end_event, hw_queue):
 def hardware_thread(end_event, hw_queue) -> None:
   system_stats = LinuxSystemStats() if sys.platform == "linux" else None
   pm = messaging.PubMaster(['deviceState'])
-  sm = messaging.SubMaster(["peripheralState", "gpsLocationExternal", "selfdriveState", "pandaStates", "chestnutState"], poll="pandaStates")
+  sm = messaging.SubMaster(["peripheralState", "gpsLocationExternal", "selfdriveState", "pandaStates", "chestnutState", "selfdriveStateSP"],
+                           poll="pandaStates")
 
   count = 0
 
@@ -412,12 +413,12 @@ def hardware_thread(end_event, hw_queue) -> None:
       params.put_bool("IsEngaged", False, block=True)
       engaged_prev = False
 
-    if sm.updated['selfdriveState']:
-      engaged = sm['selfdriveState'].enabled
-      if engaged != engaged_prev:
-        params.put_bool("IsEngaged", engaged, block=True)
-        engaged_prev = engaged
+    engaged = is_engaged(sm)
+    if engaged != engaged_prev:
+      params.put_bool("IsEngaged", engaged, block=True)
+      engaged_prev = engaged
 
+    if sm.updated['selfdriveState']:
       try:
         with open('/dev/kmsg', 'w') as kmsg:
           kmsg.write(f"<3>[hardware] engaged: {engaged}\n")
