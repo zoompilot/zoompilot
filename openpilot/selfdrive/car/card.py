@@ -76,6 +76,7 @@ class Car:
     self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks'] + ['carParamsSP', 'carStateSP'])
 
     self.can_rcv_cum_timeout_counter = 0
+    self.can_log_mono_time = 0
 
     self.CC_prev = car.CarControl.new_message()
     self.CS_prev = car.CarState.new_message()
@@ -186,7 +187,7 @@ class Car:
     # card is driven by can recv, expected at 100Hz
     self.rk = Ratekeeper(100, print_delay_threshold=None)
 
-  def state_update(self) -> tuple[car.CarState, custom.CarStateSP, structs.RadarDataT | None]:
+  def state_update(self) -> tuple[car.CarState, custom.CarStateSP, structs.RadarDataT | None, bool]:
     """carState update loop, driven by can"""
 
     can_strs = messaging.drain_sock_raw(self.can_sock, wait_for_one=True)
@@ -221,7 +222,7 @@ class Car:
     CS.vCruise = float(self.v_cruise_helper.v_cruise_kph)
     CS.vCruiseCluster = float(self.v_cruise_helper.v_cruise_cluster_kph)
 
-    return CS, CS_SP, RD
+    return CS, CS_SP, RD, can_rcv_valid
 
   def state_publish(self, CS: car.CarState, CS_SP: custom.CarStateSP, RD: structs.RadarDataT | None):
     """carState and carParams publish loop"""
@@ -266,7 +267,20 @@ class Car:
     cs_sp_send.carStateSP = CS_SP
     self.pm.send('carStateSP', cs_sp_send)
 
-  def controls_update(self, CS: car.CarState, CC: car.CarControl, CC_SP: custom.CarControlSP):
+  def _safety_model_ready(self) -> bool:
+    if REPLAY:
+      return True
+    if not self.sm.seen['pandaStates'] or not self.sm.alive['pandaStates'] or not self.sm.valid['pandaStates'] or not self.CP.safetyConfigs:
+      return False
+    panda_states = self.sm['pandaStates']
+    if len(panda_states) < len(self.CP.safetyConfigs):
+      return False
+    return all(
+      ps.safetyModel == cfg.safetyModel and ps.safetyParam == cfg.safetyParam
+      for ps, cfg in zip(panda_states, self.CP.safetyConfigs)
+    )
+
+  def controls_update(self, CS: car.CarState, CC: car.CarControl, CC_SP: custom.CarControlSP, can_rcv_valid: bool):
     """control update loop, driven by carControl"""
 
     if not self.initialized_prev:
@@ -277,22 +291,23 @@ class Car:
       self.params.put_bool("ControlsReady", True)
 
     if self.sm.all_alive(['carControl']):
-      # send car controls over can
-      now_nanos = self.can_log_mono_time if REPLAY else int(time.monotonic() * 1e9)
-      self.last_actuators_output, can_sends = self.CI.apply(CC, self.card_ext.controls_update(CS, CC, convert_carControlSP(CC_SP)), now_nanos)
-      self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
+      if (can_rcv_valid or REPLAY) and self._safety_model_ready():
+        # send car controls over can
+        now_nanos = self.can_log_mono_time if REPLAY else int(time.monotonic() * 1e9)
+        self.last_actuators_output, can_sends = self.CI.apply(CC, self.card_ext.controls_update(CS, CC, convert_carControlSP(CC_SP)), now_nanos)
+        self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 
       self.CC_prev = CC
 
   def step(self):
-    CS, CS_SP, RD = self.state_update()
+    CS, CS_SP, RD, can_rcv_valid = self.state_update()
 
     self.state_publish(CS, CS_SP, RD)
 
     initialized = (not any(e.name == EventName.selfdriveInitializing for e in self.sm['onroadEvents']) and
                    self.sm.seen['onroadEvents'])
     if not self.CP.passive and initialized:
-      self.controls_update(CS, self.sm['carControl'], self.sm['carControlSP'])
+      self.controls_update(CS, self.sm['carControl'], self.sm['carControlSP'], can_rcv_valid)
 
     self.initialized_prev = initialized
     self.CS_prev = CS
