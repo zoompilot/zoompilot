@@ -185,6 +185,12 @@ def _read_cache(path: str, parts: dict, device_map: dict | None, extra: str = ""
     return None
 
 
+def _unlinked(captured):
+  # a TinyJit that has run holds the buffers it linked, which tinygrad does not pickle: store the graph alone, the first call links it again
+  jit = getattr(captured, "__self__", None)
+  return type(jit)(None, jit.captured).run if hasattr(jit, "free_intermediates") else captured
+
+
 def _write_cache(path: str, jits: dict, device_map: dict | None, extra: str = "") -> None:
   from tinygrad.device import Buffer
   owners = {id(buffer): (repr(key), index) for key, jit in jits.items() for index, buffer in enumerate(jit.buffers)}
@@ -197,7 +203,7 @@ def _write_cache(path: str, jits: dict, device_map: dict | None, extra: str = ""
   with contextlib.suppress(Exception):
     with open(tmp_path, "wb") as file:
       file.write(struct.pack("<Q", len(key)) + key)
-      _Pickler(file, protocol=5).dump({name: _Jit(jit.captured, jit.input_names, jit.buffers) for name, jit in jits.items()})
+      _Pickler(file, protocol=5).dump({name: _Jit(_unlinked(jit.captured), jit.input_names, jit.buffers) for name, jit in jits.items()})
     os.replace(tmp_path, f"{path}.cache")
 
 
