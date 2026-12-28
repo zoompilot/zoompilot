@@ -106,16 +106,17 @@ restored, failed or notNeeded) replace the two sticky booleans.
 Consumers (`StockEcuHandBackGate` in hardwared for cycle/offroad, in manager for
 reboot/shutdown/uninstall) open a request with a monotonic id and wait for the result that
 carries it; a second consumer joins an open request. Card's `StockEcuHandBackServer` asserts the
-brand's hand-back off the control loop while the request stands (never starting on an engaged
-car, running to the end once started) and answers restored, failed or notNeeded (the
-`StockEcuState` names). Outcomes:
+brand's hand-back off the control loop while the request stands (never starting or answering
+on an engaged car, running to the end once started) and answers restored, failed or notNeeded
+(the `StockEcuState` names). Engaged is openpilot or MADS enabled, paused included,
+except MADS in Park: it stays paused there and cannot steer. Outcomes:
 
 - Force Offroad: proceed on restored/notNeeded; on failed stay open, the vehicle keeps
   neutral replacement traffic, a late recovery completes it, the exit button withdraws.
   Stopping on a failed hand-back would leave the camera without radar frames, the fault the
   hand-back exists to prevent.
 - cycle, reboot, shutdown, uninstall (no cancel control): proceed on any answer.
-- no answer at all within 15 s: proceed, no card is alive to hold anything.
+- no answer at all within 15 s of the last `IsEngaged`: proceed, no card is alive to hold anything.
 - withdrawn (the record removed): the assert drops, the session manager finishes any in-flight
   restoration and treats the next takeover as a first one.
 

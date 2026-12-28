@@ -201,7 +201,9 @@ class CardExt:
     self.race_trial.apply(CC_SP)
     # a state that silences nothing (stock_ecu.py) leaves no stock ECU to hand back
     silenced = getattr(self.controller, "stock_ecu_silenced", True)
-    self.handback.update(CC.enabled, self.stock_ecu_state if silenced else StockEcuState.NOT_NEEDED, CC_SP)
+    # MADS stays enabled, paused, in Park, where it cannot steer: a parked stop (the EPS page) goes ahead
+    engaged = CC.enabled or (CC_SP.mads.enabled and CS.gearShifter != structs.CarState.GearShifter.park)
+    self.handback.update(engaged, self.stock_ecu_state if silenced else StockEcuState.NOT_NEEDED, CC_SP)
     return CC_SP
 
   def update_params(self) -> None:
