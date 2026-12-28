@@ -4,7 +4,7 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-Ship the Firehose Model as the default driving model.
+Ship the Smoked Cheddar Model as the default driving model.
 
 The model binary is not committed to the release. Instead the bundle is queued for download the
 first time the manifest lists it, through the same hash-validated path the model selector uses.
@@ -12,7 +12,8 @@ This runs from the model manager main loop, which refreshes the available bundle
 ``ModelManager_DownloadRef`` every second, so an offline boot is a no-op that retries next loop.
 
 Applied once, guarded by ``DefaultModelApplied``: a device that already has a model selected keeps
-it, and a user who later reverts to the stock model is never overridden again.
+it (Firehose, the default before zoompilot 1.0, included), and a user who later reverts to the stock model is never
+overridden again.
 
 ``carry_over_picks`` keeps each device's pick across a selector bump (``REQUIRED_JSON_VERSION``) or a
 catalog that rebuilt the model, which would otherwise drop every device back to the stock model.
@@ -23,9 +24,9 @@ from openpilot.cereal import custom
 from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_selected_bundle
 
-# Firehose Model in sunnypilot's driving_models manifest. Matched by short name rather than
-# index: the manifest is renumbered on every regeneration (FM was 30 in v17, 28 in v22).
-DEFAULT_MODEL_SHORT_NAME = "FM"
+# Smoked Cheddar Model in sunnypilot's driving_models manifest. Matched by short name rather than
+# index: the manifest is renumbered on every regeneration.
+DEFAULT_MODEL_SHORT_NAME = "SCM"
 CARRY_OVER_KEY = "ModelManager_CarryOver"
 _carry_over_queued: set[str] = set()
 

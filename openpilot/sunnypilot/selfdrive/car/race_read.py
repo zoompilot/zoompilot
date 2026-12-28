@@ -36,9 +36,9 @@ import collections
 
 from openpilot.cereal import messaging
 from openpilot.common.swaglog import cloudlog
-from openpilot.sunnypilot.system.race_probe.telemetry import (CAL_DONE, CAL_FAILED, CAL_NEEDED, CAL_SWEEP, CAL_WHY, DRIVE_FIELDS, GAP_FIELDS,
-                                                              GUARD_FIELDS, KEEP_FIELDS, READ_BURST, READ_EVERY, READ_NONE, READ_TIMED,
-                                                              SHADOW_FIELDS, SRC_NONE, parse)
+from openpilot.sunnypilot.system.race_probe.telemetry import (CAL_DONE, CAL_FAILED, CAL_NEEDED, CAL_SWEEP, CAL_WHY, DRIVE_FIELDS, FEW_FIELDS, GAP_FIELDS,
+                                                              GUARD_FIELDS, KEEP_FIELDS, OPEN_FIELDS, READ_BURST, READ_EVERY, READ_NONE,
+                                                              READ_TIMED, SHADOW_FIELDS, SRC_NONE, parse)
 from openpilot.sunnypilot.zoomlink import outbox
 
 KIND_NAMES = {READ_BURST: "burst", READ_TIMED: "timed", READ_NONE: "none", READ_EVERY: "every"}
@@ -70,7 +70,7 @@ SILENT_FRAMES = 500   # 5 s of card's frames without the panda's telemetry: noth
 # with the PCM every DRIVE_EVERY of card's frames raced, within DRIVE_SOON of an echo that was not ours, and with
 # every measurement. The last one of a drive is the drive's.
 DRIVE_REPORT = ("holds", "hold_hits", "hold_misses", "bus_errors", "read_moves", "read_over") + DRIVE_FIELDS + GUARD_FIELDS + KEEP_FIELDS + GAP_FIELDS + \
-               SHADOW_FIELDS
+               SHADOW_FIELDS + OPEN_FIELDS + FEW_FIELDS
 DRIVE_EVERY = 30000   # 5 min
 DRIVE_SOON = 3000     # 30 s
 
@@ -244,7 +244,10 @@ class RaceRead:
         cloudlog.warning(f"race read: an answer the panda did not take ({body['answer']} at {tel['cal_lo']} + {tel['cal_width']}), read kept")
         body["was"] = was
       elif result == "measured":
-        record = self.record(tel, lo=tel["cal_lo"], width=tel["cal_width"], seen=bool(tel["cal_seen"]))
+        width = tel["cal_width"]
+        if tel["read"] == READ_TIMED and width > PART_WIDTH and tel["read_phase"] != (tel["cal_lo"] + width // 2) % PERIOD_US:
+          width = PART_WIDTH   # these bounds only agreed with the read in use, which closer ones placed (panda race_cal_give)
+        record = self.record(tel, lo=tel["cal_lo"], width=width, seen=bool(tel["cal_seen"]))
         if (was or {}).get("lost"):
           record["lost"] = True   # once a race was lost under Every, the part number is not asked again
         # drives in a row that measured this read, for the report: one more for this drive's first, one again for another read

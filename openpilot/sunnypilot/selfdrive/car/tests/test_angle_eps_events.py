@@ -34,7 +34,7 @@ def angle_module():
 def mazda_angle_interface():
   from opendbc.car.mazda.interface import CarInterface
   from opendbc.car.mazda.values import CAR
-  fw = [structs.CarParams.CarFw(ecu="eps", fwVersion=b'KSD5+3210X+C+00' + b'\x00' * 9, address=0x730, subAddress=0)]
+  fw = [structs.CarParams.CarFw(ecu="eps", fwVersion=b'KSD5+3210X+D+00' + b'\x00' * 9, address=0x730, subAddress=0)]
   fingerprint = {i: {} for i in range(8)}
   CP = CarInterface.get_params(CAR.MAZDA_CX5_2022, fingerprint, fw, False, False, False)
   CP_SP = CarInterface.get_params_sp(CP, CAR.MAZDA_CX5_2022, fingerprint, fw, False, False, False)

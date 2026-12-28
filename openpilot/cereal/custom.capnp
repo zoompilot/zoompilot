@@ -541,6 +541,9 @@ struct CustomReserved19 @0xa4f1eb3323f5f582 {
   # cache-only, empty on the published message and in a cache from before 2026-10-21
   speedBinDecays @7 :List(Float32);  # per-bin filter decay
   speedBinLearned @8 :List(Bool);    # the bin has been fit since its last reseed, whatever its points now
+  # cache-only: what speedBinPoints held until 2026-12-26, one little-endian Float32 [steer, lateral accel] array per bin.
+  # As lists of lists a full cache took a quarter of a second to write. speedBinPoints is still read, never written
+  speedBinPointsPacked @9 :List(Data);
 }
 
 # ---- zoompilot -----------------------------------------------------------------------------
@@ -732,12 +735,12 @@ struct CarStateZP @0xc879af11c43cb400 {
     hands @14 :UInt8;
     driverAssist @15 :Bool;
     driverOppose @16 :Bool;
-    # The THETA trim the EPS learned (0x6B3 page TRIM, build 0x14; opendbc AngleFeedback.trim_deg), deg, sign of 0x082:
+    # The THETA trim the EPS learned (0x6B3 page TRIM; opendbc AngleFeedback.trim_deg), deg, sign of 0x082:
     # 0x082 minus the EPS's raw angle, at most 1 deg either way; 0 before the first TRIM page of the ignition. Learn: that
-    # page came from a learning tick (>= 55 km/h, AngleFeedback.trim_learn), false once it is older than two of its periods.
+    # page came from a learning tick (>= 20 km/h, AngleFeedback.trim_learn), false once it is older than two of its periods.
     thetaTrim @17 :Float32;
     thetaTrimLearn @18 :Bool;
-    # EPS build 0x15 with item M (V5.3; opendbc AngleFeedback, measurement pages on page TRIM's slot, SET 11-14), raw as
+    # The EPS's measurement pages (opendbc AngleFeedback, measurement pages on page TRIM's slot, SET 11-14), raw as
     # sent, latest value of each, for logs (zoomlink's angle report). hasMeasurement: at least one measurement page this
     # ignition; until then the others are untouched (zero). coarseOffset: the coarse latch's offset (M_OFFSET, 1/16 deg,
     # motor sign: M_REL minus it is the coarse-only absolute angle). coarseConf: its confidence word (ABS_OK_W).
@@ -840,7 +843,7 @@ struct CarStateZP @0xc879af11c43cb400 {
       plausibility @22;
       yawCheck @23;
       senderCheck @24;
-      # EPS build 0x15 (V5.3): why it handed steering back (page TRIM / MOTOR flags)
+      # why the EPS handed steering back (page TRIM / MOTOR flags)
       authLost @25;
       motorMode @26;
       service @27;
@@ -864,6 +867,13 @@ struct CarStateZP @0xc879af11c43cb400 {
   # Why the radar race's monitor (Mazda carstate update_race) says the race is lost, while it does: the PCM's
   # radar-cruise inhibit, its echo showing the radar's command, or a frozen echo. none otherwise and on other cars.
   raceLost @9 :RaceLost;
+  # The car's own front camera, on the brands whose carstate reads it (Mazda 0x440, opendbc CAM_LANEINFO), from its
+  # latest frame and logged only (zoomlink's lateral report). cameraFaultClass: 0 none, 1 a vehicle or EPS frame fault
+  # (follows the EPS's LKAS_FAULT), 2 a passing condition, 3 sun, glare or fog, 4 internal, 5 blocked, dark, blurred or
+  # out of focus, 7 any other.
+  # cameraViewMonitor: the camera's view monitor has tripped, which class 5 follows. Both 0 on every other car.
+  cameraFaultClass @10 :UInt8;
+  cameraViewMonitor @11 :Bool;
 
   struct CoastModel {
     # a known gear: the line below means something

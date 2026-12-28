@@ -67,6 +67,7 @@ int encode_clip_worker(const std::vector<std::string> &inputs, int width, int he
     .input_format = V4L2_PIX_FMT_NV12_UBWC,
     .input_done_callback = [&decoder](VisionBuf *buf) { decoder.releaseFrame(buf); },
     .max_performance = true,
+    .watchdog = false,
   };
   V4LEncoder encoder(encoder_info, width, height, std::move(options));
   encoder.encoder_open();

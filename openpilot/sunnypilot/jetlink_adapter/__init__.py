@@ -124,6 +124,12 @@ def _adapter_class():
       from openpilot.selfdrive.modeld.helpers import chestnut_present
       return chestnut_present()
 
+    def warp_path(self, cam_w: int, cam_h: int, model_w: int, model_h: int) -> Path:
+      # the file modeld itself loads, by its own rule: a checkout moved between openpilots
+      # can keep an older build's in the other format beside it
+      from openpilot.selfdrive.modeld.helpers import model_path
+      return model_path(f'driving_warp_{cam_w}x{cam_h}')
+
     def small_reset(self, small):
       # stock modeld swaps each recurrent state with its next_ output every frame (openpilot
       # #39534), so the state the next frame reads is either buffer of the pair: zero both.

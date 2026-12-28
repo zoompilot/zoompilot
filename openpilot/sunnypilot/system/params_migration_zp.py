@@ -13,6 +13,7 @@ from pathlib import Path
 
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.version import training_version, training_version_sp
 from openpilot.sunnypilot.selfdrive.car.mazda_torque_seed import seed_car_defaults_offroad
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.source_auto import AUTO
@@ -62,7 +63,20 @@ def _fold_speed_limit_sources(params: Params) -> None:
     cloudlog.exception("params_migration_zp: SpeedLimitPolicy fold failed, retrying next boot")
 
 
+def _seed_sunnypilot_training(params: Params) -> None:
+  # sunnypilot's training guide came with the 2026-12-27 sync and hardwared blocks onroad on it. A device
+  # that finished comma's training before then skips it. No marker: manager_init writes the default next,
+  # so the param is only missing on the first boot after the update or a fresh install.
+  try:
+    if params.get("CompletedTrainingVersionSP") is None and params.get("CompletedTrainingVersion") == training_version:
+      params.put("CompletedTrainingVersionSP", training_version_sp, block=True)
+      cloudlog.info("params_migration_zp: sunnypilot training marked done")
+  except Exception:
+    cloudlog.exception("params_migration_zp: sunnypilot training seed failed")
+
+
 def run_migration_zp(params: Params) -> None:
+  _seed_sunnypilot_training(params)
   _migrate_e2e_assists_on(params)
   _migrate_lane_center_ui(params)
   _fold_speed_limit_sources(params)

@@ -443,8 +443,6 @@ class Daemon:
     self.last_cmd_id = None
     self.result: dict | None = None
     self.action: str | None = None
-    self.rom: str | None = None       # "R": the command asked for V6 ({"cmd": "update", "rom": "R"})
-    self.build: int | None = None     # the command named a release by its build (session.COMMANDED); never on the page
     self.bad_ask: str | None = None   # why the command names no image a car may get: refused before any frame
     self.error: str | None = None
     self.rpm: tuple[float, float] | None = None     # (monotonic, rpm) of the last ENGINE_DATA
@@ -728,8 +726,7 @@ class Daemon:
         e = S.run_backup(ctx)
         out = {"ok": True, "msg": f"backup {e['ts']}: code {e['code_is']}"}
       elif step in ("flash", "restore", "update"):
-        j = S.run_flash(ctx, step, **({"rom": self.rom} if self.rom is not None and step == "update" else {}),
-                        **({"build": self.build} if self.build is not None else {}))
+        j = S.run_flash(ctx, step)
         out = {"ok": True, "msg": f"{step} done: {j['target_f188']}"}
       elif step in ("resume_flash", "resume_update"):
         j = S.run_flash(ctx, step.split("_")[1], resume=True)
@@ -818,17 +815,8 @@ class Daemon:
     elif not busy and c in PAGE_ACTIONS:
       self.cancel_flag.clear()
       self.action = c
-      # V6 is one image, asked for by rom R (D17a). A command naming another ROM or a stage is refused, not run as if it had
-      # named nothing
-      rom = cmd.get("rom")
-      self.rom = rom if rom == "R" else None
-      bad = [f"{k} {cmd[k]}" for k in ("rom", "stage") if cmd.get(k) is not None and (k, cmd[k]) != ("rom", "R")]
-      if self.rom is not None and c != "update":
-        bad.append(f"rom R with {c}")
-      build = cmd.get("build")
-      self.build = build if type(build) is int and ({"install": "flash"}.get(c, c), build) in S.COMMANDED and self.rom is None else None
-      if build is not None and self.build is None:
-        bad.append(f"build {build} with {c}")
+      # there is one image. A command that names one (cmd.py of an older openpilot) is refused, not run as if it had named nothing
+      bad = [f"{k} {cmd[k]}" for k in ("rom", "stage", "build") if cmd.get(k) is not None]
       self.bad_ask = f"no EPS image for {', '.join(bad)}: nothing sent" if bad else None
       self.parked = cmd.get("parked") is True      # what the page asked and the driver confirmed, for this run only
       self.worker = threading.Thread(target=self._run, args=(c,), daemon=True)

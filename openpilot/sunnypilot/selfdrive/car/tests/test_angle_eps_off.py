@@ -19,8 +19,6 @@ from opendbc.car.mazda.tests.test_mazda_angle import _feed, _ready_fb, fast
 from openpilot.common.params import ParamKeyFlag, Params
 from openpilot.sunnypilot.selfdrive.car.angle_eps_off import KEY, AngleEpsOff
 
-OLD_BUILDS = [b for b in angle.BUILDS if b != angle.V6_BUILD]
-
 
 @pytest.fixture
 def params(tmp_path):
@@ -38,7 +36,7 @@ def card(params, monkeypatch, build=angle.V6_BUILD, angle_eps=True):
 
 
 def says(fb, reason):
-  addr = angle.FB_FAST_ADDRS[fb.build]
+  addr = angle.FB_FAST_ADDR
   _feed(fb, [(addr, fast(angle.next_counter(fb.counter), reason, armed=False, fault=reason == Reason.SLEW, addr=addr))])
 
 
@@ -76,20 +74,6 @@ class TestKept:
     params.clear_all(ParamKeyFlag.CLEAR_ON_IGNITION_ON)
     off.flush()
     assert params.get(KEY) is None and fb.steering_over
-
-  @pytest.mark.parametrize("build", OLD_BUILDS)
-  def test_an_older_build_never_sets_it(self, params, monkeypatch, why, build):
-    fb, off = card(params, monkeypatch, build)
-    self.end(fb, why)
-    off.flush()
-    assert params.get(KEY) is None and not fb.steering_over
-
-
-@pytest.mark.parametrize("build", OLD_BUILDS)
-def test_an_older_build_isnt_locked_by_it(params, monkeypatch, build):
-  # V5.2 put back with the ignition on
-  params.put_bool(KEY, True, block=True)
-  assert not card(params, monkeypatch, build)[0].law_fault
 
 
 def test_another_car_reads_and_writes_nothing(params):

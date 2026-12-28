@@ -19,14 +19,16 @@ import random
 
 import pytest
 
-from openpilot.sunnypilot.system.eps_flash import patch as P, release as R, session as S, v6_refusals as V6R, view
+from openpilot.sunnypilot.system.eps_flash import patch as P, session as S, v6_refusals as V6R, view
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import KIT, Car
 
 FULL = os.environ.get("EPS_WALK") == "full"
-PATCHES = S.load_patches(S.PATCH_DIRS[:1])
-SHA = {p["build"]: p["result_sha256"] for _, p in PATCHES}
-V51, V52, V53, STOCK, FORK, NEWER = SHA[0x13], SHA[0x14], SHA[0x15], S.STOCK_SHA256, "f0" * 32, "ee" * 32
-A = "KSD5+3210X+C+00"
+SHIPPED = S.load_patches(S.PATCH_DIRS[:1])
+# with V6 for a car, and with a V6 that is for the simulator alone (what a car is not offered)
+PATCHES = {car: [(n, {**p, "test_only": not car} if p["result_sha256"] == S.V6_RESULT_SHA256 else p) for n, p in SHIPPED] for car in (True, False)}
+SHA = {p["build"]: p["result_sha256"] for _, p in SHIPPED}
+V52, V6, STOCK, FORK, NEWER = SHA[0x14], S.V6_RESULT_SHA256, S.STOCK_SHA256, "f0" * 32, "ee" * 32
+A, A6 = S.ANGLE_F188, S.V6_F188
 
 
 def app(**kw):
@@ -40,7 +42,8 @@ IDENTITIES = {
   "stock": {"where": "app", "f188": S.STOCK_F188, "modified": False},
   "stock, another part": {"where": "app", "f188": "KSD5-3210X-B-00", "modified": False},
   "V5.2": app(recognized=True, result_sha256=V52, build=0x14, cal_id=0xFA90),
-  "V5.3": app(recognized=True, result_sha256=V53, build=0x15, cal_id=0x6ADB),
+  "V6": app(f188=A6, recognized=True, result_sha256=V6, build=0x16, cal_id=0x3FB6),
+  "V6, the first": app(f188=A6, recognized=True, result_sha256=S.V6_EARLIER_SHA256[0], build=0x16, cal_id=0x1A15),
   "angle, silent": app(),
   "a fork": app(build=0x15, cal_id=0xAB6A),
   "boot": {"where": "boot", "f188": S.BOOT_F188, "d100": 1},
@@ -57,7 +60,7 @@ DUMPS = {"none": [], "stock": [dump(STOCK)], "of a release": [dump(V52)], "of a 
 
 
 def flash(**kw):
-  return {"direction": "update", "phase": "done", "source_sha256": V52, "target_sha256": V53, "target_f188": A, **kw}
+  return {"direction": "update", "phase": "done", "source_sha256": V52, "target_sha256": V6, "target_f188": A6, "before_v6_sha256": V52, **kw}
 
 
 PHASES = ("started", "erased", "aborted before erase", "aborted after erase", "written", "written, application not confirmed", "written, entries differ",
@@ -98,18 +101,16 @@ NO_BUTTON = {
   "No backup of this EPS on the comma. Copy it back, or ask us.": "in its boot and no stock dump: there is nothing to write, and the boot cannot be backed up",
   "No stock backup here: no update, no restore.": "it runs a release, no stock dump to build on: copy the backup back; the car drives",
   "Put that version back to finish it.": "it runs, and what is open is in a part only the newer version writes",
+  "of it would not erase. Send us the log.": "V6 that runs, and stock was tried twice: the car drives, openpilot does not steer it",
   "erase limit": "it runs, and a part may not be erased again",
 }
 
 
 class WalkStore(S.Store):
-  unit_dir = "/nonexistent"      # no record of V6's erases or set reads
+  unit_dir = "/nonexistent"      # no record of V6's erases
 
-  def __init__(self, dumps, journal, cycles, blocked, hold=False):
-    self._d, self._j, self._c, self._b, self._h = dumps, journal, cycles, blocked, hold
-
-  def update_held(self, held_sha):
-    return self._h and held_sha == S.V52_RESULT_SHA256
+  def __init__(self, dumps, journal, cycles, blocked):
+    self._d, self._j, self._c, self._b = dumps, journal, cycles, blocked
 
   def backups(self):
     return self._d
@@ -129,19 +130,17 @@ class WalkStore(S.Store):
 
 def pages():
   """{(what the page is drawn from): (identity, an example, how many states)} of the whole cross."""
-  key, seen, n = S.images_key(PATCHES), {}, 0
+  key, seen, n = S.images_key(SHIPPED), {}, 0
   marks = ("refused", "locked", "stuck", "newer_open", "phase", "direction")
-  for (iname, i), (dname, d), (jname, j), (cname, c), lock, b, rel, retry, hold in itertools.product(
-      IDENTITIES.items(), DUMPS.items(), JOURNALS.items(), COUNTS.items(), (False, True), BLOCKED, (False, True), (False, True), (False, True)):
-    if hold and (i or {}).get("result_sha256") != S.V52_RESULT_SHA256:
-      continue
+  for (iname, i), (dname, d), (jname, j), (cname, c), lock, b, rel, retry in itertools.product(
+      IDENTITIES.items(), DUMPS.items(), JOURNALS.items(), COUNTS.items(), (False, True), BLOCKED, (False, True), (False, True)):
     if b and (i is None or i["where"] not in ("app", "boot")):
       continue
     n += 1
-    R.V53_RELEASED, S.RETRY_MARKED = rel, retry
+    S.RETRY_MARKED = retry
     ident = i if i is not None or not j else {"where": "boot", "f188": None, "assumed": True}
     blocked = b and {"why": b, "images": key, "where": i["where"], "f188": i["f188"]}
-    o = S.offers(ident, WalkStore(d, j, c, blocked, hold), PATCHES, True, locked_out=lock)
+    o = S.offers(ident, WalkStore(d, j, c, blocked), PATCHES[rel], True, locked_out=lock)
     o.pop("patch", None)
     j_ = {k: j[k] for k in marks if k in j} if j else j
     k = json.dumps([iname, o, j_, lock, bool(d), retry], sort_keys=True, default=str)
@@ -168,7 +167,6 @@ def scrambled(x):
 
 
 def test_every_page_has_a_way_on_or_says_why(monkeypatch):
-  monkeypatch.setattr(R, "V53_RELEASED", R.V53_RELEASED)
   monkeypatch.setattr(S, "RETRY_MARKED", S.RETRY_MARKED)
   monkeypatch.setattr(V6R, "journal", lambda store: store.journal())      # read from the disk otherwise
   seen, n = pages()
@@ -192,7 +190,11 @@ def test_every_page_has_a_way_on_or_says_why(monkeypatch):
           none[c.detail] += count
         if "ry again." in c.detail and "15 s" not in c.detail and not gates:
           bad.append(("'try again' without a button", name, gname, last, text))
-      if lock and (i or {}).get("where") == "app" and not {"check", "backup"} & {a for a, _ in b}:
+      if o.get("v6_hold"):
+        # V6 with a part that refused: only stock takes the lock off. The card says that it is locked, and why where there is no restore
+        if last["state"] == "idle" and gname == "met" and c.title != "angle locked":
+          bad.append(("a held V6 does not say it is locked", name, gname, last, text))
+      elif lock and (i or {}).get("where") == "app" and not {"check", "backup"} & {a for a, _ in b}:
         bad.append(("locked for good", name, gname, last, text))
       # no message decides: the same page with every text in it replaced
       st2 = scrambled({**st, "offers": o, "journal": j})

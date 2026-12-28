@@ -21,12 +21,13 @@ DEFAULT_SPEED_BIN_CENTERS = [6.5, 10.0, 15.0, 21.0, 26.5, 32.0, 37.5]
 # The fork's own message and cache. The per-bin values ride on liveTorqueParametersSP, which
 # is customReserved19 on the wire (the last of sunnypilot's reserved Event slots, so log.capnp
 # stays upstream's), published beside every lateralTorqueParameters at the same cadence and
-# validity. torqued's 60 s cache write serializes the same struct, plus the per-bin point
+# validity. torqued's cache write, once a minute, serializes the same struct, plus the per-bin point
 # buckets, into LiveTorqueParametersSP; the buckets are thousands of points and only the
 # restore path reads them, so the wire copy leaves them empty. See docs/zoompilot/lateral-tune.md.
 LIVE_TORQUE_PARAMETERS_SP_SERVICE = "customReserved19"
 LIVE_TORQUE_PARAMETERS_SP_KEY = "LiveTorqueParametersSP"
 LiveTorqueParametersSP = custom.CustomReserved19
+PACKED_POINT = "<f4"
 
 
 def _torqued():
@@ -257,11 +258,14 @@ class SpeedBinLearner:
     already). A failure here never touches the values restore: the learner just starts its
     buckets empty."""
     try:
-      points = [[list(point) for point in bin_points] for bin_points in cache_sp.speedBinPoints]
+      if len(cache_sp.speedBinPointsPacked):
+        points = [np.frombuffer(packed, dtype=PACKED_POINT).reshape(-1, 2).astype(float) for packed in cache_sp.speedBinPointsPacked]
+      else:  # a cache from before 2026-12-26
+        points = [[list(point) for point in bin_points] for bin_points in cache_sp.speedBinPoints]
       if len(points) != n_bins:
         cloudlog.info("speed-dep: points cache bin count mismatch, points not restored")
         return None
-      if not all(np.all(np.isfinite(np.asarray(bin_points, dtype=float))) for bin_points in points if bin_points):
+      if not all(np.all(np.isfinite(np.asarray(bin_points, dtype=float))) for bin_points in points if len(bin_points)):
         cloudlog.warning("speed-dep: cached bin points non-finite, points not restored")
         return None
       return points
@@ -287,7 +291,7 @@ class SpeedBinLearner:
       if with_points:
         sp.speedBinDecays = [float(d) for d in self.speed_bin_decays]
         sp.speedBinLearned = self.speed_bin_learned
-        sp.speedBinPoints = [bucket.get_points()[:, [0, 2]].tolist() for bucket in self.speed_bin_points]
+        sp.speedBinPointsPacked = [bucket.get_points()[:, [0, 2]].astype(PACKED_POINT).tobytes() for bucket in self.speed_bin_points]
     return msg
 
   def _estimate_params_speed_binned(self):

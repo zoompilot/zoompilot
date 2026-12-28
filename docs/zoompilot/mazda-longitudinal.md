@@ -1021,7 +1021,8 @@ publishes it as `cruiseState.speedCluster`.
 
 `create_alert_command` passes the camera's own CAM_LANEINFO state through untouched, the way
 Toyota's `create_ui_command` preserves every stock signal it does not own; letting the packer zero
-ERR_BIT hid camera-asserted error state from the car. The TJA mode fields are the exception:
+ERR_BIT hid camera-asserted error state from the car, and forwarding only that bit of FAULT_CLASS
+turned "can't see" into a vehicle fault. The TJA mode fields are the exception:
 under openpilot the camera's own TJA/CTS state machine churns against steering it did not
 command (TJA_TRANSITION toggled 442 times in 22 min on route 0000010b) and relaying that flapped
 the dash lane indicators, so those two stay zeroed.

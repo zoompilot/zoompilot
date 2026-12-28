@@ -231,15 +231,15 @@ class TestTheFramePath(OpenpilotTestCase):
     super().setUpClass()
     env = {**os.environ, 'DEV': 'CPU', 'PYTHONPATH': os.pathsep.join([str(ROOT / 'tinygrad_repo'), str(ROOT), *sys.path])}
     with tempfile.TemporaryDirectory() as tmp:
-      pkl = Path(tmp) / 'warp.pkl'
+      warp = Path(tmp) / 'warp.safetensors'
       stride, y_height, uv_height, _ = get_nv12_info(*CAM)
       frame = f'{CAM[0]},{CAM[1]},{stride},{y_height},{uv_height},{stride * (y_height + uv_height)}'
       compile_warp = ROOT / 'tinygrad_repo/examples/openpilot/compile_warp.py'
       built = subprocess.run([sys.executable, str(compile_warp), '--frame', frame, '--warp-to', f'{MODEL[0]}x{MODEL[1]}',
-                              '--layout', 'yuv420', '--frames', '2', '--output', str(pkl), '--benchmark-runs', '1'],
+                              '--layout', 'yuv420', '--frames', '2', '--output', str(warp), '--benchmark-runs', '1'],
                              capture_output=True, text=True, env=env, cwd=tmp, timeout=600)
       assert built.returncode == 0, built.stderr
-      out = subprocess.run([sys.executable, '-c', FRAME_PATH, str(pkl)], capture_output=True, text=True, env=env, cwd=str(ROOT),
+      out = subprocess.run([sys.executable, '-c', FRAME_PATH, str(warp)], capture_output=True, text=True, env=env, cwd=str(ROOT),
                            timeout=600)
     assert out.returncode == 0, out.stderr
     cls.found = json.loads(out.stdout.strip().splitlines()[-1])

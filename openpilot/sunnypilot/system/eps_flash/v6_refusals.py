@@ -7,13 +7,14 @@ See the LICENSE.md file in the root directory for more details.
 What V6 adds to the kit's record of refused erases (D17f, D17g). The record is the journal, as for every release; session.py
 calls these. Nothing here changes a flash between stock and the releases before V6.
 
-1. start_problem: a V6 update starts only from a journal with a good origin and no mark, and an intact MEMORY.
+1. start_problem: V6 starts over a release only from a journal with a good origin and no mark, over stock only where no flash was left
+   unfinished, and always with an intact MEMORY.
 2. MEMORY (v6_refusals.json): every refused erase on V6's way, in a file only added to. A refusal of block 0x10000 in it
    closes V6 on this unit. Another kit's journal cannot lose it, and the erase counts give away a lost file.
 3. refused_answer: on the way to V6 and back every negative answer to an erase is a refusal, not only the driver's 0x72.
 4. restore_given_up: a unit on V6 whose block 0x10000 refused twice is not offered Restore stock on the page any more.
-After a refusal the unit ends on V6 only when no other image needs as few refused blocks (session.pick_image, `last`), with
-V5.2 always a candidate (BEFORE), and angle mode then stays locked (HOLD).
+After a refusal the unit ends on V6 only when no other image needs as few refused blocks (session.pick_image, `last`), with what V6
+was written over always a candidate (BEFORE: stock, or a release from before V6), and angle mode then stays locked (HOLD).
 On V6's way the journal names each block in erased_blocks before its erase is sent, and keeps the name until the unit runs a
 proven image: a comma that dies at any moment leaves a journal that names every block that may have changed.
 """
@@ -67,6 +68,18 @@ def create_memory(store) -> None:
     _write(os.path.join(store.unit_dir, MEMORY), [])
 
 
+def first_erase(store, blocks) -> str | None:
+  """Before a flash that erases block 0x10000 for the first time on this unit, V6's or not (a restore puts that block back too when it is
+  not stock's): without the file, memory_problem would take the erase count for a lost record and close V6 for good. No reason to stop a
+  restore: returns why it could not."""
+  try:
+    if int(BLOCK_10000, 16) in blocks and not store.cycles().get(BLOCK_10000, 0):
+      create_memory(store)
+  except (OSError, ValueError) as e:
+    return str(e) or type(e).__name__
+  return None
+
+
 def remember(store, j: dict, block: str, answer: str) -> str | None:
   """Adds a refusal, before the journal says it. Returns why it could not. An unreadable file stays as it is: it closes V6."""
   try:
@@ -79,7 +92,7 @@ def remember(store, j: dict, block: str, answer: str) -> str | None:
 
 
 def add_readback(store, entry: dict) -> None:
-  """A backup read of a unit that runs V6: a record, never in the backup list, where V5.3's kit would take it for an image it
+  """A backup read of a unit that runs V6: a record, never in the backup list, where an older kit would take it for an image it
   knows and Restore stock for this unit's own."""
   path = os.path.join(store.unit_dir, READBACKS)
   try:
@@ -91,9 +104,22 @@ def add_readback(store, entry: dict) -> None:
 
 # ------------------------------------------------------------------ line 1: may V6 start
 
-def origin_problem(j, held: str | None) -> str | None:
+def stock_mark(j) -> bool:
+  """The journal, any kit's, names block 0x10000 as refused, and MEMORY may not know it."""
+  return isinstance(j, dict) and BLOCK_10000 in [*(j.get("refused") or []), *(j.get("stuck") or [])]
+
+
+def origin_problem(j, held: str | None, stock: bool = False) -> str | None:
   """Whether journal j vouches for `held`, the image the unit runs: the flash that wrote it finished without a refusal, by any
-  kit; or this kit checked it, read it or stopped before an erase, over a journal that vouched for it (CLEAN)."""
+  kit; or this kit checked it, read it or stopped before an erase, over a journal that vouched for it (CLEAN).
+  stock: the unit runs its stock image. No flash has to vouch for that, so only one left unfinished stands in the way, or a refusal of
+  block 0x10000 (one of another block may be tried again, as for every install: session.closed)."""
+  if stock:
+    j = j if isinstance(j, dict) else {}
+    if stock_mark(j):
+      return "block 0x10000 of this EPS refused an erase before"
+    ended = j.get("phase") in ("done", "released")            # read whole since (a release leaves the name of a refused erase)
+    return "the last flash did not end" if not ended and (j.get("open") or j.get("erasing") or j.get(ERASED)) else None
   if not isinstance(j, dict):
     return "the journal of this EPS is missing or not readable"
   if held is None:
@@ -109,7 +135,7 @@ def origin_problem(j, held: str | None) -> str | None:
     (phase == "aborted before erase" and j.get("source_sha256") == held)
   if vouched and j.get(CLEAN) is True:
     return None
-  return "no finished install of what the EPS holds is on record: restore stock, install V5.2, then update"
+  return "no finished install of what the EPS holds is on record: restore stock, then install V6"
 
 
 def memory_problem(store) -> str | None:
@@ -141,9 +167,9 @@ def journal(store):
     return None
 
 
-def start_problem(store, held: str | None) -> str | None:
-  """Why no V6 update may start on this unit, or None. held: V5.2's sha, or an earlier V6's for a correction."""
-  return old_record_problem(store) or memory_problem(store) or origin_problem(journal(store), held)
+def start_problem(store, held: str | None, stock: bool = False) -> str | None:
+  """Why V6 may not be written on this unit, or None. held: the sha of the image it runs; stock: that is its stock image."""
+  return old_record_problem(store) or memory_problem(store) or origin_problem(journal(store), held, stock)
 
 
 def clean(store, held: str | None) -> dict:
@@ -151,7 +177,7 @@ def clean(store, held: str | None) -> dict:
   return {CLEAN: True} if origin_problem(journal(store), held) is None else {}
 
 
-# ------------------------------------------------------------------ evidence from a journal V5.3's kit put aside
+# ------------------------------------------------------------------ evidence from a journal an older kit put aside
 
 def names_v6(j: dict, v6_shas) -> bool:
   return any(isinstance(j.get(k), str) and j[k] in v6_shas for k in SHAS)
@@ -162,7 +188,7 @@ def is_v6s(j, v6_shas) -> bool:
 
 
 def tidy(j: dict, base_sha: str | None) -> dict:
-  """A journal's V6 fields with the types this module relies on. V6 is only ever written over V5.2: an odd BEFORE still means it."""
+  """A journal's V6 fields with the types this module relies on. An odd BEFORE still says that V6 was involved: base_sha."""
   out = dict(j)
   if out.get(BEFORE) and not (isinstance(out[BEFORE], str) and re.fullmatch(r"[0-9a-f]{64}", out[BEFORE])):
     out[BEFORE] = base_sha
@@ -175,7 +201,7 @@ def tidy(j: dict, base_sha: str | None) -> dict:
 
 
 def evidence(store, v6_shas, base_sha: str | None) -> dict:
-  """V6's journal as V5.3's kit kept it (journal.foreign.<n>.json, the newest that is V6's), or {}: for a journal that is
+  """V6's journal as an older kit kept it (journal.foreign.<n>.json, the newest that is V6's), or {}: for a journal that is
   missing or theirs. It only says what may be on the unit; which image it holds is for the CRCs. One from an earlier flash
   says nothing: it is taken only while the journal beside it finished no flash and no block was erased since it was kept (its
   copy of the counts; one without counts only while that journal erased nothing)."""
@@ -200,13 +226,13 @@ def evidence(store, v6_shas, base_sha: str | None) -> dict:
 
 # ------------------------------------------------------------------ what the journals keep
 
-def fields(j0: dict | None, v6_involved: bool, base_sha: str, resume: bool = False, seen: dict | None = None) -> dict:
-  """What the next journal keeps while V6 is on the unit or being written or removed. V6 is only ever written over V5.2:
-  a journal that does not say so (another kit's) still means it. seen: evidence()."""
+def fields(j0: dict | None, v6_involved: bool, base_sha: str, resume: bool = False, seen: dict | None = None, over: str | None = None) -> dict:
+  """What the next journal keeps while V6 is on the unit or being written or removed. over: the image a new flash writes V6 over. Else
+  what the journals say it was, and where none does, base_sha (stock, which the own dump always gives back). seen: evidence()."""
   j0, seen = j0 or {}, seen or {}
   if not (v6_involved or (resume and (j0.get(BEFORE) or seen))):
     return {}
-  out = {BEFORE: j0.get(BEFORE) or seen.get(BEFORE) or base_sha}
+  out = {BEFORE: over or j0.get(BEFORE) or seen.get(BEFORE) or base_sha}
   if j0.get(HOLD) or seen.get(HOLD):
     out[HOLD] = True
   if resume:
@@ -248,7 +274,7 @@ def hold_lost(store, j0) -> bool:
 
 def settled(store, j: dict, is_v6: bool) -> bool:
   """At the proven end of a flash, a release or a check: writes what the journal keeps, and returns whether angle mode stays
-  locked. On stock or V5.2 a mark of 0x10000 moves to MEMORY: no release of theirs erases that block, and V5.3's kit would
+  locked. On stock or an older release a mark of 0x10000 moves to MEMORY: no release of theirs erases that block, and an older kit would
   take a journal that names it for a newer kit's."""
   hold = holds_angle(j, is_v6)
   if hold:

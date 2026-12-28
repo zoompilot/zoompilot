@@ -58,7 +58,7 @@
     "_comment": "Append 'is' when the EPS was read in its boot, 'may be' when only the record of the flash says so."
   },
   "Offroad_EpsUpdate": {
-    "text": "EPS update available. %1 can be installed in Developer, EPS firmware.",
+    "text": "Steering by angle needs an EPS update. %1 can be installed in Developer, EPS firmware.",
     "severity": -1,
     "_comment": "Append the release to the alert text."
   },

@@ -33,7 +33,7 @@ AssistState = custom.LongitudinalPlanSP.SpeedLimit.AssistState
 IcbmActivation = custom.CarStateZP.IcbmActivation
 
 IS_MICI = HARDWARE.get_device_type() == 'mici'
-# the angle EPS's update hint: the current release, by its name in the flasher (eps_flash releases.json)
+# the angle EPS's update hint: the one release there is to install, by its name in the flasher
 EPS_UPDATE_TEXT = f"Update the EPS to {OFFERED_NAME} in Developer settings"
 
 EVENT_NAME_ZP = {v: k for k, v in EventNameZP.schema.enumerants.items()}
@@ -306,8 +306,8 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # An EPS build or calibration this openpilot does not speak: steerFaultPermanent, so upstream's
   # steerUnavailable already refuses entry and disables, but its "restart the car" does not help.
   # These say which side to update. PERMANENT and MID, over steerUnavailable's LOWER / LOW texts.
-  # Every angle car runs the current release (v4), so an older build or any other calibration is
-  # an EPS to update; eps_flash recognises the older releases and updates them.
+  # Only V6 is steered by angle, so an older build or any other calibration is an EPS to update;
+  # eps_flash recognises the older releases and updates them.
   EventNameZP.angleEpsBuildOld: {
     ET.PERMANENT: NormalPermanentAlert("EPS Firmware Needs Updating", EPS_UPDATE_TEXT, priority=Priority.MID),
   },
