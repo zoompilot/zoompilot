@@ -397,9 +397,8 @@ class Device(DeviceSP):
 
       clipped_brightness = float(np.interp(clipped_brightness, [0, 1], [min_brightness, 100]))
 
-    if self._brightness_filter.dt != (dt := 1 / gui_app.target_fps):  # zoompilot: the frame rate changes with the screen
-      self._brightness_filter.dt = dt
-      self._brightness_filter.update_alpha(BRIGHTNESS_RC)
+    self._brightness_filter.dt = 1 / gui_app.target_fps  # zoompilot: the frame rate changes with the screen
+    self._brightness_filter.update_alpha(BRIGHTNESS_RC)
     brightness = self._brightness_filter.update(clipped_brightness)
 
     if gui_app.sunnypilot_ui():

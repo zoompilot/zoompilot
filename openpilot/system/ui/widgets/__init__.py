@@ -89,10 +89,8 @@ class Widget(abc.ABC):
     # if so, the nav stack skips rendering the widgets under it
     return False
 
-  @property
-  def paints_background(self) -> bool:
-    # zoompilot: if so, it draws every pixel of the screen itself, and the app skips the clear before it
-    return False
+  # zoompilot: if so, it draws every pixel of the screen itself, and the app skips the clear before it
+  paints_background = False
 
   @property
   def is_visible(self) -> bool:

@@ -28,6 +28,8 @@ class MainState(IntEnum):
 
 
 class MainLayout(Widget):
+  paints_background = True  # zoompilot: _render clears the screen for the layouts that don't paint all of it
+
   def __init__(self):
     super().__init__()
 
@@ -78,15 +80,11 @@ class MainLayout(Widget):
     idle = time.monotonic() - self._last_touch > MENU_IDLE
     gui_app.set_target_fps(self._camera_fps if camera or idle else MENU_FPS)
 
-  @property
-  def paints_background(self) -> bool:
-    return True
-
   def _render(self, _):
     self._handle_onroad_transition()
     # zoompilot: settings paint the whole screen themselves; clearing it first is a third of their drawing.
     # decided here, as the transition above can change the layout
-    if self._current_mode != MainState.SETTINGS or self._sidebar.is_visible:
+    if not self._layouts[self._current_mode].paints_background:
       rl.clear_background(rl.BLACK)
     self._render_main_content()
 

@@ -12,6 +12,9 @@ Its own module, as the big UI is chosen at import.
 import os
 
 import pytest
+import raylib_nb as rl
+
+from openpilot.system.ui.sunnypilot.lib.application import MENU_FPS, MENU_IDLE
 
 os.environ["BIG"] = "1"
 os.environ.setdefault("SCALE", "0.5")  # a full-size 2160x1080 hidden window aborts on macOS
@@ -37,7 +40,6 @@ def layout(gui, params):
 def test_rate_follows_the_screen(gui, layout):
   from openpilot.selfdrive.ui.layouts.main import MainState
   from openpilot.selfdrive.ui.layouts.settings.settings import PanelType
-  from openpilot.system.ui.sunnypilot.lib.application import MENU_FPS
 
   assert MENU_FPS == 60
   assert gui.target_fps == MENU_FPS
@@ -60,7 +62,6 @@ def test_onroad_timers_count_at_the_camera_rate(gui, layout, monkeypatch):
 
 def test_cabin_camera_preview_keeps_the_camera_rate(gui, layout, monkeypatch):
   from openpilot.selfdrive.ui.onroad.cabin_camera_dialog import CabinCameraDialog
-  from openpilot.system.ui.sunnypilot.lib.application import MENU_FPS
   preview = CabinCameraDialog()
   monkeypatch.setattr(gui, "get_active_widget", lambda: preview)
   layout._update_fps()
@@ -74,7 +75,6 @@ def test_an_untouched_menu_drops_to_the_stock_rate(gui, layout, monkeypatch):
   from openpilot.selfdrive.ui.layouts import main
   from openpilot.selfdrive.ui.layouts.main import MainState
   from openpilot.system.ui.lib.application import MouseEvent, MousePos
-  from openpilot.system.ui.sunnypilot.lib.application import MENU_FPS, MENU_IDLE
   now = [layout._last_touch]
   monkeypatch.setattr(main.time, "monotonic", lambda: now[0])
 
@@ -93,9 +93,7 @@ def test_an_untouched_menu_drops_to_the_stock_rate(gui, layout, monkeypatch):
 
 
 def test_a_flicked_list_stops_before_the_rate_drops(gui, layout):
-  import raylib_nb as rl
   from openpilot.system.ui.lib.scroll_panel import GuiScrollPanel
-  from openpilot.system.ui.sunnypilot.lib.application import MENU_FPS, MENU_IDLE
   panel = GuiScrollPanel()
   panel._velocity_filter_y.x = -10000.  # px/s, a hard flick
   bounds, content = rl.Rectangle(0, 0, 1000, 1000), rl.Rectangle(0, 0, 1000, 100000)
@@ -106,7 +104,6 @@ def test_a_flicked_list_stops_before_the_rate_drops(gui, layout):
 
 @pytest.mark.parametrize("fps", [20, 60])
 def test_long_values_scroll_at_the_same_speed_at_any_rate(gui, fps):
-  import raylib_nb as rl
   from openpilot.system.ui.sunnypilot.lib.utils import UnifiedLabelSP
   from openpilot.system.ui.widgets.label import ScrollState
   gui.set_target_fps(fps)
@@ -123,7 +120,6 @@ def test_long_values_scroll_at_the_same_speed_at_any_rate(gui, fps):
 
 def test_animations_run_at_the_rate_they_draw_at(layout):
   from openpilot.selfdrive.ui.layouts.main import MainState
-  from openpilot.system.ui.sunnypilot.lib.application import MENU_FPS
   onroad = layout._layouts[MainState.ONROAD]
   signal = onroad._hud_renderer.turn_signal_controller._left_signal
   assert signal._turn_signal_alpha_filter.dt == pytest.approx(1 / CAMERA_FPS)
@@ -131,7 +127,7 @@ def test_animations_run_at_the_rate_they_draw_at(layout):
   assert settings._sidebar_scroller.scroll_panel._velocity_filter_y.dt == pytest.approx(1 / MENU_FPS)
 
 
-def test_backlight_fades_at_the_same_speed_at_any_rate(gui, params, monkeypatch):
+def test_backlight_fades_at_the_same_speed_at_any_rate(gui, params):
   from openpilot.selfdrive.ui.ui_state import device
 
   def after_one_second(fps):
@@ -156,7 +152,6 @@ def test_no_faster_than_stock_with_the_screen_off(gui, monkeypatch):
 
 def _frame_over(gui, layout, color):
   """A frame drawn over a screen filled with color, as over the last frame in a buffer."""
-  import raylib_nb as rl
   rl.begin_drawing()
   rl.clear_background(color)
   rl.rl_push_matrix()
@@ -168,11 +163,8 @@ def _frame_over(gui, layout, color):
   return screen
 
 
-def test_nothing_of_the_last_frame_shows(gui, layout, monkeypatch):
-  import raylib_nb as rl
+def test_nothing_of_the_last_frame_shows(gui, layout):
   from openpilot.selfdrive.ui.layouts.main import MainState
-  from openpilot.selfdrive.ui.ui_state import ui_state
-  monkeypatch.setattr(ui_state, "always_offroad", False, raising=False)
   for mode in (MainState.HOME, MainState.SETTINGS):
     layout._set_current_layout(mode)
     layout._sidebar.set_visible(mode == MainState.HOME)
@@ -181,10 +173,7 @@ def test_nothing_of_the_last_frame_shows(gui, layout, monkeypatch):
 
 
 def test_settings_are_drawn_without_a_clear(gui, layout, monkeypatch):
-  import raylib_nb as rl
   from openpilot.selfdrive.ui.layouts.settings.settings import PanelType
-  from openpilot.selfdrive.ui.ui_state import ui_state
-  monkeypatch.setattr(ui_state, "always_offroad", False, raising=False)
   clears = []
   real = rl.clear_background
   monkeypatch.setattr(rl, "clear_background", lambda color: (clears.append(color), real(color)))

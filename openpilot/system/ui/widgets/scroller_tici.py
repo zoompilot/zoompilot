@@ -74,12 +74,13 @@ class Scroller(Widget):
       # Consider scroll
       y += scroll
 
+      in_view = self._rect.y - item.rect.height < y < self._rect.y + self._rect.height
+      if self._skip_hidden and not in_view and not item.is_pressed:  # a pressed one still has to see its release
+        continue
+
       # Update item state
       item.set_position(x, y)
       item.set_parent_rect(self._rect)
-      hidden = y + item.rect.height <= self._rect.y or y >= self._rect.y + self._rect.height
-      if self._skip_hidden and hidden and not item.is_pressed:  # a pressed one still has to see its release
-        continue
       item.render()
 
     rl.end_scissor_mode()
