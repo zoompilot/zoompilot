@@ -1,7 +1,7 @@
 {
  "format": "zoompilot-eps-patch/1",
  "name": "V6",
- "test_only": true,
+ "test_only": false,
  "stock_sha256": "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c",
  "result_sha256": "59f571e2d2d318f991e5ac56a5ca1f1a32407a431219e69ab7037013b41945d7",
  "result_f188": "KSD5+3210X+D+00",

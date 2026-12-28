@@ -56,7 +56,7 @@ class Real(VC.V6Car):
     for n, v in REAL[2].items():
       mp.setattr(S, n, v)
     self.img, self.sha = dict(IMG), {n: P.sha256(i) for n, i in IMG.items()}
-    self.give([{**p, "test_only": False} for p in PATCH.values()])      # the one lock opened here, while V6 is a test build
+    self.give([{**p, "test_only": False} for p in PATCH.values()])      # every patch as one for a car
     st = self.d.store()
     e = st.backups()[0]
     with open(os.path.join(st.dumps, "c1.bin"), "wb") as f:
