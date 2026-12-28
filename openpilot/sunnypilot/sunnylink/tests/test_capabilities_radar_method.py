@@ -53,7 +53,7 @@ class TestRadarMethodRow(OpenpilotTestCase):
       ({}, {}, (True, False, False, True)),                                # a race platform: on by default
       ({}, {"MazdaStockCruise": True}, (True, False, False, False)),
       ({}, {"MazdaAlphaLong": 2, "AlphaLongitudinalEnabled": True}, (False, True, True, True)),   # held on the alpha interface
-      ({"platform": "MAZDA_CX5"}, {}, (False, True, True, False)),         # an older body: the race untested
+      ({"platform": "MAZDA_CX5_KE"}, {}, (False, True, True, False)),         # an older body: the race untested
       ({"pcm": b'DENY-188K2-A'}, {}, (False, True, False, False)),         # a part the race fails on
       ({"long_capable": False}, {}, (False, False, False, False)),         # a stock older EPS
       ({"brand": "toyota", "long_capable": False}, {}, (False, False, False, False)),

@@ -11,6 +11,7 @@ that has booted before.
 """
 from pathlib import Path
 
+from opendbc.sunnypilot.car.mazda.long_mode import HOLD_NONE, HOLD_PARAM, HOLD_RACE_FAILED, STOCK_CRUISE_PARAM
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.version import training_version, training_version_sp
@@ -23,6 +24,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.source_auto import 
 
 E2E_ASSISTS_MIGRATED = "ExperimentalAssistsDefaultOn"
 E2E_ASSISTS = ("ExperimentalModeSetSpeed",)
+MAZDA_LONG_SWITCHED = "MazdaLongDefaultOn"
 OLD_LANE_CENTER_READOUT = "BlendfulReadout"
 SMALL_MODEL_SWITCHED = "SmallModelSwitchedTo"
 SMALL_MODEL_SWITCH = "Smoked Cheddar"  # changed by hand to move everyone again: a sync's new default must not
@@ -96,10 +98,27 @@ def _switch_small_model(params: Params) -> None:
     cloudlog.exception("params_migration_zp: small model switch failed, retrying next boot")
 
 
+def _switch_mazda_long(params: Params) -> None:
+  # zoompilot 1.0 moves every install to openpilot longitudinal by the radar race once, on the Mazdas it is the
+  # default on (long_mode.long_offer; no other car reads these params), after which Use Mazda Cruise stands. That
+  # takes in the car's own cruise and alpha long by the radar teardown. A car the race failed on stays off it.
+  if params.get_bool(MAZDA_LONG_SWITCHED):
+    return
+  try:
+    if params.get(HOLD_PARAM) != HOLD_RACE_FAILED:
+      params.put(HOLD_PARAM, HOLD_NONE, block=True)
+      params.put_bool(STOCK_CRUISE_PARAM, False, block=True)
+    params.put_bool(MAZDA_LONG_SWITCHED, True, block=True)
+    cloudlog.info(f"params_migration_zp: Mazda longitudinal on by default, {HOLD_PARAM} {params.get(HOLD_PARAM)}")
+  except Exception:
+    cloudlog.exception("params_migration_zp: Mazda longitudinal switch failed, retrying next boot")
+
+
 def run_migration_zp(params: Params) -> None:
   _seed_sunnypilot_training(params)
   _migrate_e2e_assists_on(params)
   _migrate_lane_center_ui(params)
   _fold_speed_limit_sources(params)
   _switch_small_model(params)
+  _switch_mazda_long(params)
   seed_car_defaults_offroad(params)

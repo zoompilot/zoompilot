@@ -8,6 +8,9 @@ from pathlib import Path
 
 import pytest
 
+from opendbc.car.mazda.values import CAR
+from opendbc.car.structs import car
+from opendbc.sunnypilot.car.mazda.long_mode import long_offer
 from openpilot.common.params import Params, UnknownKeyName
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.version import training_version, training_version_sp
@@ -16,8 +19,8 @@ from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, REQUIRED_JSO
 from openpilot.sunnypilot.models.model_name import DEFAULT_MODEL_REF
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.source_auto import AUTO
-from openpilot.sunnypilot.system.params_migration_zp import E2E_ASSISTS, E2E_ASSISTS_MIGRATED, OLD_LANE_CENTER_READOUT, \
-  SMALL_MODEL_SWITCH, SMALL_MODEL_SWITCHED, run_migration_zp
+from openpilot.sunnypilot.system.params_migration_zp import E2E_ASSISTS, E2E_ASSISTS_MIGRATED, MAZDA_LONG_SWITCHED, \
+  OLD_LANE_CENTER_READOUT, SMALL_MODEL_SWITCH, SMALL_MODEL_SWITCHED, run_migration_zp
 
 
 class TestE2EAssistsMigration(OpenpilotTestCase):
@@ -165,3 +168,52 @@ class TestSmallModelSwitch(OpenpilotTestCase):
     params.put(self.SMALL, self.FM, block=True)
     run_migration_zp(params)
     assert params.get(self.SMALL) == self.FM
+
+
+class TestMazdaLongSwitch(OpenpilotTestCase):
+  """Every install is moved once to openpilot longitudinal by the radar race on the Mazdas it is the default on."""
+
+  ENGINE = [car.CarParams.CarFw(ecu="engine", fwVersion=b"PX2G-188K2-H\x00")]
+
+  def _offer(self, params, candidate=CAR.MAZDA_CX5_2022):
+    return long_offer(candidate, True, self.ENGINE, params.get, params.get_bool("AlphaLongitudinalEnabled"))
+
+  @staticmethod
+  def _switched(**stored):
+    params = Params()
+    for key, value in stored.items():
+      params.put(key, value, block=True)
+    run_migration_zp(params)
+    return params
+
+  def test_every_old_setup_gets_the_race(self):
+    for stored in (
+      {},                                                               # from main on the car's own cruise, or a new install
+      {"AlphaLongitudinalEnabled": True},                               # from main on alpha long
+      {"MazdaAlphaLong": 0, "MazdaStockCruise": True},                  # an earlier build kept the car's own cruise
+      {"MazdaAlphaLong": 1, "AlphaLongitudinalEnabled": True},          # ... or alpha long by the radar teardown
+    ):
+      with self.subTest(stored=stored):
+        for key in ("MazdaAlphaLong", "MazdaStockCruise", "AlphaLongitudinalEnabled", MAZDA_LONG_SWITCHED):
+          Params().remove(key)
+        offer = self._offer(self._switched(**stored))
+        assert offer.on and offer.race and offer.stock_switch
+
+  def test_a_car_the_race_failed_on_stays_off_it(self):
+    params = self._switched(MazdaAlphaLong=2, AlphaLongitudinalEnabled=True)
+    offer = self._offer(params)
+    assert offer.on and offer.failed and not offer.race
+    assert params.get_bool(MAZDA_LONG_SWITCHED)
+
+  def test_other_mazdas_keep_the_alpha_switch(self):
+    for alpha in (False, True):
+      with self.subTest(alpha=alpha):
+        Params().remove(MAZDA_LONG_SWITCHED)
+        offer = self._offer(self._switched(AlphaLongitudinalEnabled=alpha), CAR.MAZDA_CX5_KE)
+        assert offer.alpha_switch and offer.on == alpha and not offer.race
+
+  def test_mazda_cruise_picked_later_stands(self):
+    params = self._switched()
+    params.put_bool("MazdaStockCruise", True, block=True)
+    run_migration_zp(params)
+    assert params.get_bool("MazdaStockCruise") and not self._offer(params).on

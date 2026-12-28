@@ -45,7 +45,7 @@ def test_moved_switches_appear_once(params):
   # held on the alpha interface after the race failed here
   ({}, {"MazdaAlphaLong": 2}, False, True, True, "did not work"),
   # an older body: alpha long, the race untested
-  ({"platform": "MAZDA_CX5"}, {}, False, True, True, "not tested"),
+  ({"platform": "MAZDA_CX5_KE"}, {}, False, True, True, "not tested"),
   # a part the race fails on: alpha long by the teardown only
   ({"pcm": b'DENY-188K2-A'}, {}, False, True, False, None),
   # a stock older EPS, and another brand: no longitudinal

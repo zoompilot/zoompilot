@@ -1190,7 +1190,7 @@ class TestAlphaLongitudinalPanelMici:
     # held on the alpha interface after the race failed here
     ({}, {"MazdaAlphaLong": 2}, False, True, True, "active\n(failed here)"),
     # an older body: alpha long, the race untested
-    ({"platform": "MAZDA_CX5"}, {}, False, True, True, "active\n(untested)"),
+    ({"platform": "MAZDA_CX5_KE"}, {}, False, True, True, "active\n(untested)"),
     # a part the race fails on: alpha long by the teardown only
     ({"pcm": b'DENY-188K2-A'}, {}, False, True, False, None),
     # a stock older EPS, and another brand: no longitudinal
@@ -1233,7 +1233,7 @@ class TestAlphaLongitudinalPanelMici:
   def test_untested_label_keeps_the_choice(self, params, mazda_car):
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici
 
-    mazda_car({"MazdaRadarMode": 1}, platform="MAZDA_CX5")
+    mazda_car({"MazdaRadarMode": 1}, platform="MAZDA_CX5_KE")
     toggles = AlphaLongitudinalTogglesMici()
     toggles.update_state()
     assert toggles._radar_mode_toggle.value == "active\n(untested)" and params.get("MazdaRadarMode") == 1
