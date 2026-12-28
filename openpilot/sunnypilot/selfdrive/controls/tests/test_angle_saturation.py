@@ -24,7 +24,7 @@ from openpilot.selfdrive.car.helpers import convert_to_capnp
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
 from openpilot.selfdrive.locationd.helpers import Pose
 
-ANGLE_FW = b'KSD5+3210X+C+00' + b'\x00' * 9
+ANGLE_FW = b'KSD5+3210X+D+00' + b'\x00' * 9
 
 
 def controller(fw):

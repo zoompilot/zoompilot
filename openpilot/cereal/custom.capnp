@@ -735,12 +735,12 @@ struct CarStateZP @0xc879af11c43cb400 {
     hands @14 :UInt8;
     driverAssist @15 :Bool;
     driverOppose @16 :Bool;
-    # The THETA trim the EPS learned (0x6B3 page TRIM, build 0x14; opendbc AngleFeedback.trim_deg), deg, sign of 0x082:
+    # The THETA trim the EPS learned (0x6B3 page TRIM; opendbc AngleFeedback.trim_deg), deg, sign of 0x082:
     # 0x082 minus the EPS's raw angle, at most 1 deg either way; 0 before the first TRIM page of the ignition. Learn: that
-    # page came from a learning tick (>= 55 km/h, AngleFeedback.trim_learn), false once it is older than two of its periods.
+    # page came from a learning tick (>= 20 km/h, AngleFeedback.trim_learn), false once it is older than two of its periods.
     thetaTrim @17 :Float32;
     thetaTrimLearn @18 :Bool;
-    # EPS build 0x15 with item M (V5.3; opendbc AngleFeedback, measurement pages on page TRIM's slot, SET 11-14), raw as
+    # The EPS's measurement pages (opendbc AngleFeedback, measurement pages on page TRIM's slot, SET 11-14), raw as
     # sent, latest value of each, for logs (zoomlink's angle report). hasMeasurement: at least one measurement page this
     # ignition; until then the others are untouched (zero). coarseOffset: the coarse latch's offset (M_OFFSET, 1/16 deg,
     # motor sign: M_REL minus it is the coarse-only absolute angle). coarseConf: its confidence word (ABS_OK_W).
@@ -843,7 +843,7 @@ struct CarStateZP @0xc879af11c43cb400 {
       plausibility @22;
       yawCheck @23;
       senderCheck @24;
-      # EPS build 0x15 (V5.3): why it handed steering back (page TRIM / MOTOR flags)
+      # why the EPS handed steering back (page TRIM / MOTOR flags)
       authLost @25;
       motorMode @26;
       service @27;

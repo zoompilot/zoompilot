@@ -21,14 +21,14 @@ BLOCKS = [a for a, _ in S.KIT_BLOCKS]
 CUTS = [(k, b) for k in ("announced", "erasing", "erased", "half", "written", "saved") for b in BLOCKS] + \
        [(k, None) for k in ("whole", "running", "restarted")]
 NOISE = {"ts", "cycles", "wall", "refusal_log", "error", "what"}      # when and how often, and texts for the log: the kit decides nothing by them
-LEAST = {("v6", False): (445, 21160), ("v6", True): (445, 21360), ("new", True): (1602, 81095)}      # states and cuts on 2026-12-22
+# states and cuts on 2026-12-22, from stock on 2026-12-27
+LEAST = {("v6", False): (445, 21160), ("v6", True): (445, 21360), ("new", True): (1602, 81095), ("stock", True): (1519, 92216)}
 COUNTERS = ("erase_cycles.json", "marker_writes.json")
 
 
 class States:
   def __init__(self, tmp_path, monkeypatch, start):
     self.c = V6Car(tmp_path, monkeypatch, start)
-    self.c.plain = True
     self.dir = self.c.d.store().unit_dir
     self.runs = self.cuts = self.states = 0          # flashes tried, those of them that a cut met, different states
     monkeypatch.setattr(epsflashd.cloudlog, "exception", lambda *a, **k: None)
@@ -56,7 +56,6 @@ class States:
     e.tried.clear()
     e.reset()
     self.c.d.params.put_bool("EpsFlashLock", locked)
-    self.c.d.rom = self.c.d.build = None
     self.c.boot_comma()
 
   @staticmethod
@@ -79,15 +78,13 @@ class States:
     """What can be done with the unit now: the page's buttons, and the commands of cmd.py."""
     c = self.c
     out = [b for b in c.page()[1] if b != "backup"]
-    return out + ([w for w in ("update --rom R", "install --build 0x14", "update --build 0x15", "restore_stock") if w not in out] if commands else [])
+    return out + ([w for w in ("update", "install", "restore_stock") if w not in out] if commands else [])
 
   def do(self, way):
     """The button or the command; True when it ended as wanted. A comma that dies starts again."""
-    c, (action, *opts) = self.c, way.split()
+    c, action = self.c, way
     self.runs += 1
     c.page()
-    c.d.rom = "R" if opts == ["--rom", "R"] else None
-    c.d.build = int(opts[1], 16) if opts[:1] == ["--build"] else None
     self.hit, self.quiet, hook = False, False, c.eps.on_request
     try:
       c.d._run(action)
@@ -174,9 +171,10 @@ def test_every_way_back_from_v6(tmp_path, monkeypatch):
   assert set(ends) == {None, "v6", "stock"}      # in the boot, V6 whole, stock whole
 
 
-@pytest.mark.parametrize("start,commands", [("v6", False), ("v6", True), ("new", True)])
+@pytest.mark.parametrize("start,commands", [("v6", False), ("v6", True), ("new", True), ("stock", True)])
 def test_every_way_with_a_dying_comma(tmp_path, monkeypatch, start, commands):
-  """The whole of it, for a change of the kit or of the image: the comma's power goes too, every command, and the way up from V5.3."""
+  """The whole of it, for a change of the kit or of the image: the comma's power goes too, every command, and the way up from an older
+  release and from stock."""
   if not os.environ.get("EPS_FLASH_ALL_CUTS"):
     pytest.skip("8 to 40 minutes each: EPS_FLASH_ALL_CUTS=1")
   s = States(tmp_path, monkeypatch, start)

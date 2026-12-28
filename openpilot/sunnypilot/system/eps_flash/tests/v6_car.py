@@ -4,19 +4,17 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-test_eps_flash.py's Car with V6 over its "new" release, which stands for the release V6 starts from: another cave and calibration, one byte of block
-0x30000 (its part number), and block 0x10000 changed.
+test_eps_flash.py's Car with V6 beside three releases from before it: "new" is the newest of those, the one most tests start from.
 """
 import json
 import os
 
 from opendbc.car.mazda import angle as A
-from openpilot.sunnypilot.system.eps_flash import block1 as B1, checksums, epsflashd, patch as P, release as R, session as S, \
+from openpilot.sunnypilot.system.eps_flash import checksums, epsflashd, patch as P, session as S, \
   v6_refusals as V6R, vbf as V
-from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import assist_ram, Car, Crash, FakeCcp, FakeEps, patched
+from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import assist_ram, CAL, Car, Crash, FakeCcp, FakeEps, patched, v6_over
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash_v6 import pin
 
-CAL = S.V6_CAL_RANGES[1][0]                # cal6: what a correction may change
 FF00 = b"\x31\x01\xFF\x00"
 
 
@@ -69,24 +67,15 @@ class V6Eps(FakeEps):
 
 
 class V6Car(Car):
-  plain = False
-
   def __init__(self, tmp_path, monkeypatch, start="new"):
-    test_file = tmp_path / "v6_test"
-    test_file.write_text("")                        # filled in with the pinned image's sha256 below (pin)
-    monkeypatch.setattr(R, "V6_TEST_FILE", str(test_file))
-    # the images here are random but for the bytes that matter: V6's own rules for them are TestBlock1Guard's
-    monkeypatch.setattr(B1, "problems", lambda img, stock: [])
-    super().__init__(tmp_path, monkeypatch, "new" if start == "v6" else start)
-    v6 = checksums.fix(patched(self.img["new"], [(0x1D12C, b"\x12\x34"), (V.PN_AT, b"D"), (0x4C000, b"angle six"), (CAL + 16, b"rows")]))
+    super().__init__(tmp_path, monkeypatch, "new" if start == "v6" else start, v6=False)
+    v6 = v6_over(self.img["stock"], [(0x37ED7, b"+"), (0x48C00, b"\0\x04\xC0\0")])
     assert v6[0x10000:0x20000] != self.img["new"][0x10000:0x20000] and V.part_number(v6) == S.V6_F188
     self.img["v6"] = v6
     p = P.make(self.img["stock"], v6, "v6", for_car=True, build=A.V6_BUILD, cal_id=0x6222, rom="R")
     self.patches.append(p)
     (self.tmp_path / "patches" / "16.json").write_text(json.dumps(p))
     self.sha = {n: P.sha256(i) for n, i in self.img.items()}
-    monkeypatch.setattr(S, "V53_RESULT_SHA256", self.sha["new"])
-    monkeypatch.setattr(S, "V6_BASE_SHA256", self.sha["new"])
     pin(monkeypatch, self.sha["v6"])
     st = self.d.store()
     S._write_json(st.backup_path, [{**e, "assist_sets": [5, 5]} for e in st.backups()])
@@ -107,16 +96,6 @@ class V6Car(Car):
     pin(self.monkeypatch, self.sha["v6b"])
     self.monkeypatch.setattr(S, "V6_EARLIER_SHA256", (self.sha["v6"],))
 
-  def boot_comma(self):
-    super().boot_comma()
-    run, d = self.d._run, self.d
-
-    def asked(action):                    # an update here is cmd.py's: update --rom R, unless the test sent its own command (plain)
-      if not self.plain:
-        d.rom = "R" if action == "update" else None
-      run(action)
-    self.d._run = asked
-
   def ctx(self, lock=lambda on: None):
     return S.Ctx(self.eps, self.d.store(), S.Status(), [(p["name"], p) for p in self.patches], lambda mv, **kw: [], lambda s: True,
                  lambda: False, lock, was_locked=self.locked)
@@ -126,7 +105,7 @@ class V6Car(Car):
     return self.d.params.get_bool(epsflashd.LOCK)
 
   def start_v6(self) -> bool:
-    """cmd.py update --rom R: the one way to V6."""
+    """The page's Update, or cmd.py's."""
     self.eps.reset()
     self.d._run("identify")
     self.d._run("update")

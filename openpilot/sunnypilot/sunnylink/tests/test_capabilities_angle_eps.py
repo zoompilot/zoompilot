@@ -6,19 +6,20 @@ See the LICENSE.md file in the root directory for more details.
 """
 import json
 
-from opendbc.car.mazda.values import ANGLE_EPS_FW
+from opendbc.car.mazda.values import ANGLE_EPS_FW, V6_EPS_FW
 from opendbc.car.structs import car
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.sunnypilot.sunnylink.capabilities import CAR_CAPABILITY_FIELDS, generate_capabilities
 from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import DEFINITION_PATH
 
-ANGLE = sorted(ANGLE_EPS_FW)[0]
+ANGLE = V6_EPS_FW
+OLDER, = ANGLE_EPS_FW - {V6_EPS_FW}
 STOCK = ANGLE.replace(b"+", b"-")
 
 
 class TestAngleModeRow(OpenpilotTestCase):
-  """sunnylink shows steer by angle only where the device does: a Mazda whose EPS reported the angle firmware."""
+  """sunnylink shows steer by angle only where the device does: a Mazda whose EPS reported V6."""
 
   def test_is_a_car_field(self):
     assert "mazda_angle_eps" in CAR_CAPABILITY_FIELDS
@@ -28,6 +29,7 @@ class TestAngleModeRow(OpenpilotTestCase):
     for brand, eps, fitted in [
       ("mazda", ANGLE, True),
       ("mazda", STOCK, False),
+      ("mazda", OLDER, False),      # steers by torque until it has V6
       ("toyota", ANGLE, False),
     ]:
       params = Params()

@@ -11,7 +11,7 @@ import os
 
 import pytest
 
-from openpilot.sunnypilot.system.eps_flash import epsflashd, release as R, session as S, view
+from openpilot.sunnypilot.system.eps_flash import epsflashd, session as S, view
 from openpilot.sunnypilot.system.eps_flash.tests.v6_car import V6Car
 
 
@@ -29,29 +29,26 @@ def alerts(c):
   return before, tuple(c.d.home_alerts(c.d.snapshot()).values())
 
 
-@pytest.mark.parametrize("start,update", [("stock", None), ("older", "V"), ("old", "V"), ("new", "V6"), ("v6", None)])
+@pytest.mark.parametrize("start,update", [("stock", None), ("older", "V6"), ("old", "V6"), ("new", "V6"), ("v6", None)])
 def test_an_update_is_announced_to_a_car_that_runs_ours(car, start, update):
   c = car(start)
   before, after = alerts(c)
   assert before == after and after[0] is None, (before, after)
-  assert (after[1] is None) == (update is None) and (update != "V6" or after[1] == "V6")
+  assert after[1] == update
   assert after[1] == view.offered_name(c.d.snapshot()) or start == "stock"       # the page of a stock car offers, the home screen does not ask
 
 
-def test_no_v6_news_while_it_is_unreleased_and_has_no_file(car, monkeypatch):
-  monkeypatch.setattr(R, "V6_RELEASED", False)
+def test_no_news_while_the_image_is_not_here(car):
   c = car()
-  os.remove(R.V6_TEST_FILE)
+  os.remove(c.tmp_path / "patches" / "16.json")
   assert alerts(c) == ((None, None), (None, None))
 
 
 def test_an_unfinished_update_is_told_until_it_is_finished(car):
   c = car()
-  c.plain = False
   c.cut_at("half", 0x10000)
   c.eps.reset()
   c.d._run("identify")
-  c.d.rom = "R"
   c.d._run("update")
   assert not c.eps.runs()
   before, after = alerts(c)
@@ -74,8 +71,7 @@ def test_the_alerts_are_written_only_when_they_change(car, monkeypatch):
   for t in (100.0, 101.0, 106.0, 112.0):
     c.d.update_alerts(c.d.snapshot(), t)
   assert said == [("Offroad_EpsUnfinished", False, None), ("Offroad_EpsUpdate", True, "V6")]
-  monkeypatch.setattr(R, "V6_RELEASED", False)
-  os.remove(R.V6_TEST_FILE)
+  os.remove(c.tmp_path / "patches" / "16.json")
   c.d.update_alerts(c.d.snapshot(), 118.0)
   assert said[2:] == [("Offroad_EpsUpdate", False, None)]
 

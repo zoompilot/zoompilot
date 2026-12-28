@@ -11,8 +11,8 @@ zoompilot 1.0
   * Smoother gas and braking, and smoother into and out of Auto Hold.
 * Mazda angle steering EPS firmware (experimental, optional)
   * Back up, flash and restore the EPS from Developer settings.
-  * V6 on the US CX-5: up to 39% more steering torque, mostly 30 to 50 mph. Installs over V5.2.
-  * Other Mazdas with the same EPS get V5.2.
+  * V6 for every Mazda with the same EPS: up to 39% more steering torque, mostly 30 to 50 mph.
+  * Only V6 steers by angle now. On an older version, update it to V6 from any release. Until then it steers by torque.
   * Restore stock before you uninstall or switch forks.
 * Mazda fixes
   * The TJA button no longer sets off a front camera malfunction.
