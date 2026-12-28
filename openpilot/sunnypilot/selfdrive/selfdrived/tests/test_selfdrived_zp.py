@@ -349,3 +349,42 @@ class TestRoadEdgeAlert:
     alert = EVENTS_SP_ZP[EventNameSP.laneChangeRoadEdge][ET.WARNING](None, None, None, False, 0, 0)
     assert alert.audible_alert == audible
     assert alert.alert_size == AlertSize.small, "the on-screen alert is the same in both modes"
+
+
+class TestKeyOff:
+  """The car reported key-off: the device's own teardown raises nothing (route 00000080, D, MADS active:
+  commIssue at +0.366 s as plannerd, radard and modeld stopped before selfdrived)."""
+
+  TEARDOWN = (EventName.commIssue, EventName.commIssueAvgFreq, EventName.canError, EventName.canBusMissing,
+              EventName.controlsMismatch, EventName.locationdTemporaryError)
+
+  @staticmethod
+  def run(key_off: bool, *names, static=()):
+    events, events_sp = Events(), EventsSP()
+    for name in static:
+      events.add(name, static=True)
+    for name in names:
+      events.add(name)
+    msg = cs_sp()
+    msg.zoompilot.keyOff = key_off
+    SelfdrivedZP.drop_events_after_key_off(msg, events, events_sp)
+    return events
+
+  @pytest.mark.parametrize("name", TEARDOWN)
+  def test_dropped_after_key_off(self, name):
+    assert self.run(True, name).names == []
+
+  @pytest.mark.parametrize("name", TEARDOWN)
+  def test_kept_while_the_car_is_on(self, name):
+    assert self.run(False, name).names == [name]
+
+  def test_static_events_stay(self):
+    assert self.run(True, EventName.commIssue, static=(EventName.dashcamMode,)).names == [EventName.dashcamMode]
+
+  def test_the_update_drops_them(self):
+    sd = Selfdrived()
+    sd.events.add(EventName.commIssue)
+    msg = cs_sp()
+    msg.zoompilot.keyOff = True
+    sd.zp.update(car_state(), msg, sd.events, sd.events_sp, sd.icbm, sd.personality)
+    assert EventName.commIssue not in sd.events.names
