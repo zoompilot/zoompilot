@@ -4,19 +4,8 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-Ship the Smoked Cheddar Model as the default driving model.
-
-The model binary is not committed to the release. Instead the bundle is queued for download the
-first time the manifest lists it, through the same hash-validated path the model selector uses.
-This runs from the model manager main loop, which refreshes the available bundles and processes
-``ModelManager_DownloadRef`` every second, so an offline boot is a no-op that retries next loop.
-
-Applied once, guarded by ``DefaultModelApplied``: a device that already has a model selected keeps
-it (Firehose, the default before zoompilot 1.0, included), and a user who later reverts to the stock model is never
-overridden again.
-
-``carry_over_picks`` keeps each device's pick across a selector bump (``REQUIRED_JSON_VERSION``) or a
-catalog that rebuilt the model, which would otherwise drop every device back to the stock model.
+Keeps each device's model pick across a selector bump (``REQUIRED_JSON_VERSION``) or a catalog that
+rebuilt the model, which would otherwise drop every device back to the built-in model.
 """
 
 from openpilot.common.swaglog import cloudlog
@@ -24,39 +13,28 @@ from openpilot.cereal import custom
 from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_selected_bundle
 
-# Smoked Cheddar Model in sunnypilot's driving_models manifest. Matched by short name rather than
-# index: the manifest is renumbered on every regeneration.
-DEFAULT_MODEL_SHORT_NAME = "SCM"
 CARRY_OVER_KEY = "ModelManager_CarryOver"
 _carry_over_queued: set[str] = set()
 
 
-def find_default_bundle(available_bundles: list["custom.ModelManagerSP.ModelBundle"]) -> "custom.ModelManagerSP.ModelBundle | None":
-  matches = [b for b in available_bundles if b.internalName == DEFAULT_MODEL_SHORT_NAME and b.ref]
-  return max(matches, key=lambda b: b.index) if matches else None
+def _store(params, pending: dict) -> None:
+  if pending:
+    params.put(CARRY_OVER_KEY, pending, block=True)
+  else:
+    params.remove(CARRY_OVER_KEY)
 
 
-def maybe_apply_default_model(params, available_bundles: list["custom.ModelManagerSP.ModelBundle"]) -> None:
-  if params.get_bool("DefaultModelApplied"):
-    return
+def clear_pick(params, source: str) -> None:
+  """Back to the default, with no earlier pick left waiting to come back."""
+  params.remove(ACTIVE_BUNDLE_KEYS[source])
+  _store(params, {s: pick for s, pick in (params.get(CARRY_OVER_KEY) or {}).items() if s != source})
 
-  # a model is already selected (migrated in, or picked by the user): keep it and never touch the default again
-  if params.get(ACTIVE_BUNDLE_KEYS["qcom"]) is not None:
-    params.put_bool("DefaultModelApplied", True)
-    return
 
-  # a download the user already queued wins; try again next loop
-  if params.get("ModelManager_DownloadRef") is not None:
-    return
-
-  # offline or manifest not fetched yet: retry next loop
-  bundle = find_default_bundle(available_bundles)
-  if bundle is None:
-    return
-
-  params.put("ModelManager_DownloadRef", bundle.ref)
-  params.put_bool("DefaultModelApplied", True)
-  cloudlog.warning(f"Applying {bundle.displayName} as the default model (queued ref {bundle.ref})")
+def replace_pick(params, source: str, ref: str) -> None:
+  """Swap a filled slot's pick for ``ref`` once that has downloaded: the old one runs until then, and a
+  model the driver picks meanwhile wins."""
+  if (old := params.get(ACTIVE_BUNDLE_KEYS[source])["ref"]) != ref:
+    _store(params, (params.get(CARRY_OVER_KEY) or {}) | {source: {"ref": ref, "internalName": "", "replaces": old}})
 
 
 def carry_over_picks(params, source_bundles: dict[str, list["custom.ModelManagerSP.ModelBundle"]],
@@ -72,12 +50,13 @@ def carry_over_picks(params, source_bundles: dict[str, list["custom.ModelManager
   changed = False
   for source, raw in cleared.items():
     if isinstance(raw, dict) and raw:
-      pending[source] = {"ref": raw.get("ref", ""), "internalName": raw.get("internalName", "")}
+      pending.setdefault(source, {"ref": raw.get("ref", ""), "internalName": raw.get("internalName", "")})
       changed = True
 
   for source, pick in list(pending.items()):
     bundles = source_bundles.get(source) or []
-    if get_selected_bundle(params, source) is not None:  # downloaded, or the user picked another
+    selected = get_selected_bundle(params, source)
+    if selected is not None and selected.ref != pick.get("replaces"):  # downloaded, or the user picked another
       del pending[source]
       changed = True
       continue
@@ -96,10 +75,7 @@ def carry_over_picks(params, source_bundles: dict[str, list["custom.ModelManager
       cloudlog.warning(f"Carrying the {source} pick {match.displayName} over to the new catalog (queued ref {match.ref})")
 
   if changed:
-    if pending:
-      params.put(CARRY_OVER_KEY, pending)
-    else:
-      params.remove(CARRY_OVER_KEY)
+    _store(params, pending)
 
 
 def _same_onnx(bundles: list["custom.ModelManagerSP.ModelBundle"], ref: str) -> "custom.ModelManagerSP.ModelBundle | None":

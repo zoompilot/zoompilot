@@ -342,7 +342,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"MazdaAngleEpsOff", {CLEAR_ON_IGNITION_ON, BOOL}},  // the angle EPS V6 is done steering until the car is switched off (angle_eps_off.py)
     {"MazdaStockCruise", {PERSISTENT | BACKUP, BOOL, "0"}},  // a radar race platform: the car's own MRCC instead of openpilot longitudinal
     {"MazdaTjaButton", {PERSISTENT | BACKUP, BOOL, "0"}},
-    {"ModelManager_CarryOver", {PERSISTENT, JSON}},  // model picks waiting to be re-queued after a selector bump (models/default_bootstrap.py)
+    {"ModelManager_CarryOver", {PERSISTENT, JSON}},  // model picks waiting to be re-queued after a selector bump (models/carry_over.py)
     {"OffroadModeRequested", {CLEAR_ON_MANAGER_START, BOOL}},
     // Mazda's parked radar race test from the developer page (sunnypilot/system/race_probe): the page's command and
     // heartbeat, raceprobed's status, a run in progress (pandad: Mazda's probe mode offroad; hardwared: no onroad),
@@ -381,8 +381,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
 
     // one-time markers
     {"ExperimentalAssistsDefaultOn", {PERSISTENT | BACKUP, BOOL}},  // Speed/Lead Follow Assist turned on once when they became default (params_migration_zp.py)
-    {"DefaultModelApplied", {PERSISTENT | BACKUP, BOOL}},  // default driving model applied once (models/default_bootstrap.py)
     {"IcbmDemandMigrated", {PERSISTENT | BACKUP, BOOL}},  // ICBM toggle to ICBM on demand (intelligent_cruise_button_management/migration.py)
     {"MazdaTorqueDefaultsApplied", {PERSISTENT | BACKUP, BOOL}},  // steer-to-zero Mazda torque defaults seeded once
     {"MazdaTorqueTuneSeeded", {PERSISTENT | BACKUP, FLOAT}},  // tune version last seeded for the steer-to-zero Mazda EPS; a bump re-seeds everyone once
+    {"SmallModelSwitchedTo", {PERSISTENT | BACKUP, STRING}},  // built-in small model every install was last moved to (params_migration_zp.py)
 };

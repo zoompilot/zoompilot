@@ -11,10 +11,13 @@ import pytest
 from openpilot.common.params import Params, UnknownKeyName
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.version import training_version, training_version_sp
+from openpilot.sunnypilot.models.carry_over import CARRY_OVER_KEY
+from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, REQUIRED_JSON_VERSION
+from openpilot.sunnypilot.models.model_name import DEFAULT_MODEL_REF
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.source_auto import AUTO
 from openpilot.sunnypilot.system.params_migration_zp import E2E_ASSISTS, E2E_ASSISTS_MIGRATED, OLD_LANE_CENTER_READOUT, \
-  run_migration_zp
+  SMALL_MODEL_SWITCH, SMALL_MODEL_SWITCHED, run_migration_zp
 
 
 class TestE2EAssistsMigration(OpenpilotTestCase):
@@ -122,3 +125,43 @@ class TestSunnypilotTrainingSeed(OpenpilotTestCase):
     params.put("CompletedTrainingVersionSP", "0", block=True)
     run_migration_zp(params)
     assert params.get("CompletedTrainingVersionSP") == "0"
+
+
+class TestSmallModelSwitch(OpenpilotTestCase):
+  """An empty small slot runs the built-in model: every install is moved onto it once."""
+
+  SMALL, BIG = ACTIVE_BUNDLE_KEYS["qcom"], ACTIVE_BUNDLE_KEYS["chestnut"]
+  FM = {"ref": "fm", "internalName": "FM", "minimumSelectorVersion": REQUIRED_JSON_VERSION}
+  SM = {"ref": "sm", "internalName": "SM", "minimumSelectorVersion": REQUIRED_JSON_VERSION}
+
+  def test_small_pick_is_cleared(self):
+    params = Params()
+    params.put(self.SMALL, self.FM, block=True)
+    run_migration_zp(params)
+    assert params.get(self.SMALL) is None
+    assert params.get(SMALL_MODEL_SWITCHED) == SMALL_MODEL_SWITCH
+
+  def test_a_big_pick_without_its_files_is_kept_and_needs_no_small_one(self):
+    # jetlink's: the comma stores the pick, its files are never downloaded here
+    big = self.SM | {"models": [{"artifact": {"fileName": "big.pkl", "downloadUri": {"uri": "u", "sha256": "0"}}}]}
+    params = Params()
+    params.put(self.SMALL, self.FM, block=True)
+    params.put(self.BIG, big, block=True)
+    run_migration_zp(params)
+    assert params.get(self.SMALL) is None
+    assert params.get(self.BIG) == big
+
+  def test_a_chestnut_keeps_the_old_one_until_the_download(self):
+    params = Params()
+    params.put(self.SMALL, self.FM, block=True)
+    params.put(self.BIG, self.SM, block=True)
+    run_migration_zp(params)
+    assert params.get(self.SMALL) == self.FM
+    assert params.get(CARRY_OVER_KEY)["qcom"]["ref"] == DEFAULT_MODEL_REF
+
+  def test_a_later_pick_stands(self):
+    params = Params()
+    run_migration_zp(params)
+    params.put(self.SMALL, self.FM, block=True)
+    run_migration_zp(params)
+    assert params.get(self.SMALL) == self.FM

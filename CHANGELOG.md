@@ -19,7 +19,7 @@ zoompilot 1.0
   * Fixed a steering fault at startup.
 * Slow for Curves no longer brakes for a turn you signal, or right after it.
 * Lane turn desire: fewer turns started too early, and steering against one stops it right away.
-* Smoked Cheddar is the default driving model on new installs. Your current model is kept.
+* Smoked Cheddar is the new default driving model, and it is built in. Updating switches you to it once; you can pick another after.
 * Springbock is the default big model on a chestnut, and a chestnut fault that gave wrong model results is fixed.
 * New Wi-Fi manager from comma, which scans for networks by itself.
   * Your saved networks are kept. Enterprise Wi-Fi and static IP addresses are no longer supported.

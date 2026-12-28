@@ -117,7 +117,6 @@ jobs:
       - name: jetlink and zoompilot regressions
         # one pytest process per suite: several in one process crash at teardown. The mici
         # settings suite runs locally only: headless pyray has no raygui enums
-        # Keep models explicit: upstream test_default_model.py expects the previous ONNX hash.
         env:
           RAYLIB_BACKEND: headless
         run: |
@@ -130,7 +129,8 @@ jobs:
               openpilot/sunnypilot/sunnylink/athena/tests/test_sunnylinkd.py \
               openpilot/sunnypilot/models/tests/test_manager_download.py \
               openpilot/sunnypilot/models/tests/test_big_model_source.py \
-              openpilot/sunnypilot/models/tests/test_default_bootstrap.py \
+              openpilot/sunnypilot/models/tests/test_carry_over.py \
+              openpilot/sunnypilot/models/tests/test_default_model.py \
               openpilot/sunnypilot/mads/tests/test_*.py \
               openpilot/sunnypilot/modeld_v2/tests \
               openpilot/sunnypilot/selfdrive/locationd/tests \

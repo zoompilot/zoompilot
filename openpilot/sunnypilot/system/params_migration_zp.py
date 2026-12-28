@@ -14,6 +14,9 @@ from pathlib import Path
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.version import training_version, training_version_sp
+from openpilot.sunnypilot.models.carry_over import clear_pick, replace_pick
+from openpilot.sunnypilot.models.helpers import get_active_bundle, get_selected_bundle
+from openpilot.sunnypilot.models.model_name import DEFAULT_MODEL_REF
 from openpilot.sunnypilot.selfdrive.car.mazda_torque_seed import seed_car_defaults_offroad
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.source_auto import AUTO
@@ -21,6 +24,8 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.source_auto import 
 E2E_ASSISTS_MIGRATED = "ExperimentalAssistsDefaultOn"
 E2E_ASSISTS = ("ExperimentalModeSetSpeed",)
 OLD_LANE_CENTER_READOUT = "BlendfulReadout"
+SMALL_MODEL_SWITCHED = "SmallModelSwitchedTo"
+SMALL_MODEL_SWITCH = "Smoked Cheddar"  # changed by hand to move everyone again: a sync's new default must not
 
 
 def _migrate_e2e_assists_on(params: Params) -> None:
@@ -75,9 +80,26 @@ def _seed_sunnypilot_training(params: Params) -> None:
     cloudlog.exception("params_migration_zp: sunnypilot training seed failed")
 
 
+def _switch_small_model(params: Params) -> None:
+  # Every install moves to the built-in small model once, after which the driver's choice stands.
+  if params.get(SMALL_MODEL_SWITCHED) == SMALL_MODEL_SWITCH:
+    return
+  try:
+    if get_active_bundle(params, chestnut=True) is not None and get_selected_bundle(params, "qcom") is not None:
+      # modeld_v2 cannot load the built-in model beside a chestnut's big one: swap once the download is in
+      replace_pick(params, "qcom", DEFAULT_MODEL_REF)
+    else:
+      clear_pick(params, "qcom")
+    params.put(SMALL_MODEL_SWITCHED, SMALL_MODEL_SWITCH, block=True)
+    cloudlog.info(f"params_migration_zp: small model switched to {SMALL_MODEL_SWITCH}")
+  except Exception:
+    cloudlog.exception("params_migration_zp: small model switch failed, retrying next boot")
+
+
 def run_migration_zp(params: Params) -> None:
   _seed_sunnypilot_training(params)
   _migrate_e2e_assists_on(params)
   _migrate_lane_center_ui(params)
   _fold_speed_limit_sources(params)
+  _switch_small_model(params)
   seed_car_defaults_offroad(params)
