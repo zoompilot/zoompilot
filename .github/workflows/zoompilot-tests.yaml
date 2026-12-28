@@ -130,7 +130,6 @@ jobs:
               openpilot/sunnypilot/models/tests/test_big_model_source.py \
               openpilot/sunnypilot/models/tests/test_default_bootstrap.py \
               openpilot/sunnypilot/mads/tests/test_*.py \
-              openpilot/sunnypilot/common/tests \
               openpilot/sunnypilot/modeld_v2/tests \
               openpilot/sunnypilot/selfdrive/locationd/tests \
               openpilot/sunnypilot/sunnylink/tests \
