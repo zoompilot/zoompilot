@@ -141,6 +141,6 @@ jobs:
               openpilot/selfdrive/ui/sunnypilot/tests/test_accelerator_ui.py \
               openpilot/selfdrive/ui/sunnypilot/tests/test_model_info.py; do
             echo "$suite"
-            uv run --with pytest pytest -q -p no:cacheprovider "$suite" || failed=1
+            uv run --with pytest --with pytest-mock pytest -q -p no:cacheprovider "$suite" || failed=1
           done
           exit "$failed"
