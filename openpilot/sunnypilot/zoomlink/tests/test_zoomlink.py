@@ -366,7 +366,7 @@ def test_a_race_fault_snapshot_reads_the_rlog_around_it(roots, monkeypatch):
     raw = messaging.new_message(None)
     base = telemetry.MAGIC + telemetry.BASE.pack(*([i + 60] * 19), 0, 0, 0, 0)
     # the first 60 from a firmware from before most of it, the rest with the newest byte, the bus open behind 0xFD
-    more = b"\0" * sum(part.size for part, _ in telemetry.PARTS[1:-1]) + telemetry.OPEN.pack(0x80 | 7)
+    more = b"\0" * sum(part.size for part, _ in telemetry.PARTS[1:-2]) + telemetry.OPEN.pack(0x80 | 7)
     raw.customReservedRawData0 = base if i < 0 else base + more
     msgs += [(t, m), (t, sp), (t, raw)]
   dat = b""

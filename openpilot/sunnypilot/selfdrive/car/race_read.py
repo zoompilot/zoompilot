@@ -36,7 +36,7 @@ import collections
 
 from openpilot.cereal import messaging
 from openpilot.common.swaglog import cloudlog
-from openpilot.sunnypilot.system.race_probe.telemetry import (CAL_DONE, CAL_FAILED, CAL_NEEDED, CAL_SWEEP, CAL_WHY, DRIVE_FIELDS, GAP_FIELDS,
+from openpilot.sunnypilot.system.race_probe.telemetry import (CAL_DONE, CAL_FAILED, CAL_NEEDED, CAL_SWEEP, CAL_WHY, DRIVE_FIELDS, FEW_FIELDS, GAP_FIELDS,
                                                               GUARD_FIELDS, KEEP_FIELDS, OPEN_FIELDS, READ_BURST, READ_EVERY, READ_NONE,
                                                               READ_TIMED, SHADOW_FIELDS, SRC_NONE, parse)
 from openpilot.sunnypilot.zoomlink import outbox
@@ -70,7 +70,7 @@ SILENT_FRAMES = 500   # 5 s of card's frames without the panda's telemetry: noth
 # with the PCM every DRIVE_EVERY of card's frames raced, within DRIVE_SOON of an echo that was not ours, and with
 # every measurement. The last one of a drive is the drive's.
 DRIVE_REPORT = ("holds", "hold_hits", "hold_misses", "bus_errors", "read_moves", "read_over") + DRIVE_FIELDS + GUARD_FIELDS + KEEP_FIELDS + GAP_FIELDS + \
-               SHADOW_FIELDS + OPEN_FIELDS
+               SHADOW_FIELDS + OPEN_FIELDS + FEW_FIELDS
 DRIVE_EVERY = 30000   # 5 min
 DRIVE_SOON = 3000     # 30 s
 
