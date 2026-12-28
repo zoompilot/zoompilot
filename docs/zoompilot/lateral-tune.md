@@ -17,12 +17,13 @@ Mazda seed).
 | version | what it is | selected by |
 |---|---|---|
 | v0 | sunnypilot's `latcontrol_torque_v0.py`: setpoint == the live request, error corrected in lateral-accel space, the extension owning the feedforward params. Byte-identical to sunnypilot's; the only change it sees is the corrected `steer_limited_by_safety` flag from the classifier. | `TorqueControlTune = 0.0`, and any torque car with Enforce Torque Control off (`torque_tune.resolved_tune_versions`) |
-| v1 | sunnypilot's current `LatControlTorque` (the `lac` controlsd built), untouched | `TorqueControlTune = 1.0` |
-| v2 | v0 plus the four mechanisms below | `TorqueControlTune = 2.0`; seeded on steer-to-zero Mazdas by `seed_mazda_torque_defaults` (`MAZDA_STEER_TO_ZERO_TORQUE_TUNE = 2.0`) |
+| v1 | sunnypilot's current `LatControlTorque` (the `lac` controlsd built), untouched | `TorqueControlTune = 1.0`; seeded on steer-to-zero Mazdas by `seed_mazda_torque_defaults` (`MAZDA_STEER_TO_ZERO_TORQUE_TUNE = 1.0`) |
+| v2 | v0 plus the four mechanisms below | `TorqueControlTune = 2.0`; the Mazda seed until zoompilot 1.0 |
 
-`TorqueControlTune` is the small-model tune, declared default v0 (v2 on the seeded Mazdas).
+`TorqueControlTune` is the small-model tune, declared default v0 (v1 on the seeded Mazdas since
+zoompilot 1.0, v2 before; the change moves each of them once).
 `TorqueControlTuneBig` picks the tune for a big model (chestnut or jetlink), declared default
-v1 for every brand (2026-09-11: v1 drove the big models better, v2 the small ones); with
+v1 for every brand; with
 Enforce Torque Control off both run v0. `ControlsLateralZP.initialize_lateral_control` builds one
 controller per size at startup and `select_lateral_control` swaps `self.LaC` at the end of
 any frame whose `modelV2.big` differs from the running controller's, resetting the incoming
@@ -440,4 +441,4 @@ The 6.5 m/s friction had been cut to 0.125 by hand on 10-21; the learner took it
 | bin sanity | +-0.3 LAF, +-0.5 friction (relaxed 1.0 / 1.0) | upstream's FACTOR_SANITY / FRICTION_SANITY | |
 | filter decay | 50 to 250 (MIN / MAX_FILTER_DECAY) | restored from cache; resetting to MIN re-learned 5x faster per boot | |
 | cache cadence | every 1200 sm frames (60 s) | upstream's `LiveTorqueParameters` write | |
-| `MAZDA_STEER_TO_ZERO_TORQUE_TUNE` | 2.0 | seeded when `TorqueControlTune` is unset on a Mazda with `MazdaFlags.STEER_TO_ZERO_EPS` | |
+| `MAZDA_STEER_TO_ZERO_TORQUE_TUNE` | 1.0 | seeded once per value (`MazdaTorqueTuneSeeded`) on a Mazda with `MazdaFlags.EPS_HW` | |

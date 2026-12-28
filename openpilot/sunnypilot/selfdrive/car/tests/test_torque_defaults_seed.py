@@ -113,23 +113,23 @@ class TestMazdaTorqueTuneSeed:
   that default to disk at boot, so the seed cannot key on "unset". It keys on the
   MazdaTorqueTuneSeeded marker instead, independent of the toggle marker."""
 
-  def test_unset_tune_is_seeded_to_v2(self):
+  def test_unset_tune_is_seeded_to_v1(self):
     params = FakeParams()
     seed_mazda_torque_defaults(_cx5_eps_cp(), params)
-    assert params.get("TorqueControlTune") == 2.0
+    assert params.get("TorqueControlTune") == 1.0
     assert params.get("MazdaTorqueTuneSeeded") == MAZDA_STEER_TO_ZERO_TORQUE_TUNE
 
   def test_manager_default_on_disk_is_overridden(self):
     # what every device looks like when card first runs: manager_init already wrote the 0.0 default
     params = FakeParams({"TorqueControlTune": 0.0})
     seed_mazda_torque_defaults(_cx5_eps_cp(), params)
-    assert params.get("TorqueControlTune") == 2.0
+    assert params.get("TorqueControlTune") == 1.0
 
   def test_already_marked_device_still_gets_the_tune(self):
     # seeded before the tune was part of the seed: the toggle marker is set, the tune is not
     params = FakeParams({"MazdaTorqueDefaultsApplied": True, "TorqueControlTune": 0.0})
     seed_mazda_torque_defaults(_cx5_eps_cp(), params)
-    assert params.get("TorqueControlTune") == 2.0
+    assert params.get("TorqueControlTune") == 1.0
     for key in SEEDED_KEYS:
       assert params.get_bool(key) is False  # toggles still not re-seeded
 
@@ -138,12 +138,12 @@ class TestMazdaTorqueTuneSeed:
     seed_mazda_torque_defaults(_cx5_eps_cp(), params)
     assert params.get("TorqueControlTune") == 0.0
 
-  def test_bumped_default_reseeds_once(self):
-    # a marker from an older seeded version moves the device to the new default, once
-    params = FakeParams({"TorqueControlTune": 1.0, "MazdaTorqueTuneSeeded": 1.0})
+  def test_changed_default_reseeds_once(self):
+    # what an update to 1.0 looks like: a marker from the v2 seed moves the device to v1, once
+    params = FakeParams({"TorqueControlTune": 2.0, "MazdaTorqueTuneSeeded": 2.0})
     seed_mazda_torque_defaults(_cx5_eps_cp(), params)
-    assert params.get("TorqueControlTune") == 2.0
-    assert params.get("MazdaTorqueTuneSeeded") == 2.0
+    assert params.get("TorqueControlTune") == 1.0
+    assert params.get("MazdaTorqueTuneSeeded") == 1.0
     params.put("TorqueControlTune", 0.0)
     seed_mazda_torque_defaults(_cx5_eps_cp(), params)
     assert params.get("TorqueControlTune") == 0.0
@@ -157,12 +157,12 @@ class TestMazdaTorqueTuneSeed:
 
 
 class TestOffroadSeed:
-  """manager_init runs the seed from CarParamsPersistent so an offroad update shows v2 at once."""
+  """manager_init runs the seed from CarParamsPersistent so an offroad update shows v1 at once."""
 
   def test_seeds_from_persistent_carparams(self):
     params = FakeParams({"CarParamsPersistent": _cx5_eps_cp().to_bytes(), "TorqueControlTune": 0.0})
     seed_car_defaults_offroad(params)
-    assert params.get("TorqueControlTune") == 2.0
+    assert params.get("TorqueControlTune") == 1.0
     for key in SEEDED_KEYS:
       assert params.get_bool(key) is True
 
