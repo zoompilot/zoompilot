@@ -14,7 +14,8 @@ zoompilot 1.0
   * New driving model: Smoked Cheddar. You can pick another after.
   * New Cloud menu: send me a drive's logs when you need help (they include your VIN and where you drove). sunnylink is here now.
   * New Vehicle page: live tire pressures, temperatures and more.
-  * Steadier stops, and fewer turns started too early.
+  * Steadier stops.
+  * Lane Turn Desires (Models settings, off by default) starts fewer turns too early.
   * zoompilot now reports your version, comma's IDs, car fingerprint and drive stats to me (no VIN, video or location).
 * Fixed
   * Mazda: camera malfunction from the TJA button, and steering faults at startup.
