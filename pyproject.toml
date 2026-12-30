@@ -22,7 +22,7 @@ dependencies = [
 
   # core
   "scons",
-  "pycapnp>=2.3.0",
+  "pycapnp==2.1.0",  # 2.2 introduces a memory leak due to cyclic references
   "numpy >=2.0",
 
   # vendored native dependencies
@@ -33,6 +33,7 @@ dependencies = [
   "comma-deps-zstd",
   "comma-deps-json11",
   "comma-deps-gcc-arm-none-eabi",
+  "comma-deps-libusb",  # SConstruct imports it: pandad over USB on the comma three
 
   # athena
   "PyJWT[crypto]",
@@ -43,6 +44,7 @@ dependencies = [
 
   # sunnypilot
   "pyzmq",  # sunnypilot/system/statsd, sunnypilot/sunnylink/statsd
+  "jeepney",  # sunnypilot/system/ble talks to BlueZ over D-Bus
 
   # these should be removed
   "setproctitle",
@@ -76,7 +78,6 @@ tools = [
 
   "comma-deps-imgui",
   "comma-deps-bootstrap-icons",
-  "comma-deps-libusb",
   "comma-deps-ncurses",
 
   # this can be added back once it's stripped down some more
