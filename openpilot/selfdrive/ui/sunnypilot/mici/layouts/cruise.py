@@ -44,7 +44,7 @@ def _offset_label(value):
 
 
 class CruiseLayoutMici(NavScroller):
-  """Cruise settings: alpha longitudinal and Set Speed Assist, SCC, speed limit assist, custom ACC increments.
+  """Cruise settings: alpha longitudinal and Set Speed Assist, driving personality, SCC, speed limit assist, custom ACC increments.
 
   State gating pattern:
     - _update_state runs every frame, reads params and enables/disables widgets
@@ -59,6 +59,14 @@ class CruiseLayoutMici(NavScroller):
     self._prev_sla_available: bool | None = None
 
     self._alpha_long = AlphaLongitudinalTogglesMici()
+    # the wheel's distance button changes it too, so it follows the param (refresh)
+    self._personality = BigMultiParamToggleSP(tr("driving personality"), "LongitudinalPersonality",
+                                              [tr("aggressive"), tr("standard"), tr("relaxed")],
+                                              description=tr("Standard is recommended.\n" +
+                                                             "Aggressive follows closer, with firmer gas and braking.\n" +
+                                                             "Relaxed follows at the same distance as Standard, with gentler acceleration.\n" +
+                                                             "Use the steering wheel distance button on supported cars."))
+    self._personality.set_visible(lambda: ui_state.CP is None or ui_state.has_longitudinal_control)
     self._scc_v_toggle = BigParamControlSP(tr("slow for curves: vision"), "SmartCruiseControlVision",
                                            description=tr("Slows for curves the camera sees, then resumes your set speed.\n" +
                                                           "Works alone or with slow for curves: map."))
@@ -77,6 +85,7 @@ class CruiseLayoutMici(NavScroller):
 
     self._scroller.add_widgets([
       *self._alpha_long.items,
+      self._personality,
       self._scc_v_toggle, self._scc_m_toggle, self._curve_speed,
       self._speed_limit_btn, self._custom_acc_btn,
     ])
@@ -121,6 +130,7 @@ class CruiseLayoutMici(NavScroller):
     super()._update_state()
     self._alpha_long.update_state()
 
+    self._personality.refresh()
     self._scc_v_toggle.refresh()
     self._scc_m_toggle.refresh()
     self._curve_speed.refresh()

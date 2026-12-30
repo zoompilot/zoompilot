@@ -13,6 +13,7 @@ from openpilot.selfdrive.ui.sunnypilot.mici.layouts.cloud import CloudLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.cruise import CruiseLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.developer import DeveloperLayoutMiciSP
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.display import DisplayLayoutMici
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.driving import DrivingLayoutMiciSP
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models import ModelsLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.software import SoftwareLayoutSP
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.steering import SteeringLayoutMici
@@ -25,10 +26,11 @@ from openpilot.selfdrive.ui.sunnypilot.ui_state import set_always_offroad
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr
 
-# the alpha switch moves to Cruise > alpha longitudinal. Swapped before the base layout builds it, so
-# the upstream panel is never constructed and its ui_state callbacks (a full params pass each) never
-# register.
+# the alpha switch and driving personality move to Cruise. Swapped before the base layout builds it, so
+# the upstream panels are never constructed and their ui_state callbacks (a full params pass each) never
+# register a second time.
 OP.DeveloperLayoutMici = DeveloperLayoutMiciSP
+OP.DrivingLayoutMici = DrivingLayoutMiciSP
 OP.SoftwareLayoutMici = SoftwareLayoutSP
 
 SP_ICON = "../../sunnypilot/selfdrive/assets/offroad"

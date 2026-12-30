@@ -4,10 +4,22 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-Curve Speed, for the tizi Cruise panel: how fast Slow for Curves takes turns, under its two toggles.
+Rows of the tizi Cruise panel: Driving Personality, and Curve Speed (how fast Slow for Curves takes turns, under its two toggles).
 """
+from openpilot.selfdrive.ui.layouts.settings.toggles import DESCRIPTIONS
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.sunnypilot.widgets.list_view import multiple_button_item_sp
+
+
+def driving_personality_item():
+  """Upstream's Toggles row. It follows the param, which the wheel's distance button changes too."""
+  return multiple_button_item_sp(
+    title=lambda: tr("Driving Personality"),
+    description=lambda: tr(DESCRIPTIONS["LongitudinalPersonality"]),
+    buttons=[lambda: tr("Aggressive"), lambda: tr("Standard"), lambda: tr("Relaxed")],
+    param="LongitudinalPersonality",
+    button_width=300,
+    inline=False)
 
 
 class CurveSpeed:

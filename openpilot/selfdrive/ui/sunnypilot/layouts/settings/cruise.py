@@ -8,7 +8,7 @@ from enum import IntEnum
 
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.cruise_sub_layouts.speed_limit_settings import SpeedLimitSettingsLayout
-from openpilot.selfdrive.ui.sunnypilot.layouts.settings.cruise_zp import CurveSpeed
+from openpilot.selfdrive.ui.sunnypilot.layouts.settings.cruise_zp import CurveSpeed, driving_personality_item
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.helpers import icbm_moves_speed_limits
 from openpilot.system.ui.lib.multilang import tr, tr_noop
@@ -40,6 +40,8 @@ class CruiseLayout(Widget):
     self._scroller = Scroller(items, line_separator=True, spacing=0)
 
   def _initialize_items(self):
+
+    self.personality = driving_personality_item()
 
     self.scc_v_toggle = toggle_item_sp(
       title=tr("Slow for Curves: Vision"),
@@ -80,6 +82,7 @@ class CruiseLayout(Widget):
 
     items = [
       *self._alpha_long.items,
+      self.personality,
       self.scc_v_toggle,
       self.scc_m_toggle,
       self.curve_speed.item,
@@ -110,6 +113,7 @@ class CruiseLayout(Widget):
   def _update_state(self):
     super()._update_state()
     self._alpha_long.update_state()
+    self.personality.action_item.set_enabled(ui_state.CP is None or ui_state.has_longitudinal_control)
 
     if ui_state.CP is not None and ui_state.CP_SP is not None:
       has_icbm = ui_state.has_icbm

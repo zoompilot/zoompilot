@@ -1139,16 +1139,40 @@ class TestAlphaLongitudinalPanelMici:
   def test_settings_opens_the_sp_panels(self, params, monkeypatch):
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.developer import DeveloperLayoutMiciSP
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.settings import SettingsLayoutSP
-    from openpilot.selfdrive.ui.mici.layouts.settings.driving import DrivingLayoutMici
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.driving import DrivingLayoutMiciSP
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.software import SoftwareLayoutSP
     from openpilot.system.ui.lib.application import gui_app
 
     buttons = {btn.text: btn for btn in SettingsLayoutSP()._scroller.items if hasattr(btn, "text")}
     pushed = []
     monkeypatch.setattr(gui_app, "push_widget", lambda w: pushed.append(w))
-    for label, cls in (("driving", DrivingLayoutMici), ("developer", DeveloperLayoutMiciSP), ("software", SoftwareLayoutSP)):
+    for label, cls in (("driving", DrivingLayoutMiciSP), ("developer", DeveloperLayoutMiciSP), ("software", SoftwareLayoutSP)):
       buttons[label]._click_callback()
       assert type(pushed[-1]) is cls
+
+  @pytest.mark.parametrize("has_long", [True, False])
+  def test_driving_personality_is_in_cruise(self, params, monkeypatch, has_long):
+    from opendbc.car.structs import car
+    from openpilot.cereal import custom
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.cruise import CruiseLayoutMici
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.driving import DrivingLayoutMiciSP
+    from openpilot.selfdrive.ui.ui_state import ui_state
+
+    driving = DrivingLayoutMiciSP()
+    driving.show_event()   # upstream still refreshes its own toggle
+    assert driving._personality_toggle not in driving._scroller.items
+    assert driving._initial_cruise_speed in driving._scroller.items
+
+    monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(openpilotLongitudinalControl=has_long))
+    monkeypatch.setattr(ui_state, "CP_SP", custom.CarParamsSP.new_message())
+    monkeypatch.setattr(ui_state, "has_longitudinal_control", has_long)
+    cruise = CruiseLayoutMici()
+    assert cruise._scroller.items.index(cruise._personality) == len(cruise._alpha_long.items)
+    assert cruise._personality.is_visible == has_long
+    for value, label in enumerate(("aggressive", "standard", "relaxed")):   # as the wheel's distance button writes it
+      params.put("LongitudinalPersonality", value, block=True)
+      render(cruise)
+      assert cruise._personality.value == label
 
   @pytest.mark.parametrize(("alpha", "has_long", "alpha_visible", "assist_visible"), [
     (True, False, True, True),  # alpha off: assist locked

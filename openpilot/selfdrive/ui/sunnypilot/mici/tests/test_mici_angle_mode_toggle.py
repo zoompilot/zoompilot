@@ -121,3 +121,8 @@ def test_onroad_a_change_writes_the_param_then_cycles(layout, params, on):
 
 def test_the_tap_goes_through_the_callback(layout):
   assert layout._angle_mode._toggle_callback == layout._on_angle_mode
+
+
+def test_it_leads_the_torque_settings(layout):
+  items = layout._scroller.items
+  assert items.index(layout._angle_mode) == items.index(layout._torque_settings_btn) - 1
