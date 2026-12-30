@@ -481,7 +481,6 @@ def hardware_thread(end_event, hw_queue) -> None:
     pm.send("deviceState", msg)
 
     statlog.gauge("free_space_percent", msg.deviceState.freeSpacePercent)
-    statlog.gauge("gpu_usage_percent", msg.deviceState.gpuUsagePercent)
     statlog.gauge("memory_usage_percent", msg.deviceState.memoryUsagePercent)
     for i, usage in enumerate(msg.deviceState.cpuUsagePercent):
       statlog.gauge(f"cpu{i}_usage_percent", usage)
