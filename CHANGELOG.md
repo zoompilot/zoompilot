@@ -11,7 +11,7 @@ zoompilot 1.0
   * EPS firmware V6 (optional, experimental): make your Mazda steer like a Tesla with angle steering and increased torque (up to 39% more).
   * V6 is for any Mazda with the CX-5 2022+ EPS. Flash it in Developer settings, and restore stock before you uninstall or switch forks.
 * All cars
-  * New driving model: Smoked Cheddar. You can pick another after.
+  * New default driving model: Smoked Cheddar. Updating switches Mazdas to it once; other cars keep the model you picked.
   * New Cloud menu: send me a drive's logs when you need help (they include your VIN and where you drove). sunnylink is here now.
   * New Vehicle page: live tire pressures, temperatures and more.
   * Steadier stops.

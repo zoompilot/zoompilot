@@ -393,5 +393,5 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"MazdaLongDefaultOn", {PERSISTENT | BACKUP, BOOL}},  // every install moved once to openpilot longitudinal on the radar race platforms (params_migration_zp.py)
     {"MazdaTorqueDefaultsApplied", {PERSISTENT | BACKUP, BOOL}},  // steer-to-zero Mazda torque defaults seeded once
     {"MazdaTorqueTuneSeeded", {PERSISTENT | BACKUP, FLOAT}},  // tune version last seeded for the steer-to-zero Mazda EPS; a bump re-seeds everyone once
-    {"SmallModelSwitchedTo", {PERSISTENT | BACKUP, STRING}},  // built-in small model every install was last moved to (params_migration_zp.py)
+    {"SmallModelSwitchedTo", {PERSISTENT | BACKUP, STRING}},  // built-in small model a Mazda was last moved to; other cars keep their pick (params_migration_zp.py)
 };
