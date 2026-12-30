@@ -43,6 +43,7 @@ from collections import deque
 
 import openpilot.cereal.messaging as messaging
 from opendbc.car.structs import car
+from opendbc.sunnypilot.car.mazda.angle_mode import ANGLE_MODE_PARAM
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
@@ -727,9 +728,11 @@ class Daemon:
         out = {"ok": True, "msg": f"backup {e['ts']}: code {e['code_is']}"}
       elif step in ("flash", "restore", "update"):
         j = S.run_flash(ctx, step)
+        self._steer_by_angle(j)
         out = {"ok": True, "msg": f"{step} done: {j['target_f188']}"}
       elif step in ("resume_flash", "resume_update"):
         j = S.run_flash(ctx, step.split("_")[1], resume=True)
+        self._steer_by_angle(j)
         out = {"ok": True, "msg": f"{step}: {j['target_f188']}"}
       elif step == "recover_restore":
         j = S.recover_and_resume(ctx)
@@ -789,6 +792,11 @@ class Daemon:
     self.status.set(state="done" if out["ok"] else "fatal" if out.get("fatal") else "failed", result=out, step="")
     self.status.close()
     self.result = out
+
+  def _steer_by_angle(self, j: dict) -> None:
+    """V6 is installed to steer by angle: a switch turned off on an earlier EPS must not leave it on torque steering."""
+    if j["target_f188"] == S.V6_F188:
+      self.params.put_bool(ANGLE_MODE_PARAM, True)
 
   def _refusal_context(self, ctx) -> dict:
     """What we saw, and what the EPS reports, when it refused programming (logged; the page's hint uses engine_ran)."""

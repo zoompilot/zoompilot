@@ -2062,6 +2062,33 @@ def test_a_write_drops_the_fingerprint_cache_so_the_new_eps_is_read(tmp_path, mo
     assert d.result["ok"] and params.get("CarParamsCache") is None
 
 
+@pytest.mark.parametrize(("cmd", "step", "target", "on"), [
+  ("install", "flash", S.V6_F188, True),
+  ("update", "update", S.V6_F188, True),
+  ("finish", "resume_flash", S.V6_F188, True),
+  ("finish", "resume_update", S.V6_F188, True),
+  ("install", "flash", S.ANGLE_F188, False),      # openpilot steers only V6 by angle
+  ("restore_stock", "restore", "KSD5-3210X-C-00", False),
+])
+def test_installing_v6_turns_steer_by_angle_on(tmp_path, monkeypatch, cmd, step, target, on):
+  d, params = daemon(tmp_path, monkeypatch)
+  monkeypatch.setattr(S, "identify_known", lambda ctx, listen_s=0.0: dict(APP_M1))
+  monkeypatch.setattr(epsflashd, "resolve", lambda action, j, i: step)
+  params.put_bool("MazdaEpsAngleMode", False)
+
+  def fail(ctx, step, resume=False):
+    raise S.Abort("nothing sent")
+  monkeypatch.setattr(S, "run_flash", fail)
+  d.handle({"cmd": cmd})
+  wait(d)
+  assert not d.result["ok"] and not params.get_bool("MazdaEpsAngleMode")
+
+  monkeypatch.setattr(S, "run_flash", lambda ctx, step, resume=False: {"target_f188": target})
+  d.handle({"cmd": cmd})
+  wait(d)
+  assert d.result["ok"] and params.get_bool("MazdaEpsAngleMode") == on
+
+
 def test_the_page_closes_when_the_car_leaves_park_but_never_under_a_job():
   from openpilot.sunnypilot.system.eps_flash import view as v
   assert v.running({"busy": True}) and not v.running({"busy": False})
