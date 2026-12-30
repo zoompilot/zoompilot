@@ -24,7 +24,7 @@ INK_X, INK_Y, INK_W, INK_H = 75, 489, 10810, 1876
 
 # the lane's dashes: each this much longer than the one beyond it, and half the gap between two
 GROW, HALF_GAP = 1.3, .13
-COLORS = ((224, 48, 74), (74, 127, 184), (127, 147, 157))   # in the order the dashes set off: soul red, eternal blue, polymetal
+COLORS = ((224, 48, 74), (194, 171, 134), (127, 147, 157))   # in the order the dashes set off: soul red, zircon sand, polymetal
 
 CRUISE = 1.4            # dashes a second
 LAUNCH = 1.75, .35      # dashes sent ahead of that at the start, and how soon that fades, in s. It fills the lane in 1 s
