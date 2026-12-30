@@ -24,6 +24,11 @@ def _store(params, pending: dict) -> None:
     params.remove(CARRY_OVER_KEY)
 
 
+def has_pick(params, source: str) -> bool:
+  """Whether the driver has a model picked, one under an older selector version or waiting to come back included."""
+  return params.get(ACTIVE_BUNDLE_KEYS[source]) is not None or source in (params.get(CARRY_OVER_KEY) or {})
+
+
 def clear_pick(params, source: str) -> None:
   """Back to the default, with no earlier pick left waiting to come back."""
   params.remove(ACTIVE_BUNDLE_KEYS[source])

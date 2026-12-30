@@ -131,14 +131,54 @@ class TestSunnypilotTrainingSeed(OpenpilotTestCase):
 
 
 class TestSmallModelSwitch(OpenpilotTestCase):
-  """An empty small slot runs the built-in model: every install is moved onto it once."""
+  """An empty small slot runs the built-in model: a Mazda is moved onto it once, any other car keeps its pick."""
 
   SMALL, BIG = ACTIVE_BUNDLE_KEYS["qcom"], ACTIVE_BUNDLE_KEYS["chestnut"]
   FM = {"ref": "fm", "internalName": "FM", "minimumSelectorVersion": REQUIRED_JSON_VERSION}
   SM = {"ref": "sm", "internalName": "SM", "minimumSelectorVersion": REQUIRED_JSON_VERSION}
 
-  def test_small_pick_is_cleared(self):
+  @staticmethod
+  def _car(brand: str) -> Params:
     params = Params()
+    params.put("CarParamsPersistent", car.CarParams.new_message(brand=brand).to_bytes(), block=True)
+    return params
+
+  def test_other_cars_keep_their_pick(self):
+    params = self._car("toyota")
+    params.put(self.SMALL, self.FM, block=True)
+    run_migration_zp(params)
+    assert params.get(self.SMALL) == self.FM
+    assert params.get(SMALL_MODEL_SWITCHED) == SMALL_MODEL_SWITCH
+
+  def test_other_cars_keep_a_pick_waiting_to_come_back(self):
+    pending = {"qcom": {"ref": "fm", "internalName": "FM"}}
+    params = self._car("toyota")
+    params.put(CARRY_OVER_KEY, pending, block=True)
+    run_migration_zp(params)
+    assert params.get(CARRY_OVER_KEY) == pending
+
+  def test_a_pick_waits_for_the_car_to_be_known(self):
+    for unknown in (None, "mock"):
+      with self.subTest(unknown=unknown):
+        Params().remove(SMALL_MODEL_SWITCHED)
+        Params().remove("CarParamsPersistent")
+        params = self._car(unknown) if unknown else Params()
+        params.put(self.SMALL, self.FM, block=True)
+        run_migration_zp(params)
+        assert params.get(self.SMALL) == self.FM
+        assert params.get(SMALL_MODEL_SWITCHED) is None
+        run_migration_zp(self._car("mazda"))
+        assert params.get(self.SMALL) is None
+
+  def test_a_forced_mazda_is_switched(self):
+    params = self._car("mock")
+    params.put("CarPlatformBundle", {"brand": "mazda", "platform": "MAZDA_CX5_2022", "name": "X"}, block=True)
+    params.put(self.SMALL, self.FM, block=True)
+    run_migration_zp(params)
+    assert params.get(self.SMALL) is None
+
+  def test_small_pick_is_cleared(self):
+    params = self._car("mazda")
     params.put(self.SMALL, self.FM, block=True)
     run_migration_zp(params)
     assert params.get(self.SMALL) is None
@@ -147,7 +187,7 @@ class TestSmallModelSwitch(OpenpilotTestCase):
   def test_a_big_pick_without_its_files_is_kept_and_needs_no_small_one(self):
     # jetlink's: the comma stores the pick, its files are never downloaded here
     big = self.SM | {"models": [{"artifact": {"fileName": "big.pkl", "downloadUri": {"uri": "u", "sha256": "0"}}}]}
-    params = Params()
+    params = self._car("mazda")
     params.put(self.SMALL, self.FM, block=True)
     params.put(self.BIG, big, block=True)
     run_migration_zp(params)
@@ -155,7 +195,7 @@ class TestSmallModelSwitch(OpenpilotTestCase):
     assert params.get(self.BIG) == big
 
   def test_a_chestnut_keeps_the_old_one_until_the_download(self):
-    params = Params()
+    params = self._car("mazda")
     params.put(self.SMALL, self.FM, block=True)
     params.put(self.BIG, self.SM, block=True)
     run_migration_zp(params)
@@ -163,11 +203,15 @@ class TestSmallModelSwitch(OpenpilotTestCase):
     assert params.get(CARRY_OVER_KEY)["qcom"]["ref"] == DEFAULT_MODEL_REF
 
   def test_a_later_pick_stands(self):
-    params = Params()
-    run_migration_zp(params)
-    params.put(self.SMALL, self.FM, block=True)
-    run_migration_zp(params)
-    assert params.get(self.SMALL) == self.FM
+    for brand in ("mazda", None):  # None: picked on a new install before its first drive, in a Mazda
+      with self.subTest(brand=brand):
+        for key in (self.SMALL, SMALL_MODEL_SWITCHED, "CarParamsPersistent"):
+          Params().remove(key)
+        run_migration_zp(self._car(brand) if brand else Params())
+        params = self._car("mazda")
+        params.put(self.SMALL, self.FM, block=True)
+        run_migration_zp(params)
+        assert params.get(self.SMALL) == self.FM
 
 
 class TestMazdaLongSwitch(OpenpilotTestCase):
