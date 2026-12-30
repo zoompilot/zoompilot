@@ -12,7 +12,8 @@ from openpilot.selfdrive.ui.mici.layouts.home import MiciHomeLayout, HOME_PADDIN
 from openpilot.selfdrive.ui.sunnypilot.onroad.speed_assist_badge import LongitudinalIcon, SpeedAssistIcon
 from openpilot.selfdrive.ui.ui_state import ui_state, ChestnutState
 from openpilot.system.ui.lib.application import FontWeight, TextAlignment
-from openpilot.system.ui.widgets.label import UnifiedLabel, gui_label
+from openpilot.system.ui.widgets.label import gui_label
+from openpilot.sunnypilot.system.ui.logo import Wordmark
 
 MODEL_FONT_SIZE = 32
 MODEL_ROW_HEIGHT = 48  # upstream's footer row
@@ -23,7 +24,7 @@ MODEL_COLOR = rl.Color(255, 255, 255, int(255 * 0.9 * 0.65))
 class MiciHomeLayoutSP(MiciHomeLayout):
   def __init__(self):
     super().__init__()
-    self._openpilot_label = UnifiedLabel("zoompilot", font_size=88, font_weight=FontWeight.AUDIOWIDE, max_width=480, wrap_text=False)
+    self._openpilot_label = Wordmark(font_size=88)
     # upstream's retired long press, which switched experimental mode, switches Set Speed Assist
     self.set_long_press_callback(ui_state.toggle_speed_assist)
     # after the network icon, where upstream showed experimental mode: alpha longitudinal, then
