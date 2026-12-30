@@ -9,6 +9,7 @@ from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsBigBut
 from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import DeviceLayoutMici
 from openpilot.selfdrive.ui.mici.widgets.button import BigCircleButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, BigDialog
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.bluetooth import BluetoothLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.cloud import CloudLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.cruise import CruiseLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.developer import DeveloperLayoutMiciSP
@@ -86,6 +87,11 @@ class SettingsLayoutSP(OP.SettingsLayout):
     always_offroad_desc = tr("Keeps the device offroad while the car is on, so zoompilot won't engage.\n" +
                              "Settings that need the car off can be changed.")
 
+    network_btn = self._scroller._items[1]
+    bluetooth_panel = BluetoothLayoutMici()
+    bluetooth_btn = SettingsBigButton(tr("bluetooth"), "", gui_app.texture(f"{SP_ICON}/icon_bluetooth.png", 64, 64))
+    bluetooth_btn.set_click_callback(lambda: gui_app.push_widget(bluetooth_panel))
+
     # onroad: enable button sits at the front (left of toggles)
     self._enable_offroad_btn_onroad = BigCircleButton(self.icon_offroad_enable, red=True, title=tr("enable always offroad"),
                                                       description=always_offroad_desc)
@@ -115,6 +121,7 @@ class SettingsLayoutSP(OP.SettingsLayout):
     items.insert(len(items) if fh is None else fh, cloud_btn)
     for i, btn in enumerate(sp_buttons):
       items.insert(1 + i, btn)
+    items.insert(items.index(network_btn) + 1, bluetooth_btn)
 
     # front slots (only one ever visible at a time): exit-always-offroad, then enable-onroad
     items.insert(0, self._enable_offroad_btn_onroad)

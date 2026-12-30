@@ -662,7 +662,7 @@ def test_no_angle_trial_switches_left():
   import os
   from openpilot.common.basedir import BASEDIR
   from openpilot.sunnypilot.selfdrive.car.interfaces import initialize_params
-  from openpilot.sunnypilot.sunnylink.athena.sunnylinkd import OFFROAD_ONLY_PARAMS
+  from openpilot.sunnypilot.sunnylink.athena.params_guard import OFFROAD_ONLY_PARAMS
 
   gone = ("MazdaEpsAnglePlanLead", "MazdaEpsAngleSpeedLead", "MazdaEpsAngleLowSpeedHold", "MazdaEpsAngleRollBoost")
 

@@ -9,6 +9,7 @@ from enum import IntEnum
 
 import raylib_nb as rl
 from openpilot.selfdrive.ui.layouts.settings import settings as OP
+from openpilot.selfdrive.ui.sunnypilot.layouts.settings.bluetooth import BluetoothLayout
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.cloud import CloudLayout
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.cruise import CruiseLayout
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.developer import DeveloperLayoutSP
@@ -50,6 +51,7 @@ PanelType = IntEnum(
     "NAVIGATION",
     "TRIPS",
     "VEHICLE",
+    "BLUETOOTH",
   ],
   start=0,
 )
@@ -114,6 +116,7 @@ class SettingsLayoutSP(OP.SettingsLayout):
     self._panels = {
       PanelType.DEVICE: PanelInfo(tr_noop("Device"), DeviceLayoutSP(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_home.png"),
       PanelType.NETWORK: PanelInfo(tr_noop("Network"), NetworkUI(wifi_manager), icon="icons/network.png"),
+      PanelType.BLUETOOTH: PanelInfo(tr_noop("Bluetooth"), BluetoothLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_bluetooth.png"),
       # zoompilot: Cloud holds Send a Drive (zoomlink), sunnylink and Firehose (settings/cloud.py)
       PanelType.SUNNYLINK: PanelInfo(tr_noop("Cloud"), CloudLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_cloud.png"),
       PanelType.TOGGLES: PanelInfo(tr_noop("Toggles"), TogglesLayoutSP(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_toggle.png"),

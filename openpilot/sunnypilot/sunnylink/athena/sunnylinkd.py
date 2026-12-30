@@ -36,6 +36,8 @@ from openpilot.selfdrive.modeld.helpers import chestnut_present
 from openpilot.sunnypilot.models.model_name import DEFAULT_MODEL
 from openpilot.sunnypilot.selfdrive.car.sync_sunnylink_params import update_car_list_param
 from openpilot.sunnypilot.sunnylink.api import SunnylinkApi
+from openpilot.sunnypilot.sunnylink.athena.params_guard import ONROAD_CYCLE_PARAMS, REDIRECTED_PARAMS, is_local_param, \
+  remote_write_refusal, request_onroad_cycle
 from openpilot.sunnypilot.sunnylink.utils import sunnylink_need_register, sunnylink_ready, get_param_as_byte, save_param_from_base64_encoded_string
 from openpilot.sunnypilot.sunnylink.capabilities import generate_capabilities, CAPABILITY_LABELS, CAR_CAPABILITY_FIELDS
 from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import generate_schema
@@ -58,59 +60,9 @@ DISALLOW_LOG_UPLOAD = multiprocessing.get_context("fork").Event()
 
 params = Params()
 
-# Parameters that should never be remotely modified
-BLOCKED_PARAMS = {
-  "AdbEnabled",
-  "CompletedSunnylinkConsentVersion",
-  "CompletedTrainingVersion",
-  "EpsFlashCommand",  # EPS flashing is started from the device's own page only (sunnypilot/system/eps_flash)
-  "EpsFlashLock",
-  "EpsFlashPage",
-  "EpsFlashSession",  # set, it holds the device offroad and manager's shutdown waits on it
-  "EpsFlashStatus",
-  "RaceProbeCommand",  # the parked radar race test is started from the device's own page only (sunnypilot/system/race_probe)
-  "RaceProbePage",
-  "RaceProbeResult",
-  "RaceProbeSession",  # set, it holds the device offroad and pandad puts the panda in Mazda's probe mode
-  "RaceProbeStatus",
-  "CompletedTrainingVersionSP",
-  "GithubUsername",  # Could grant SSH access
-  "GithubSshKeys",   # Direct SSH key injection
-  "HasAcceptedTerms",
-  "HasAcceptedTermsSP",
-  "LateralExcitationMode",  # developer test modes: offroad-only on the device, manager stops their daemon mid-run
-  "LateralManeuverMode",
-  "OnroadCycleRequested",      # Prevent remote cycle trigger
-  "ParamsVersion",         # Device-managed version counter
-}
-
-# Written by the device alone: a remote write of the key goes to the request it stands for
-REDIRECTED_PARAMS = {
-  "OffroadMode": "OffroadModeRequested",  # hardwared applies it, after any stock ECU hand-back
-}
-
 # Sent by the sunnylink frontend as plain text, not base64 ("United States"; "Peru" would also
 # decode as base64, so the key decides, not the value)
 PLAIN_TEXT_PARAMS = {"OsmLocationTitle"}
-
-# Read at fingerprint or process start (settings_ui.json needs_onroad_cycle): applied as the
-# device's own toggles do, never while engaged, and onroad a change cycles the onroad state
-ONROAD_CYCLE_PARAMS = {
-  "AlphaLongitudinalEnabled",
-  "MazdaStockCruise",
-  "OpenpilotEnabledToggle",
-  "RecordAudio",
-  "RecordFront",
-  "ToyotaEnforceStockLongitudinal",
-  "ToyotaStopAndGoHack",
-  "ToyotaTSS2Smooth",
-}
-
-# Written offroad only; onroad the device's own toggle is the way.
-OFFROAD_ONLY_PARAMS = {
-  "MazdaEpsAngleMode",  # the angle EPS's steering mode, read at fingerprint
-  "MazdaRadarMode",  # alpha long's radar mode, read at fingerprint
-}
 
 
 def handle_long_poll(ws: WebSocket, exit_event: threading.Event | None) -> None:
@@ -218,7 +170,7 @@ def toggleLogUpload(enabled: bool):
 @dispatcher.add_method
 def getParamsAllKeys() -> list[str]:
   keys: list[str] = [k.decode('utf-8') for k in Params().all_keys()]
-  return keys
+  return [key for key in keys if not is_local_param(key)]
 
 
 @dispatcher.add_method
@@ -260,7 +212,7 @@ def getParams(params_keys: list[str], compression: bool = False) -> str | dict[s
       ParamKeyType.BYTES.value: b"",
     }
 
-    param_keys_validated = [key for key in params_keys if key in available_keys]
+    param_keys_validated = [key for key in params_keys if key in available_keys and not is_local_param(key)]
     params_dict: dict[str, list[dict[str, str | bool | int]]] = {"params": []}
     for key in param_keys_validated:
       value = get_param_as_byte(key)
@@ -289,26 +241,17 @@ def getParams(params_keys: list[str], compression: bool = False) -> str | dict[s
 @dispatcher.add_method(params_to_update=dict_of(PARAM_KEY, PARAM_VALUE), compression=boolean)
 def saveParams(params_to_update: dict[str, str], compression: bool = False) -> None:
   for key, value in params_to_update.items():
-    # disallow modifications to blocked parameters
-    if key in BLOCKED_PARAMS:
-      cloudlog.warning(f"sunnylinkd.saveParams.blocked: Attempted to modify blocked parameter '{key}'")
-      continue
     key = REDIRECTED_PARAMS.get(key, key)
-    if key in OFFROAD_ONLY_PARAMS and not Params().get_bool("IsOffroad"):
-      cloudlog.warning(f"sunnylinkd.saveParams.blocked: {key} while onroad")
-      continue
-    # once on, the only change left is turning it off, always allowed
-    if key == "OffroadModeRequested" and Params().get_bool("IsEngaged") and not Params().get_bool(key):
-      cloudlog.warning(f"sunnylinkd.saveParams.blocked: {key} while engaged")
+    if (refusal := remote_write_refusal(params, key)) is not None:
+      cloudlog.warning(f"sunnylinkd.saveParams.blocked: {key} {refusal}")
       continue
     if key in PLAIN_TEXT_PARAMS:
       value = base64.b64encode(value.encode()).decode()
 
     try:
-      if key in ONROAD_CYCLE_PARAMS:
-        save_onroad_cycle_param(key, value, compression)
-      else:
-        save_param_from_base64_encoded_string(key, value, compression)
+      before = params.get(key) if key in ONROAD_CYCLE_PARAMS else None
+      save_param_from_base64_encoded_string(key, value, compression)
+      request_onroad_cycle(params, key, before)
     except Exception as e:
       cloudlog.error(f"sunnylinkd.saveParams.exception {e}")
 
@@ -318,18 +261,6 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
     params.put("ParamsVersion", str(current + 1), block=True)
   except Exception:
     pass
-
-
-def save_onroad_cycle_param(key: str, value: str, compression: bool) -> None:
-  """An ONROAD_CYCLE_PARAMS write. hardwared holds the cycle for any stock ECU hand-back first."""
-  params = Params()
-  if params.get_bool("IsEngaged"):
-    cloudlog.warning(f"sunnylinkd.saveParams.blocked: {key} while engaged")
-    return
-  before = params.get(key)
-  save_param_from_base64_encoded_string(key, value, compression)
-  if not params.get_bool("IsOffroad") and params.get(key) != before:
-    params.put_bool("OnroadCycleRequested", True, block=True)
 
 
 def startLocalProxy(global_end_event: threading.Event, remote_ws_uri: str, local_port: int) -> dict[str, int]:

@@ -14,13 +14,13 @@ from openpilot.common.params import Params
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import OnroadBrightness
 from openpilot.selfdrive.ui.sunnypilot.ui_state_zp import UIStateZP
 from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_active_source
+from openpilot.sunnypilot.selfdrive.ui.engagement import engagement_status
 from openpilot.sunnypilot.sunnylink.sunnylink_state import SunnylinkState
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.sunnypilot.widgets.screen_saver import ScreenSaverSP
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.helpers import icbm_applicable
 from openpilot.sunnypilot.selfdrive.car.mazda_torque_seed import keeps_torque_settings
 
-OpenpilotState = log.SelfdriveState.OpenpilotState
 MADSState = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState
 
 ONROAD_BRIGHTNESS_TIMER_PAUSED = -1
@@ -132,44 +132,7 @@ class UIStateSP(UIStateZP):
         return mads.enabled and mads.state != MADSState.paused and not _ui_state.sm["selfdriveStateSP"].zoompilot.madsLateralHeld
     return _ui_state.status.value in ("engaged", "lat_only")
 
-  @staticmethod
-  def update_status(ss, ss_sp, onroad_evt) -> str:
-    state = ss.state
-    mads = ss_sp.mads
-    mads_state = mads.state
-    # held by the car's own lane keep (mads.py update_stock_lkas): reads as lateral off
-    mads_enabled = mads.enabled and not ss_sp.zoompilot.madsLateralHeld
-
-    if state == OpenpilotState.preEnabled:
-      return "override"
-
-    if state == OpenpilotState.overriding:
-      if not mads.available:
-        return "override"
-
-      if any(e.overrideLongitudinal for e in onroad_evt):
-        return "override"
-
-    if mads_state in (MADSState.paused, MADSState.overriding) and not ss_sp.zoompilot.madsLateralHeld:
-      return "override"
-
-    # MADS specific statuses
-    if not mads.available:
-      return "engaged" if ss.enabled else "disengaged"
-
-    if not mads_enabled and not ss.enabled:
-      return "disengaged"
-
-    if mads_enabled and ss.enabled:
-      return "engaged"
-
-    if mads_enabled:
-      return "lat_only"
-
-    if ss.enabled:
-      return "long_only"
-
-    return "disengaged"
+  update_status = staticmethod(engagement_status)
 
   def update_params(self) -> None:
     CP_SP_bytes = self.params.get("CarParamsSPPersistent")
