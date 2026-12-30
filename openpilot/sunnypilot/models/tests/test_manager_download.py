@@ -33,7 +33,7 @@ from openpilot.sunnypilot.models.fetcher import ModelFetcher, ModelParser, get_c
 from openpilot.sunnypilot.models import helpers
 from openpilot.sunnypilot.models.helpers import (ACTIVE_BUNDLE_KEYS, get_active_bundle, get_active_source, get_selected_bundle,
                                                   resolve_bundle_by_ref, validate_active_bundles)
-from openpilot.sunnypilot.models.model_name import DEFAULT_BIG_MODEL_REF
+from openpilot.sunnypilot.models.model_name import DEFAULT_BIG_MODEL_REF, DEFAULT_MODEL_REF
 from openpilot.sunnypilot.models.manager import DownloadCancelled, ModelManagerSP
 
 # the model manager's catalog as fetched, never jetlink's list in its place
@@ -806,24 +806,30 @@ class TestBigModelSlotWithoutChestnut(ManagerDownloadTestBase):
     check.assert_not_called()
     self.manager.params.put.assert_not_called()
 
+  def _queued_by_main_thread(self) -> list[str]:
+    self.manager.sm = mock.MagicMock()
+    self.manager.sm.__getitem__.return_value.chestnutPresent = False
+    self.manager.model_fetcher = mock.MagicMock()
+    self.manager.model_fetcher.get_bundles_for_source.return_value = []
+    with mock.patch.object(manager_module, 'Ratekeeper') as rk, \
+         mock.patch.object(manager_module, 'validate_active_bundles'):
+      rk.return_value.keep_time.side_effect = [None, None, StopIteration]   # two ticks, then out of the loop
+      with self.assertRaises(StopIteration):
+        self.manager.main_thread()
+    return [c.args[1] for c in self.manager.params.put.call_args_list if c.args[0] == "ModelManager_DownloadRef"]
+
+  def test_a_chestnut_without_power_offroad_gets_its_small_model(self):
+    self._slot_stored(chestnut_present=False)
+    self.manager.params.get_bool.side_effect = lambda key: key == "ChestnutSeen"
+    assert self._queued_by_main_thread()[0] == DEFAULT_MODEL_REF
+
   def test_a_big_pick_without_a_chestnut_does_not_queue_the_default_small_model(self):
     # upstream queues the default small model whenever the big slot is set and the
     # small one empty, for modeld_v2's fallback on a chestnut. An accelerator joins
     # whichever modeld the small pick needs, so the rule is the chestnut's alone
     self._slot_stored(chestnut_present=False)
-    self.manager.sm = mock.MagicMock()
-    self.manager.sm.__getitem__.return_value.chestnutPresent = False
     self.manager.params.get_bool.return_value = False   # no ChestnutSeen either
-    self.manager.model_fetcher = mock.MagicMock()
-    self.manager.model_fetcher.get_bundles_for_source.return_value = []
-    with mock.patch.object(manager_module, 'Ratekeeper') as rk, \
-         mock.patch.object(manager_module, 'maybe_apply_default_model'), \
-         mock.patch.object(manager_module, 'validate_active_bundles'):
-      rk.return_value.keep_time.side_effect = [None, None, StopIteration]   # two ticks, then out of the loop
-      with self.assertRaises(StopIteration):
-        self.manager.main_thread()
-    queued = [c for c in self.manager.params.put.call_args_list if c.args[0] == "ModelManager_DownloadRef"]
-    assert queued == []
+    assert self._queued_by_main_thread() == []
 
   def test_a_chestnut_seen_on_an_earlier_drive_fetches_without_it(self):
     # a board powered with the ignition is absent offroad, when the manager runs

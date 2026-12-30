@@ -17,9 +17,10 @@ from openpilot.common.constants import CV
 from openpilot.common.hardware import HARDWARE
 from openpilot.selfdrive.selfdrived.events import get_display_speed
 from openpilot.sunnypilot.selfdrive.selfdrived.events_base import EventsBase, Priority, ET, Alert, NoEntryAlert, \
-  EngagementAlert, NormalPermanentAlert, AlertCallbackType
+  EngagementAlert, ImmediateDisableAlert, NormalPermanentAlert, AlertCallbackType
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import pcm_machine_owns_sla
 from openpilot.sunnypilot.selfdrive.selfdrived.selfdrived_zp import SelfdrivedZP
+from openpilot.sunnypilot.system.eps_flash.release import OFFERED_NAME
 
 AlertSize = log.SelfdriveState.AlertSize
 AlertStatus = log.SelfdriveState.AlertStatus
@@ -32,8 +33,8 @@ AssistState = custom.LongitudinalPlanSP.SpeedLimit.AssistState
 IcbmActivation = custom.CarStateZP.IcbmActivation
 
 IS_MICI = HARDWARE.get_device_type() == 'mici'
-# the angle EPS's update hint: the current release, by its name in the flasher (eps_flash releases.json)
-EPS_UPDATE_TEXT = "Update the EPS to V5.2 in Developer settings"
+# the angle EPS's update hint: the one release there is to install, by its name in the flasher
+EPS_UPDATE_TEXT = f"Update the EPS to {OFFERED_NAME} in Developer settings"
 
 EVENT_NAME_ZP = {v: k for k, v in EventNameZP.schema.enumerants.items()}
 
@@ -53,9 +54,9 @@ STOCK_ECU_ALERT_TEXT = {
 # The same states while the radar race waits for the panda to measure where the PCM reads the radar's frame
 # (a car's first race drive, a few seconds at a stop with the cruise off).
 RACE_READ_ALERT_TEXT = {
-  StockEcuState.STARTING: ("Calibrating Radar Race", "Stay stopped"),
-  StockEcuState.PARK_TO_TAKE_OVER: ("Radar Race Not Ready", "Stop to calibrate"),
-  StockEcuState.STOCK_CRUISE_ON: ("Radar Race Not Ready", "Turn off cruise"),
+  StockEcuState.STARTING: ("Calibrating Radar", "Stay stopped"),
+  StockEcuState.PARK_TO_TAKE_OVER: ("Radar Not Ready", "Stop to calibrate"),
+  StockEcuState.STOCK_CRUISE_ON: ("Radar Not Ready", "Turn off cruise"),
 }
 
 
@@ -66,6 +67,11 @@ def road_edge_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster
   return Alert("Road Edge Ahead" if IS_MICI else "Lane Change Unavailable: Road Edge", "",
                AlertStatus.userPrompt, AlertSize.small,
                Priority.LOW, VisualAlert.none, audible, 0.1)
+
+
+# What ends it stands on the screen: a frightened driver brakes first (eps_angle BLIND_warning_line.md, amendment 3). One press of
+# either is enough while the law is suspect, whatever the settings (mads.py end_suspect_steering)
+LAW_SUSPECT_ALERT = ("STEERING STUCK", "Hold wheel, press CANCEL or brake", AlertStatus.critical, AlertSize.full, Priority.HIGHEST, VisualAlert.steerRequired)
 
 
 def speed_assist_switched_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
@@ -243,7 +249,23 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
 
   # the radar race's wait for its read ends in notNeeded, not ready: its own line when the measurement lands
   EventNameZP.raceReadReady: {
-    ET.PERMANENT: NormalPermanentAlert("Radar Race Ready", "Calibrated", duration=2.),
+    ET.PERMANENT: NormalPermanentAlert("Radar Ready", "Calibrated", duration=2.),
+  },
+
+  # The radar race lost the PCM's command (car_specific): the engagement ends and none starts until the race is
+  # back, a moment later.
+  EventNameZP.raceLost: {
+    ET.IMMEDIATE_DISABLE: ImmediateDisableAlert("Longitudinal Fault: Engage Again"),
+    ET.NO_ENTRY: NoEntryAlert("Longitudinal Fault"),
+  },
+
+  # The car lost its race trial (race_trial.py): openpilot disengages on that loss, and the car's own cruise is the
+  # driver's to set until the next start.
+  EventNameZP.raceOff: {
+    ET.IMMEDIATE_DISABLE: ImmediateDisableAlert("Longitudinal Failed: Use Mazda Cruise"),
+    ET.PERMANENT: Alert("Longitudinal Failed", "Using Mazda cruise this drive",
+                        AlertStatus.userPrompt, AlertSize.mid,
+                        Priority.MID, VisualAlert.none, AudibleAlert.none, 10.),
   },
 
   # the takeover landed: the car's own emergency braking went with the radar
@@ -284,16 +306,16 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # An EPS build or calibration this openpilot does not speak: steerFaultPermanent, so upstream's
   # steerUnavailable already refuses entry and disables, but its "restart the car" does not help.
   # These say which side to update. PERMANENT and MID, over steerUnavailable's LOWER / LOW texts.
-  # Every angle car runs the current release (v4), so an older build or any other calibration is
-  # an EPS to update; eps_flash recognises the older releases and updates them.
+  # Only V6 is steered by angle, so an older build or any other calibration is an EPS to update;
+  # eps_flash recognises the older releases and updates them.
   EventNameZP.angleEpsBuildOld: {
     ET.PERMANENT: NormalPermanentAlert("EPS Firmware Needs Updating", EPS_UPDATE_TEXT, priority=Priority.MID),
   },
-  # An EPS flash or restore from the developer page has not ended with the EPS application reporting the
-  # expected image (sunnypilot/system/eps_flash, EpsFlashLock): steerUnavailable refuses steering, this
-  # says why and where to finish it.
+  # EpsFlashLock (sunnypilot/system/eps_flash): a flash or restore from the developer page has not ended with the
+  # expected image, or a check or backup there found firmware we do not know. steerUnavailable refuses steering,
+  # this says why and where to look; true for both causes.
   EventNameZP.angleEpsFlashLocked: {
-    ET.PERMANENT: NormalPermanentAlert("EPS Flash Not Finished", "Resume or restore it in Developer settings", priority=Priority.MID),
+    ET.PERMANENT: NormalPermanentAlert("EPS Firmware Not Verified", "No openpilot steering. See EPS page in Developer", priority=Priority.MID),
   },
   EventNameZP.angleEpsBuildNew: {
     ET.PERMANENT: NormalPermanentAlert("openpilot Older Than EPS Firmware", "Update openpilot", priority=Priority.MID),
@@ -310,6 +332,57 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # the EPS build this openpilot speaks.
   EventNameZP.angleEpsProtocol: {
     ET.PERMANENT: NormalPermanentAlert("EPS Firmware Not Recognized", EPS_UPDATE_TEXT, priority=Priority.MID),
+  },
+
+  # The EPS suspects its own steering law and goes on steering (V6, 0x6B3 LAW_SUSPECT). Warnings on purpose: openpilot keeps
+  # sending its target, since letting go would take the torque away in the bend. It stays while openpilot is engaged, also
+  # where steering has ended by itself and does not come back (AngleSender.law_off).
+  EventNameZP.angleEpsLawSuspect: {
+    ET.WARNING: Alert(*LAW_SUSPECT_ALERT, log.SelfdriveState.AudibleAlert.warningImmediateSystem, .2),
+  },
+  EventNameZP.angleEpsLawSuspectHeld: {
+    ET.WARNING: Alert(*LAW_SUSPECT_ALERT, AudibleAlert.none, .2),
+  },
+  # the driver was already holding against it when it came: he needs to know why, not a siren
+  EventNameZP.angleEpsLawSuspectHolding: {
+    ET.WARNING: Alert(
+      "Keep Holding",
+      "Steering stuck, press CANCEL or brake",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.HIGH, VisualAlert.steerRequired, AudibleAlert.prompt, .2),
+  },
+  # for the rest of the drive (ENGAGEMENT_EVENTS_ZP refuses the entry)
+  EventNameZP.angleEpsLawSuspectRestart: {
+    ET.NO_ENTRY: NoEntryAlert("Restart the Car"),
+    ET.PERMANENT: NormalPermanentAlert("Steering Suspect", "Stop, then restart the car", priority=Priority.MID),
+  },
+
+  # The EPS ended steering itself, for the rest of the drive (V6, TRACK_FAULT; car_specific ANGLE_EPS_ENDED_FRAMES). Its check can also end
+  # healthy steering in a hard S-bend, so no word of a fault. Permanent: shown in every state, and nothing in it ends cruise
+  EventNameZP.angleEpsEnded: {
+    ET.NO_ENTRY: NoEntryAlert("Restart the Car"),
+    ET.PERMANENT: Alert(
+      "HOLD THE WHEEL",
+      "Steering is off until you restart the car",
+      AlertStatus.critical, AlertSize.full,
+      Priority.HIGHEST, VisualAlert.steerRequired, log.SelfdriveState.AudibleAlert.warningImmediateSystem, .2),
+  },
+  EventNameZP.angleEpsEndedRestart: {
+    ET.NO_ENTRY: NoEntryAlert("Restart the Car"),
+    ET.PERMANENT: NormalPermanentAlert("Steering Is Off", "Stop, then restart the car", priority=Priority.MID),
+  },
+
+  # The EPS gives steering torque that nobody asked for. Openpilot can end nothing here, engaged or not: hold it, and stop
+  EventNameZP.angleEpsUnaskedTorque: {
+    ET.PERMANENT: Alert(
+      "HOLD THE WHEEL",
+      "Steering fault, stop the car",
+      AlertStatus.critical, AlertSize.full,
+      Priority.HIGHEST, VisualAlert.steerRequired, log.SelfdriveState.AudibleAlert.warningImmediateSystem, .2),
+  },
+  EventNameZP.angleEpsUnaskedTorqueRestart: {
+    ET.NO_ENTRY: NoEntryAlert("Restart the Car"),
+    ET.PERMANENT: NormalPermanentAlert("Steering Fault", "Stop, then restart the car", priority=Priority.MID),
   },
 
   # Set Speed Assist switched, from the distance button or the UI (selfdrived_zp)
@@ -356,6 +429,22 @@ class EventsZP(EventsBase):
 
   def get_event_msg_type(self):
     return custom.OnroadEventZP.Event
+
+
+# Ours that end or refuse an engagement, as an upstream event of the same type does. The rest only word alerts
+# (and steer MADS): a no-entry of theirs must not keep openpilot from engaging. For disable and no-entry types
+# only: onroadEvents carries upstream's events alone, so an override of ours would reach nothing that reads it.
+ENGAGEMENT_EVENTS_ZP = (EventNameZP.raceLost, EventNameZP.raceOff, EventNameZP.angleEpsLawSuspectRestart,
+                        EventNameZP.angleEpsUnaskedTorqueRestart, EventNameZP.angleEpsEnded, EventNameZP.angleEpsEndedRestart)
+
+
+class EngagementEvents:
+  """What selfdrived asks of the events to engage: upstream's, and ENGAGEMENT_EVENTS_ZP."""
+  def __init__(self, events, events_sp) -> None:
+    self.events, self.zp = events, events_sp.zp
+
+  def contains(self, event_type: str) -> bool:
+    return self.events.contains(event_type) or any(event_type in EVENTS_ZP[e] for e in ENGAGEMENT_EVENTS_ZP if self.zp.has(e))
 
 
 class EventsWithZP(EventsBase):

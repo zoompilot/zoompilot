@@ -58,12 +58,24 @@ class SelfdrivedZP:
     self.stock_gap = False
     self.gap_bars_prev = 0
 
+  @staticmethod
+  def drop_events_after_key_off(CS_SP, events, events_sp) -> None:
+    """The car reported key-off and is shutting down; the device follows it offroad within ~0.6 s.
+    What is raised in between is the shutdown, not a fault: the car's bus going quiet (canError, in 34 of
+    57 recorded key-offs) and our own processes stopping one by one (commIssue, route 00000080). Either
+    shows TAKE CONTROL IMMEDIATELY. Gated on the car, not deviceState.started: a device taken offroad
+    while the car is on (Force Offroad, the EPS page) still warns."""
+    if CS_SP.zoompilot.keyOff:
+      events.clear()  # static events stay
+      events_sp.clear()
+
   def _read_road_edge_silent(self) -> None:
     SelfdrivedZP.road_edge_silent = read_road_edge_mode(self.params) == RoadEdgeMode.SILENT
 
   def update(self, CS, CS_SP, events, events_sp, icbm, personality: int) -> int:
     """Run just before selfdrived's own personality step; returns the personality."""
     self.frame += 1
+    self.drop_events_after_key_off(CS_SP, events, events_sp)
     self.long_ready = self.CP.openpilotLongitudinalControl and str(CS_SP.zoompilot.stockEcu) in OWNED
     if self.frame % PARAMS_READ_FRAMES == 0:
       self._read_speed_assist(events_sp)

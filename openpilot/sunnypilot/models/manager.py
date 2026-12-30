@@ -21,7 +21,7 @@ from openpilot.common.hardware.hw import Paths
 
 from openpilot.cereal import messaging, custom, log
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
-from openpilot.sunnypilot.models.default_bootstrap import carry_over_picks, maybe_apply_default_model
+from openpilot.sunnypilot.models.carry_over import carry_over_picks
 from openpilot.sunnypilot.models.fetcher import ModelFetcher
 from openpilot.sunnypilot.models.fetcher_zp import ModelFetcherZP
 from openpilot.sunnypilot.models.helpers import (ACTIVE_BUNDLE_KEYS, _bundle_is_valid_locally, get_active_bundle, get_selected_bundle,
@@ -540,9 +540,9 @@ class ModelManagerSP:
         cleared = validate_active_bundles(self.params, self.source_models)
         carry_over_picks(self.params, self.source_models, cleared)
         self.active_bundle = get_active_bundle(self.params, chestnut=self.chestnut_present)
-        maybe_apply_default_model(self.params, self.source_models["qcom"])
 
-        if self.chestnut_present and get_selected_bundle(self.params, "chestnut") is not None and get_selected_bundle(self.params, "qcom") is None:
+        # modeld_v2 loads a small model beside a chestnut's big one: get it first, the board may only have power onroad
+        if self.chestnut_owner and get_selected_bundle(self.params, "qcom") is None:
           if self.params.get("ModelManager_DownloadRef") is None:
             from openpilot.sunnypilot.models.model_name import DEFAULT_MODEL_REF
             self.params.put("ModelManager_DownloadRef", DEFAULT_MODEL_REF)

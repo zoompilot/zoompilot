@@ -1,7 +1,9 @@
 # Mazda angle EPS: the openpilot side
 
-Status: written and unit-tested only. Nothing here has run on a car, a comma device or a CAN bus,
-and the EPS firmware it talks to is research firmware that has never been on a car.
+Status: experimental, driven on the fleet since 2026-12. The EPS page (Settings > Developer) installs V6, on any
+Mazda with the KSD5-3210X-C EPS, from stock or over any earlier release (`openpilot/sunnypilot/system/eps_flash/release.py`).
+V6 is the only one steered by angle: an EPS with an earlier release is set up as the stock torque EPS until it is updated.
+With Steer by Angle off V6 is set up as the stock torque EPS too, torque settings included.
 
 The car side (detection, the 0x243 angle frame, the telemetry interlock, the reference check, the
 panda rules) lives in opendbc: `opendbc/car/mazda/angle.py` and `docs/mazda-eps-angle-m1.md` there.
@@ -118,6 +120,4 @@ the raw `epsReason` carries any new EPS reason code from spec 2.4 on as it is.
 
 ## To do
 
-- The opendbc pin points at the angle branch's commit, which is not on zoompilot/opendbc yet: push
-  opendbc first.
 - No process replay route and no car-model test route exists with the angle EPS.

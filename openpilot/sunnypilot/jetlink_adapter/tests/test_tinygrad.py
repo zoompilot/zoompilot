@@ -111,6 +111,19 @@ class TestSmallReset(OpenpilotTestCase):
     np.testing.assert_array_equal(packed, 0)
     np.testing.assert_array_equal(model.prev_desire, 0)
 
+  def test_a_modeld_v2_native_bundles_swapped_state(self):
+    # NativeTinygradAdapter swaps as stock modeld does
+    adapter = SimpleNamespace(is_native=True, input_queues={'state_img_q': state(5, 6, 2, 4, dtype=np.uint8)},
+                              state_pairs={'state_img_q': 'next_state_img_q'}, packed_input=np.ones(64, np.uint8),
+                              outputs={'next_state_img_q': state(5, 6, 2, 4, dtype=np.uint8)})
+    reset = small_reset(SimpleNamespace(adapter=adapter, prev_desire=np.ones(8)))
+    queues, outputs = adapter.input_queues, adapter.outputs
+    for frames in range(3):
+      queues['state_img_q'], outputs['next_state_img_q'] = outputs['next_state_img_q'], queues['state_img_q']
+      queues['state_img_q'].assign(7).realize()
+      reset()
+      np.testing.assert_array_equal(queues['state_img_q'].numpy(), 0, err_msg=f'after {frames + 1} swaps')
+
   def test_a_modeld_v2_legacy_bundle(self):
     # a split bundle: no feature queue, and the packed NPY tensor is not a
     # queue; every numpy input is a view into it
@@ -135,10 +148,10 @@ class TestSmallReset(OpenpilotTestCase):
     # fallback to the small model
     adapters = ROOT / 'openpilot/sunnypilot/modeld_v2/model_adapters.py'
     for path, cls, names in ((ROOT / 'openpilot/selfdrive/modeld/modeld.py', 'ModelState',
-                              {'input_queues', 'state_pairs', 'packed_input', 'prev_desire'}),
+                              {'input_queues', 'state_pairs', 'packed_input', 'outputs', 'prev_desire'}),
                              (ROOT / 'openpilot/sunnypilot/modeld_v2/modeld.py', 'ModelState', {'adapter', 'prev_desire'}),
                              (adapters, 'BaseModelAdapter', {'is_native'}),
-                             (adapters, 'NativeTinygradAdapter', {'input_queues', 'state_pairs', 'packed_input', 'is_native'}),
+                             (adapters, 'NativeTinygradAdapter', {'input_queues', 'state_pairs', 'packed_input', 'outputs', 'is_native'}),
                              (adapters, 'LegacyModelAdapter', {'input_queues', 'numpy_inputs'})):
       with self.subTest(cls, path=path.name):
         self.assertLessEqual(names, assigned(path, cls))
@@ -231,15 +244,15 @@ class TestTheFramePath(OpenpilotTestCase):
     super().setUpClass()
     env = {**os.environ, 'DEV': 'CPU', 'PYTHONPATH': os.pathsep.join([str(ROOT / 'tinygrad_repo'), str(ROOT), *sys.path])}
     with tempfile.TemporaryDirectory() as tmp:
-      pkl = Path(tmp) / 'warp.pkl'
+      warp = Path(tmp) / 'warp.safetensors'
       stride, y_height, uv_height, _ = get_nv12_info(*CAM)
       frame = f'{CAM[0]},{CAM[1]},{stride},{y_height},{uv_height},{stride * (y_height + uv_height)}'
       compile_warp = ROOT / 'tinygrad_repo/examples/openpilot/compile_warp.py'
       built = subprocess.run([sys.executable, str(compile_warp), '--frame', frame, '--warp-to', f'{MODEL[0]}x{MODEL[1]}',
-                              '--layout', 'yuv420', '--frames', '2', '--output', str(pkl), '--benchmark-runs', '1'],
+                              '--layout', 'yuv420', '--frames', '2', '--output', str(warp), '--benchmark-runs', '1'],
                              capture_output=True, text=True, env=env, cwd=tmp, timeout=600)
       assert built.returncode == 0, built.stderr
-      out = subprocess.run([sys.executable, '-c', FRAME_PATH, str(pkl)], capture_output=True, text=True, env=env, cwd=str(ROOT),
+      out = subprocess.run([sys.executable, '-c', FRAME_PATH, str(warp)], capture_output=True, text=True, env=env, cwd=str(ROOT),
                            timeout=600)
     assert out.returncode == 0, out.stderr
     cls.found = json.loads(out.stdout.strip().splitlines()[-1])

@@ -16,6 +16,8 @@
 #define V4L2_QCOM_BUF_FLAG_CODECCONFIG 0x00020000
 #define V4L2_QCOM_BUF_FLAG_EOS 0x02000000
 
+extern ExitHandler do_exit;
+
 /*
   kernel debugging:
   echo 0xff > /sys/module/videobuf2_core/parameters/debug
@@ -70,6 +72,17 @@ static void request_buffers(int fd, v4l2_buf_type buf_type, unsigned int count) 
   util::safe_ioctl(fd, VIDIOC_REQBUFS, &reqbuf, "VIDIOC_REQBUFS failed");
 }
 
+// A hung encoder does not recover, and closing it blocks. A new process does recover it.
+void V4LEncoder::exit_if_hung() {
+  const uint64_t now = nanos_since_boot();
+  if (!watchdog_enabled || do_exit || !watchdog.stuck(now)) return;
+
+  LOGE("encoder %s hung, exiting: no output for %.1f s, %d frames waiting",
+       encoder_info.publish_name, watchdog.silent_for(now) * 1e-9, watchdog.frames_waiting());
+  util::sleep_for(100);  // let the log out
+  _exit(EXIT_FAILURE);
+}
+
 void V4LEncoder::dequeue_handler(V4LEncoder *e) {
   std::string dequeue_thread_name = "dq-"+std::string(e->encoder_info.publish_name);
   util::set_thread_name(dequeue_thread_name.c_str());
@@ -89,6 +102,9 @@ void V4LEncoder::dequeue_handler(V4LEncoder *e) {
 
   while (!exit) {
     int rc = poll(&pfd, 1, 1000);
+    // every pass, not only the timeouts: returned inputs alone can keep this loop busy
+    const bool output_ready = rc > 0 && (pfd.revents & (POLLIN | POLLRDNORM));
+    if (!output_ready) e->exit_if_hung();
     if (rc < 0) {
       if (errno != EINTR) {
         // TODO: exit encoder?
@@ -110,6 +126,7 @@ void V4LEncoder::dequeue_handler(V4LEncoder *e) {
       unsigned int bytesused, flags, index;
       struct timeval timestamp;
       dequeue_buffer(e->fd, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, &index, &bytesused, &flags, &timestamp);
+      e->watchdog.output(nanos_since_boot(), !(flags & (V4L2_QCOM_BUF_FLAG_EOS | V4L2_QCOM_BUF_FLAG_CODECCONFIG)));
       e->buf_out[index].sync(VISIONBUF_SYNC_FROM_DEVICE);
       uint8_t *buf = (uint8_t*)e->buf_out[index].addr;
       int64_t ts = timestamp.tv_sec * 1000000 + timestamp.tv_usec;
@@ -157,7 +174,7 @@ V4LEncoder::V4LEncoder(const EncoderInfo &encoder_info, int in_width, int in_hei
 
 V4LEncoder::V4LEncoder(const EncoderInfo &encoder_info, int in_width, int in_height, Options options)
     : VideoEncoder(encoder_info, in_width, in_height), packet_callback(std::move(options.packet_callback)),
-      input_done_callback(std::move(options.input_done_callback)) {
+      input_done_callback(std::move(options.input_done_callback)), watchdog_enabled(options.watchdog) {
   fd = HANDLE_EINTR(open("/dev/v4l/by-path/platform-aa00000.qcom_vidc-video-index1", O_RDWR|O_NONBLOCK));
   assert(fd >= 0);
 
@@ -322,6 +339,7 @@ int V4LEncoder::encode_frame(VisionBuf* buf, VisionIpcBufExtra *extra) {
   input_bufs[buffer_in].store(buf);
 
   // push buffer
+  watchdog.input(nanos_since_boot());
   extras.push(*extra);
   //buf->sync(VISIONBUF_SYNC_TO_DEVICE);
   queue_buffer(fd, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, buffer_in, buf, timestamp);
@@ -331,6 +349,7 @@ int V4LEncoder::encode_frame(VisionBuf* buf, VisionIpcBufExtra *extra) {
 
 void V4LEncoder::encoder_close() {
   if (this->is_open) {
+    watchdog.close(nanos_since_boot());
     // pop all the frames before closing, then put the buffers back
     for (int i = 0; i < BUF_IN_COUNT; i++) free_buf_in.pop();
     for (int i = 0; i < BUF_IN_COUNT; i++) free_buf_in.push(i);
@@ -339,6 +358,7 @@ void V4LEncoder::encoder_close() {
     util::safe_ioctl(fd, VIDIOC_ENCODER_CMD, &encoder_cmd, "VIDIOC_ENCODER_CMD failed");
     // join waits for V4L2_QCOM_BUF_FLAG_EOS
     dequeue_handler_thread.join();
+    watchdog.closed();
     assert(extras.empty());
   }
   this->is_open = false;

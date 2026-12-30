@@ -15,6 +15,7 @@ from openpilot.sunnypilot.mads.mads import SET_SPEED_BUTTONS
 from opendbc.sunnypilot.car.stock_ecu import ENGAGES_NORMALLY
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_CTRL
+from openpilot.sunnypilot.selfdrive.car.race_trial import RACE_LOSSES
 from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import FAILED_KEY
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 
@@ -36,6 +37,8 @@ MAZDA_OWN_CANCEL_FRAMES = 50  # 0.5 s of carState
 ANGLE_EPS_DROP_COUNT = 3
 ANGLE_EPS_DROP_WINDOW_FRAMES = round(10. / DT_CTRL)
 ANGLE_EPS_DROP_CAUSES = (AngleEpsCause.pandaRefused, AngleEpsCause.notRunning, AngleEpsCause.targetClamp)
+# a fault that comes and goes while the driver presses on the wheel is told once in this long
+ANGLE_FAULT_PRESS_GAP_FRAMES = round(5. / DT_CTRL)
 # the feedback's causes nothing on the car fixes: which side to update, or the calibration. An EPS build or calibration
 # other than the one listed pair (opendbc angle.py BUILD_ID / CAL_ID) says to update the EPS (eps_flash, Developer settings)
 ANGLE_EPS_PERMANENT_EVENTS = {
@@ -44,6 +47,16 @@ ANGLE_EPS_PERMANENT_EVENTS = {
   AngleEpsCause.calUnknown: EventNameZP.angleEpsCalUnknown,
   AngleEpsCause.calInvalid: EventNameZP.angleEpsCalInvalid,
   AngleEpsCause.protocol: EventNameZP.angleEpsProtocol,
+}
+LawWarning = custom.CarStateZP.AngleEps.LawWarning
+# From V6's own end of steering: longer than any healthy fall of its torque (2.0 s at most by its design), and long enough to read. What is left after it is
+# angleEpsUnaskedTorque's to tell. Only then does openpilot end lateral (mads.py): until then its STANDBY keeps the camera's frames off the EPS
+ANGLE_EPS_ENDED_FRAMES = round(2.5 / DT_CTRL)
+
+LAW_WARNING_EVENTS = {
+  LawWarning.takeControl: EventNameZP.angleEpsLawSuspect,
+  LawWarning.takeControlHeld: EventNameZP.angleEpsLawSuspectHeld,
+  LawWarning.holding: EventNameZP.angleEpsLawSuspectHolding,
 }
 
 
@@ -70,6 +83,9 @@ class CarSpecificEventsSP:
     self.angle_drop_frames: list[int] = []         # the sender's drops within the window
     self.angle_drop_pending: int | None = None     # last frame's drop edge, counted if lateral stayed on
     self.angle_drop_alert = False
+    self.angle_ended_frames = 0                    # since the EPS ended steering itself for the drive (lawFault)
+    self.angle_fault_press = False                 # the driver is told of a fault that came while they were pressing on the wheel
+    self.angle_fault_press_age = ANGLE_FAULT_PRESS_GAP_FRAMES    # since they last were
     params = params or Params()
     # set by the stop that ended the last session; selfdrived starts fresh every session
     self.stock_cruise_failed = params.get_bool(FAILED_KEY)
@@ -106,6 +122,13 @@ class CarSpecificEventsSP:
         # The car's own collision warning gets openpilot's alert: upstream shows nothing for stockFcw, and the
         # radar's comes with no model or planner warning beside it (route 000001a8 t=416.4).
         events.add(EventName.fcw)
+      if str(CS_SP.zoompilot.raceLost) in RACE_LOSSES:
+        # A lost race (Mazda carstate.update_race) is a cruise fault to the car interface, and upstream's words
+        # for one are "Restart the Car". It clears by itself in a moment: its own event says what is true.
+        # The loss that takes the car off the race (race_trial.py) is raceOff's to tell, below.
+        events.remove(EventName.accFaulted)
+        if CS_SP.zoompilot.stockEcu != StockEcuState.handedBack:
+          events_sp.zp.add(EventNameZP.raceLost)
       if self.eps_flash_locked:
         events.add(EventName.steerUnavailable)
         events_sp.zp.add(EventNameZP.angleEpsFlashLocked)
@@ -123,7 +146,15 @@ class CarSpecificEventsSP:
         # can last indefinitely (the reference check from a stop): the full alert, as at speed.
         events.remove(EventName.steerTempUnavailableSilent)
         events.add(EventName.steerTempUnavailable)
+      elif self.angle_fault_while_pressing(CS, events):
+        events.add(EventName.steerTempUnavailableSilent)
       if self.CP.steerControlType == structs.CarParams.SteerControlType.angle:
+        if CS_SP.zoompilot.angleEps.lawFault:
+          # Over until the car is restarted, not "temporarily": angleEpsEnded says so, also with the driver's hand on the wheel,
+          # where upstream says nothing. steerFaultTemporary itself still ends latActive
+          for name in (EventName.steerTempUnavailable, EventName.steerTempUnavailableSilent):
+            if events.has(name):
+              events.remove(name)
         self.update_angle_eps(CS_SP, events_sp)
       if self.CP.openpilotLongitudinalControl and not radar_teardown(self.CP):
         # The car dropping out of cruise on its own is silent otherwise: pcmDisable only chimes. At
@@ -149,6 +180,19 @@ class CarSpecificEventsSP:
     self.update_stock_ecu(CS, CS_SP, events_sp)
     return events_sp
 
+  def angle_fault_while_pressing(self, CS: structs.CarState, events: Events) -> bool:
+    """Upstream adds no event at all for a steerFaultTemporary that rises while the driver presses on the wheel, for as long as they
+    press: it takes the fault for their doing. The angle EPS's is not, and it has let go of the wheel. They get the silent banner with
+    its chime, not the full alert: that one is a soft disable, which would end lateral for good while they are steering. Once they let go,
+    upstream's event comes and the swap above makes the full alert of it."""
+    unsaid = (self.CP.steerControlType == structs.CarParams.SteerControlType.angle and CS.steerFaultTemporary and
+              not events.has(EventName.steerTempUnavailable) and not events.has(EventName.steerTempUnavailableSilent))
+    self.angle_fault_press_age = min(self.angle_fault_press_age + 1, ANGLE_FAULT_PRESS_GAP_FRAMES)
+    self.angle_fault_press = unsaid and (self.angle_fault_press or self.angle_fault_press_age >= ANGLE_FAULT_PRESS_GAP_FRAMES)
+    if self.angle_fault_press:
+      self.angle_fault_press_age = 0
+    return self.angle_fault_press
+
   def steer_fault_silent(self, CS_SP) -> bool:
     """Whether a Mazda's steerFaultTemporary may go behind the silent banner. The torque EPS with the
     steer-to-zero firmware: always (its non-delivery latch). The angle EPS: only while the car side says
@@ -169,7 +213,12 @@ class CarSpecificEventsSP:
       driver has to update or reflash one side;
     - DRIVE ending on the sender's side again and again with lateral still on (panda refused, EPS not
       steering, target clamp): each retries by itself and raises no fault either;
-    - the EPS re-initialising its own state (stateFault): once per occurrence.
+    - the EPS re-initialising its own state (stateFault): once per occurrence;
+    - the EPS suspecting its own steering law while it goes on steering (V6): the driver has to take over. Nothing here ends
+      steering; once steering is off, by whatever, openpilot does not engage again until the car is restarted.
+    - the EPS ending steering itself for the rest of the drive (V6, TRACK_FAULT): one alert while its torque runs out, then the restart line.
+    - the EPS giving steering torque that nobody asked for, openpilot engaged or not: the driver has to hold the wheel and stop, and
+      openpilot does not engage again until the car is restarted.
     A call gap (callGap) is logged in CarStateZP only. All of them are keyed on causes that the
     stock LKAS gate (a stop, its 3 s re-arm, a driver override) does not produce."""
     angle_eps = CS_SP.zoompilot.angleEps
@@ -178,6 +227,19 @@ class CarSpecificEventsSP:
 
     if feedback_cause in ANGLE_EPS_PERMANENT_EVENTS:
       events_sp.zp.add(ANGLE_EPS_PERMANENT_EVENTS[feedback_cause])
+
+    if angle_eps.lawWarning.raw in LAW_WARNING_EVENTS:
+      events_sp.zp.add(LAW_WARNING_EVENTS[angle_eps.lawWarning.raw])
+    if angle_eps.lawFault:
+      self.angle_ended_frames += 1
+      events_sp.zp.add(EventNameZP.angleEpsEnded if self.angle_ended_frames <= ANGLE_EPS_ENDED_FRAMES else EventNameZP.angleEpsEndedRestart)
+    elif angle_eps.lawSuspect:
+      events_sp.zp.add(EventNameZP.angleEpsLawSuspectRestart)
+
+    if angle_eps.unaskedTorque:
+      events_sp.zp.add(EventNameZP.angleEpsUnaskedTorque)
+    if angle_eps.unaskedTorqueSeen:
+      events_sp.zp.add(EventNameZP.angleEpsUnaskedTorqueRestart)
 
     # the sender's cause holds from a DRIVE ending until DRIVE resumes: a new one is an edge
     new_cause = cause != self.angle_cause_prev
@@ -226,6 +288,9 @@ class CarSpecificEventsSP:
     if race_read == RaceRead.measured and self.race_read_prev == RaceRead.waiting:
       events_sp.zp.add(EventNameZP.raceReadReady)
     self.race_read_prev = race_read
+    # longitudinal handed back to the car's cruise for the drive (the radar race's trial, race_trial.py): said once
+    if stock_ecu == StockEcuState.handedBack and self.stock_ecu_prev != StockEcuState.handedBack:
+      events_sp.zp.add(EventNameZP.raceOff)
     if stock_ecu == StockEcuState.ready and self.stock_ecu_prev != StockEcuState.ready:
       events_sp.zp.add(EventNameZP.stockEcuReady)
     self.stock_ecu_prev = stock_ecu

@@ -55,7 +55,7 @@ def test_each_state_shows_the_mici_card_and_button(gui, params, name):
 
 
 def test_every_card_text_fits_the_panel(gui, params):
-  from openpilot.selfdrive.ui.sunnypilot.layouts.settings import eps_flash
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings import eps_flash, race_probe
   from openpilot.sunnypilot.system.race_probe import view
   from openpilot.system.ui.lib.application import FontWeight, gui_app
   from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -63,8 +63,8 @@ def test_every_card_text_fits_the_panel(gui, params):
   head, text = gui_app.font(FontWeight.BOLD), gui_app.font(FontWeight.NORMAL)
   for st in STATES.values():
     c = view.card(st)
-    assert measure_text_cached(head, eps_flash.cap(c.title), eps_flash.HEADER_FONT).x <= PANEL_W
-    assert len(wrap_text(text, c.detail, eps_flash.TEXT_FONT, PANEL_W) if c.detail else []) <= eps_flash.DETAIL_LINES
+    assert measure_text_cached(head, eps_flash.cap(c.title), race_probe.HEADER_FONT).x <= PANEL_W
+    assert len(wrap_text(text, c.detail, race_probe.TEXT_FONT, PANEL_W) if c.detail else []) <= race_probe.DETAIL_LINES
 
 
 def test_the_buttons_write_the_command(gui, params):

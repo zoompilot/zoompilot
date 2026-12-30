@@ -15,6 +15,9 @@ not: every CAN frame, the panda's RCT1 race telemetry, carStateSP at 100 Hz.
   a train ran into the burst ahead of ours). Needs the raw bus order, so it is only possible here.
 - rct: the panda's race telemetry over the window, the fields that place the race and the read
 - car: speed, accel, pedals and openpilot's accel at the fault
+- holds_1s: the panda's bus holds in the last second before it
+- fcw_6, main_button: the radar's CRZ_CTRL showed FCW_ALARM 6 within FCW_NS of it (None: no CRZ_CTRL to tell), and the driver pressed MRCC's main
+  button in the PRESS_NS before it: how the radar ending cruise is told from the driver doing it (Race)
 
 Cheap on the device: offroad, at most MAX_SNAPSHOTS segments per drive, given up as soon as the car starts, and each
 segment streamed by logstream, which parses only the window's messages of the services read here.
@@ -27,16 +30,25 @@ from openpilot.sunnypilot.zoomlink.feature import Feature
 from openpilot.sunnypilot.zoomlink import drives, logstream
 
 CRZ_EVENTS = 0x21F
+CRZ_CTRL = 0x21C
+CRZ_BTNS = 0x9D
+MAIN_BUTTON = 0x60             # byte 1, MRCC's main button (MODE_X, MODE_Y): 0x01 idle, 0x61 pressed
 OURS_SRC = 128
 ECHO_SCALE = 0.0315            # CRZ_EVENTS.ACCEL_CMD_ECHO (0.0315, -4)
 BEFORE_NS = 5_000_000_000
 AFTER_NS = 1_000_000_000
-RACE_FAULTS = ("accFaulted",)  # the race lost the PCM's command (Mazda carstate.update_race)
+HOLDS_NS = 1_000_000_000
+FCW_NS = 500_000_000           # the qlog's carState is every tenth, so the drop itself is up to 0.1 s before the time given
+PRESS_NS = 1_500_000_000
+# The race lost the PCM's command (Mazda carstate.update_race): raceLost, or raceOff for the loss that ended its
+# trial. accFaulted is the PCM's own inhibit.
+RACE_FAULTS = ("accFaulted", "raceLost", "raceOff")
 RADAR_ENDED = "radarEndedCruise"  # the radar ended cruise on its own (below): reported with the race's faults
 PEDAL_CLEAR_S = 1.0            # no pedal this long before it, or the driver ended cruise
 MAX_SNAPSHOTS = 3
+MAX_DROPS = 10                 # cruise drops looked up in the rlog per drive
 RCT_FIELDS = ("gap_us", "holds", "hold_hits", "hold_misses", "hold_paused", "bus_errors", "read", "read_moves",
-              "read_phase", "cal_state", "cal_source")
+              "read_phase", "cal_state", "cal_source", "bus_open", "hold_spared", "echo_behind")
 SERVICES = ("can", "customReservedRawData0", "carState", "carStateSP", "carControl")
 REPORT_KEYS = ("m", "long_m", "faults", "fault_times", "git_commit", "git_branch", "start")
 
@@ -51,7 +63,9 @@ def snapshot(rlog: str, fault_ns: int) -> dict:
     return round((t - fault_ns) * 1e-9, 2)
 
   out: dict = {"cause": "none", "echo": {"ours": 0, "radar": 0, "stale": 0}, "order": {"higher": 0, "lower": 0},
-               "first_stale": None, "rct": {"t": [], **{k: [] for k in RCT_FIELDS}}, "car": {}}
+               "first_stale": None, "rct": {"t": [], **{k: [] for k in RCT_FIELDS}}, "car": {}, "holds_1s": None,
+               "fcw_6": None, "main_button": False}
+  holds: list[tuple[int, int]] = []    # (when, holds so far) up to the fault
   ours: list[tuple[int, float]] = []
   radar_accel = 0.
   cycle_ids: list[int] | None = None   # radar-bus IDs since the radar's 0x21B in this cycle
@@ -68,6 +82,10 @@ def snapshot(rlog: str, fault_ns: int) -> dict:
             ours.append((t, crz_info_accel(c.dat)))
         elif src != 0:
           continue
+        elif addr == CRZ_CTRL and len(c.dat) == 8 and abs(t - fault_ns) <= FCW_NS:
+          out["fcw_6"] = bool(out["fcw_6"]) or c.dat[6] & 0xF == 6
+        elif addr == CRZ_BTNS and len(c.dat) > 1 and 0 <= fault_ns - t <= PRESS_NS:
+          out["main_button"] |= bool(c.dat[1] & MAIN_BUTTON)
         elif addr == CRZ_INFO:
           radar_accel = crz_info_accel(c.dat)
           cycle_ids = []
@@ -91,6 +109,8 @@ def snapshot(rlog: str, fault_ns: int) -> dict:
     elif w == "customReservedRawData0":
       tel = telemetry.parse(bytes(e.customReservedRawData0))
       if tel is not None:
+        if t <= fault_ns:
+          holds.append((t, tel["holds"]))
         out["rct"]["t"].append(rel(t))
         for k in RCT_FIELDS:
           out["rct"][k].append(tel.get(k))
@@ -104,6 +124,8 @@ def snapshot(rlog: str, fault_ns: int) -> dict:
       cs = e.carState
       out["car"] = {"v": round(cs.vEgo, 2), "a": round(cs.aEgo, 2), "gas": cs.gasPressed, "brake": cs.brakePressed,
                     "standstill": cs.standstill, "long_active": long_active, "op_accel": round(op_accel, 2)}
+  if recent := [n for t, n in holds if holds[-1][0] - t <= HOLDS_NS]:
+    out["holds_1s"] = recent[-1] - recent[0]
   if not out["rct"]["t"]:   # a build whose panda sends no race telemetry
     out["rct"] = None
   return out
@@ -118,11 +140,12 @@ class Race(Feature):
   """drive_summary's feature for a radar race drive: notes its race faults, then reports it with their snapshots.
 
   The radar can also end cruise itself, with no fault in openpilot: it drops CRZ_AVAILABLE (cruiseState.available)
-  while cruise is still on, shows FCW_ALARM 6, and offers cruise again ~6 s later. It did so when a hold put the PCM's
-  CRZ_EVENTS behind its frame on some cycles and not others (route ff7df7d6f9c3403b/00000043). Each such drop with no
-  pedal in the PEDAL_CLEAR_S before it counts as a race fault, RADAR_ENDED in the report's faults."""
+  while cruise is still on, shows FCW_ALARM 6, and offers cruise again ~6 s later (route ff7df7d6f9c3403b/00000043,
+  under a bus hold every cycle). The driver's main button drops CRZ_AVAILABLE the same way, without the alarm. So each
+  drop with no pedal in the PEDAL_CLEAR_S before it is looked up in the rlog, and only one with the alarm counts as a
+  race fault, RADAR_ENDED in the report's faults, with its snapshot. One whose rlog can't be read is counted apart."""
   NAME = "race"
-  VERSION = 2                    # 2: the radar ending cruise
+  VERSION = 3                    # 2: the radar ending cruise. 3: told from the driver's main button, by the rlog
   SERVICES = ("carState",)
   REPORT_KEYS = REPORT_KEYS
   detect = staticmethod(is_race)
@@ -130,7 +153,9 @@ class Race(Feature):
   def __init__(self, drive):
     super().__init__(drive)
     self.faults: list[list] = []   # [qlog, logMonoTime, s into the drive] per race fault
-    self.radar_ended: list[float] = []   # s into the drive per radar-ended cruise
+    self.drops: list[list] = []    # the same per drop of cruise's availability no pedal explains
+    self.radar_ended: list[dict] = []    # the snapshots of those the radar did (summary)
+    self.unread = 0                # and how many of the drops had no rlog to tell
     self.cruise = (False, False)   # (enabled, available) at the carState before
     self.pedal_at = -PEDAL_CLEAR_S
 
@@ -144,29 +169,40 @@ class Race(Feature):
       self.pedal_at = at
     enabled, available = self.cruise
     if enabled and available and not cs.cruiseState.available and not cs.accFaulted and at - self.pedal_at > PEDAL_CLEAR_S:
-      self.radar_ended.append(round(at, 1))
+      self.drops.append([self.drive.qlog, e.logMonoTime, round(at, 1)])
     self.cruise = (cs.cruiseState.enabled, cs.cruiseState.available)
 
   def summary(self) -> dict:
-    return {"radar_ended": len(self.radar_ended)} if self.radar_ended else {}
+    snaps = [self.look_up(*drop) for drop in self.drops[:MAX_DROPS]]
+    known = [s for s in snaps if s is not None and s["fcw_6"] is not None]
+    self.radar_ended = [s | {"cause": RADAR_ENDED} for s in known if s["fcw_6"]]
+    self.unread = len(self.drops) - len(known)
+    return {k: n for k, n in (("radar_ended", len(self.radar_ended)), ("cruise_drops_unread", self.unread)) if n}
+
+  @staticmethod
+  def look_up(qlog: str, mono: int, at: float) -> dict | None:
+    """The snapshot at mono from the rlog beside this qlog; None when it is gone or corrupt."""
+    rlog = os.path.join(os.path.dirname(qlog), drives.LOG_FILE)
+    try:
+      return {"t": at, **snapshot(rlog, mono)} if os.path.isfile(rlog) else None
+    except Exception:
+      return None
 
   def report(self, s: dict, onroad) -> dict:
-    """The race-fault count and the first MAX_SNAPSHOTS faults' snapshots. A snapshot whose rlog is gone or cut off
-    is left out, and so is every one after the car starts."""
+    """The race-fault count and the first MAX_SNAPSHOTS faults' snapshots, after them the radar ending cruise. A
+    snapshot whose rlog is gone or cut off is left out, and so is every one after the car starts."""
     snaps = []
-    for qlog, mono, at in self.faults[:MAX_SNAPSHOTS]:
-      rlog = os.path.join(os.path.dirname(qlog), drives.LOG_FILE)
+    for fault in self.faults[:MAX_SNAPSHOTS]:
       if onroad():
         break
-      try:
-        if os.path.isfile(rlog):
-          snaps.append({"t": at, **snapshot(rlog, mono)})
-      except Exception:
-        continue
-    out = {"race_faults": len(self.faults) + len(self.radar_ended), "snapshots": snaps}
+      if (snap := self.look_up(*fault)) is not None:
+        snaps.append(snap)
+    out = {"race_faults": len(self.faults) + len(self.radar_ended), "snapshots": snaps + self.radar_ended[:MAX_SNAPSHOTS]}
     if self.radar_ended:
       out["radar_ended"] = len(self.radar_ended)
       out["faults"] = {**s.get("faults", {}), RADAR_ENDED: len(self.radar_ended)}
-      out["fault_times"] = sorted(s.get("fault_times", []) + [[RADAR_ENDED, at] for at in self.radar_ended],
+      out["fault_times"] = sorted(s.get("fault_times", []) + [[RADAR_ENDED, snap["t"]] for snap in self.radar_ended],
                                   key=lambda f: f[1])
+    if self.unread:
+      out["cruise_drops_unread"] = self.unread
     return out

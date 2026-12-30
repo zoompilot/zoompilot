@@ -7,7 +7,8 @@ See the LICENSE.md file in the root directory for more details.
 EpsFlashStatus snapshots for the mici and the tizi EPS firmware page tests: every state either page draws. No UI
 imports, so each test module still picks its own UI.
 """
-from openpilot.sunnypilot.system.eps_flash.session import BACKUP_STEPS, flash_steps
+from openpilot.sunnypilot.system.eps_flash.session import BACKUP_STEPS, V6_RESULT_SHA256, flash_steps
+from openpilot.sunnypilot.system.eps_flash.view import REASONS, V6_WHY
 
 APP_STOCK = {"where": "app", "f188": "KSD5-3210X-C-00", "modified": False}
 APP_M1 = {"where": "app", "f188": "KSD5+3210X+C+00", "modified": True, "verified": True, "image": "m1.json",
@@ -38,12 +39,13 @@ def steps(seq, upto, state="run", pct=None):
 
 
 INSTALL = flash_steps("flash")
-UPDATE = flash_steps("update", n_erase=2, n_write=2)
-# the releases as shipped: a V5 unit (build 0x12) with V5.1 (0x13) offered
+UPDATE = flash_steps("update", n_erase=4, n_write=4)
+# the releases as shipped: a V5 unit (build 0x12) with V6 offered
 APP_V5 = {"where": "app", "f188": "KSD5+3210X+C+00", "modified": True, "recognized": True, "build": 0x12,
           "result_sha256": "24c06ac3a230df0dc0bae04d8a3a9d646e0a591a7581f057142e5b1497a1595c"}
-UPDATE_OFFERS = {"backup": True, "restore": True, "update": True, "update_to": 0x13,
-                 "patch": {"result_sha256": "cedbe5c7e45751ba2728418f7c1aca81946921bae673f5edb8c6c5b306616df1"}}
+UPDATE_OFFERS = {"backup": True, "restore": True, "update": True, "update_to": 0x16, "patch": {"result_sha256": V6_RESULT_SHA256}}
+APP_V52 = {**APP_V5, "build": 0x14, "result_sha256": "64d140e769d595c1991e520d1a063f478a13791507255e8553277e94d1accd09"}
+APP_V6 = {**APP_V5, "f188": "KSD5+3210X+D+00", "build": 0x16, "verified": True, "result_sha256": V6_RESULT_SHA256}
 RESTORE = flash_steps("restore")
 PLAIN = ["Checking the EPS before erasing.", "Checks passed, erasing.", "Part 1 of 3 written and checked."]
 
@@ -107,7 +109,13 @@ STATES = {
                             "offers": {"resume": True, "restore": True}},
   "unfinished_lock_refused": {"identity": BOOT, **GATES_OK, **BACKUP, "interrupted": True,
                               "journal": {"direction": "flash", "phase": "aborted after erase", "lock_refusal": "later"},
-                              "offers": {"repair": True}},
+                              "offers": {"restore": True}},
+  "unfinished_ask_parked": {"identity": BOOT, **GATES_OK, **BACKUP, "lock": True, "interrupted": True, "ask_parked": True,
+                            "journal": {"direction": "flash", "phase": "aborted after erase"}, "offers": {"resume": True, "restore": True}},
+  "stock_check": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "lock": True, "offers": {"backup": True, "flash": True, "check": True},
+                  "journal": {"direction": "restore", "phase": "written"}},
+  "restored_not_checked": {"state": "done", "action": "restore_stock", "identity": APP_STOCK, **GATES_OK, **BACKUP, "log": LOG, "lock": True,
+                           "offers": {"backup": True, "check": True}, "journal": {"direction": "restore", "phase": "written"}},
   "restoring": {"busy": True, "state": "running", "action": "restore_stock", "pct": 40, "erasing_started": True,
                 "log": LOG, "steps": steps(RESTORE, "write2", pct=20)},
   "restored": {"state": "done", "action": "restore_stock", "identity": APP_STOCK, **GATES_OK, **BACKUP, "log": LOG,
@@ -160,5 +168,78 @@ STATES = {
   "update_kept_old": {"state": "done", "action": "restore_stock", "log": LOG, "identity": APP_V5, **GATES_OK, **BACKUP,
                       "journal": {"direction": "repair_old", "phase": "done", "locked": True},
                       "offers": {"backup": True}},
+  "angle_marked": {"identity": APP_V5, **GATES_OK, **BACKUP, "offers": UPDATE_OFFERS,
+                   "journal": {"direction": "repair_old", "phase": "done", "locked": True, "refused": {"0x40000": 1}}},
+  **{f"runs_{w}": {"identity": {**APP_M1, "verified": False}, **GATES_OK, **BACKUP, "lock": True,
+                   "offers": {"backup": True, "check": True, "blocked": w}} for w in ("part", "unknown")},
+  "stock_locked_no_dump": {"identity": APP_STOCK, **GATES_OK, "lock": True, "offers": {"backup": True}},
+  "stock_locked_no_dump_off": {"identity": APP_STOCK, "gates_erase": ["ignition off"], "gates_backup": ["ignition off"], "lock": True,
+                               "offers": {"backup": True}},
+  "angle_marked_part_1": {"identity": APP_V5, **GATES_OK, **BACKUP, "offers": {**UPDATE_OFFERS, "update_erases": ["0x40000", "0x50000"]},
+                          "journal": {"direction": "repair_old", "phase": "done", "locked": True, "refused": {"0x30000": 1}}},
+  "reads_differ": {"identity": {**APP_M1, "verified": False}, **GATES_OK, "lock": True, "action": "backup", "state": "failed",
+                   "result": {"ok": False, "reason": "reads"}, "offers": {"backup": True, "backup_first": True, "blocked": "reads"}},
+  "reads_differ_opened": {"identity": {**APP_M1, "verified": False}, "gates_erase": ["engine running: switch it off, then 4 min"],
+                          "gates_backup": [], "lock": True, "offers": {"backup": True, "check": True, "blocked": "reads"}},
+  "angle_marked_twice": {"identity": APP_V5, **GATES_OK, **BACKUP, "offers": {"backup": True, "restore": True},
+                         "journal": {"direction": "repair_old", "phase": "done", "locked": True, "refused": {"0x40000": 2}}},
+  "angle_locked_check": {"identity": APP_V5, **GATES_OK, **BACKUP, "lock": True, "offers": {**UPDATE_OFFERS, "check": True},
+                         "journal": {"direction": "update", "phase": "done"}},
+  "unknown_check": {"identity": {**APP_M1, "verified": False}, **GATES_OK, **BACKUP, "lock": True,
+                    "offers": {"backup": True, "check": True}, "journal": {"direction": "update", "phase": "erased"}},
+  "unknown_foreign": {"identity": {**APP_M1, "verified": False}, **GATES_OK, **BACKUP, "lock": True,
+                      "offers": {"backup": True, "check": True, "blocked": "unknown"}},
+  "unknown_backup_first": {"identity": {**APP_M1, "verified": False}, **GATES_OK, "lock": True, "offers": {"backup": True, "backup_first": True}},
+  **{f"boot_blocked_{w}": {"identity": BOOT, **GATES_OK, **BACKUP, "interrupted": True, "offers": {"restore": True, "blocked": w}}
+     for w in ("part", "unknown", "worn")},
+  "running_newer_kit": {"identity": {**APP_M1, "verified": False}, **GATES_OK, **BACKUP, "offers": {"backup": True, "check": True, "blocked": "part"}},
+  **{f"stopped_{w}": {"state": "failed", "action": "restore_stock", "identity": BOOT, **GATES_OK, **BACKUP, "log": LOG, "interrupted": True,
+                      "offers": {"restore": True}, "result": {"ok": False, "msg": "", "reason": w}}
+     for w in REASONS if w != "programming"},
+  "stock_newer_open": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "offers": {"backup": True, "flash": True}, "journal": {"newer_open": ["0x10000"]}},
+  "angle_no_dump": {"identity": APP_V5, **GATES_OK, "offers": {"backup": True, "no_dump": True}},
+  "angle_worn_one": {"identity": APP_V5, **GATES_OK, **BACKUP, "offers": {**UPDATE_OFFERS, "restore": False, "worn": [0x30000]}},
+  "angle_locked_other_dump": {"identity": APP_V5, **GATES_OK, **BACKUP, "lock": True, "offers": {"backup": True, "backup_first": True,
+        "blocked": "part", "no_dump": True}},
+  **{f"stock_{w}": {"identity": APP_STOCK, **GATES_OK, "offers": {"backup": True, "blocked": w}} for w in ("unlisted", "other")},
+  "backed_up_unlisted": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "action": "backup", "state": "done", "lock": True,
+                         "offers": {"backup": True, "blocked": "unlisted"}},
+  "stock_no_release": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "offers": {"backup": True, "no_release": True}},
+  "stock_other_part": {"identity": {**APP_STOCK, "f188": "KSD5-3210X-B-00"}, **GATES_OK, "offers": {"backup": True, "no_dump": True}},
+  "another_eps": {"identity": {"where": "other", "f188": "XXXX"}, **GATES_OK, "offers": {"no_dump": True}},
+  "angle_worn": {"identity": APP_V5, **GATES_OK, **BACKUP, "offers": {"backup": True, "worn": [0x50000]}},
+  "stock_worn": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "offers": {"backup": True, "worn": [0x30000, 0x50000]}},
+  "stopped_runs_check": {"state": "fatal", "action": "update", "identity": APP_V5, **GATES_OK, **BACKUP, "log": LOG, "lock": True,
+                         "offers": {"backup": True, "check": True}, "journal": {"direction": "update", "phase": "written"}},
+  "storage_full": {"identity": APP_V5, "gates_erase": ["storage full: 3 MB free, need 32 MB"], "gates_backup": [], **BACKUP, "offers": UPDATE_OFFERS},
+  "checking": {"busy": True, "state": "running", "action": "check", "log": LOG, "steps": steps([("check", "Check EPS"), ("restart", "Restart EPS")], "check")},
+  "check_car_moving": {"state": "failed", "action": "check", "identity": {**APP_M1, "verified": False}, **GATES_OK, **BACKUP, "log": LOG,
+                       "offers": {"backup": True, "check": True}, "result": {"ok": False, "msg": "", "reason": "moving"}},
+  "check_no_speed": {"state": "failed", "action": "check", "identity": {**APP_M1, "verified": False}, **GATES_OK, **BACKUP, "log": LOG,
+                     "offers": {"backup": True, "check": True}, "result": {"ok": False, "msg": "", "reason": "speed"}},
+  "check_failed": {"state": "failed", "action": "check", "identity": {**APP_M1, "verified": False}, **GATES_OK, **BACKUP, "log": LOG,
+                   "offers": {"backup": True, "check": True}, "result": {"ok": False, "msg": "", "reason": "unknown"}},
+  "stock_marked": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "offers": {"backup": True},
+                   "journal": {"direction": "restore", "phase": "done", "locked": True, "refused": {"0x30000": 2}}},
+  "stock_marked_retry": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "offers": {"backup": True, "flash": True},
+                         "journal": {"direction": "restore", "phase": "done", "locked": True, "refused": {"0x30000": 1}}},
+  "will_not_erase": {"identity": BOOT, **GATES_OK, **BACKUP, "interrupted": True, "offers": {"restore": True},
+                     "journal": {"direction": "restore", "phase": "aborted after erase", "lock_refusal": "later", "stuck": ["0x40000"]}},
+  "unfinished_no_backup": {"identity": BOOT, **GATES_OK, "offers": {"resume": False, "restore": False, "no_dump": True}},
+  "v6_offered": {"identity": APP_V52, **GATES_OK, **BACKUP, "offers": UPDATE_OFFERS, **car()},
+  "v6_offered_low": {"identity": APP_V52, "gates_erase": ["battery 11.21 V, need 11.3 V (charger on)"], "gates_backup": [], **BACKUP,
+                     "offers": UPDATE_OFFERS, **car()},
+  "v6_offered_unrested": {"identity": APP_V52, **GATES_OK, **BACKUP, "offers": UPDATE_OFFERS, **car(rested=False)},
+  "v6_offered_rest_unknown": {"identity": APP_V52, **GATES_OK, **BACKUP, "offers": UPDATE_OFFERS, **car(rested=False, rest="unknown")},
+  "v6_offered_engine_on": {"identity": APP_V52, "gates_erase": ["engine running: switch it off, then 4 min"], "gates_backup": [], **BACKUP,
+                           "engine": True, "offers": UPDATE_OFFERS, **car(rested=False)},
+  "v6_updating": {"busy": True, "state": "running", "action": "update", "pct": 40, "erasing_started": True, "log": LOG, "offers": {},
+                  "identity": APP_V52, "steps": steps(flash_steps("update", n_erase=4, n_write=4), "write2", pct=40)},
+  "v6_updated": {"state": "done", "action": "update", "op": "update", "log": LOG, "identity": APP_V6, **GATES_OK, **BACKUP,
+                 "offers": {"backup": True, "restore": True}},
+  "v6_runs": {"identity": APP_V6, **GATES_OK, **BACKUP, "offers": {"backup": True, "restore": True}, **car()},
+  "v6_refused_before_erase": {"state": "failed", "action": "update", "log": LOG, "identity": APP_V52, **GATES_OK, **BACKUP, "offers": UPDATE_OFFERS,
+                              "result": {"ok": False, "msg": "", "reason": "v6"}, **car()},
+  **{f"v6_why_{w}": {"identity": APP_V52, **GATES_OK, **BACKUP, "offers": {"backup": True, "restore": True, "v6_why": w}, **car()} for w in V6_WHY},
   "unknown_firmware": {"identity": {**APP_M1, "verified": False}, **GATES_OK, **BACKUP, "offers": {"backup": True}},
 }

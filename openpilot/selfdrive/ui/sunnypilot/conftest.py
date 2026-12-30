@@ -35,3 +35,28 @@ def params(gui):
   # layout reading one of them fails in the test for a reason the device never sees.
   ui_state.update_params()
   return p
+
+
+@pytest.fixture
+def mazda_car(params, monkeypatch):
+  """Put a Mazda on file as the last start left it, with the car's longitudinal settings, and have the UI read
+  them as its params pass does. The module shares one params dir, so the settings are cleared after."""
+  from openpilot.selfdrive.ui.ui_state import ui_state
+  from openpilot.sunnypilot.selfdrive.car.tests.fakes import mazda_cp
+
+  keys = ("MazdaAlphaLong", "MazdaStockCruise", "MazdaRadarMode", "AlphaLongitudinalEnabled")
+
+  def put(settings=None, **car):
+    for key in keys:
+      params.remove(key)
+    for key, value in (settings or {}).items():
+      params.put(key, value, block=True)
+    # through monkeypatch, so what the params pass derives from the car is put back with it
+    for name in ("CP", "long_offer", "has_longitudinal_control"):
+      monkeypatch.setattr(ui_state, name, mazda_cp(**car) if name == "CP" else getattr(ui_state, name))
+    ui_state.update_long_offer()
+    return ui_state.CP
+
+  yield put
+  for key in keys:
+    params.remove(key)

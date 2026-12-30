@@ -16,7 +16,7 @@ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.developer import Develop
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.device import DeviceLayoutSP
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import DisplayLayout
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.models import ModelsLayout
-from openpilot.selfdrive.ui.sunnypilot.layouts.settings.network import NetworkUISP
+from openpilot.system.ui.widgets.network import NetworkUI
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.osm import OSMLayout
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.software import SoftwareLayoutSP
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.steering import SteeringLayout
@@ -35,6 +35,7 @@ from openpilot.system.ui.widgets.scroller_tici import Scroller
 
 OP.PANEL_COLOR = rl.Color(10, 10, 10, 255)
 ICON_SIZE = 70
+PANEL_FRAME = 40  # the black around the panel, past its rounded corners
 
 PanelType = IntEnum(
   "PanelType",
@@ -97,6 +98,8 @@ class NavButton(Widget):
 
 
 class SettingsLayoutSP(OP.SettingsLayout):
+  paints_background = True
+
   def __init__(self):
     OP.SettingsLayout.__init__(self)
     self._nav_items: list[Widget] = []
@@ -110,7 +113,7 @@ class SettingsLayoutSP(OP.SettingsLayout):
 
     self._panels = {
       PanelType.DEVICE: PanelInfo(tr_noop("Device"), DeviceLayoutSP(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_home.png"),
-      PanelType.NETWORK: PanelInfo(tr_noop("Network"), NetworkUISP(wifi_manager), icon="icons/network.png"),
+      PanelType.NETWORK: PanelInfo(tr_noop("Network"), NetworkUI(wifi_manager), icon="icons/network.png"),
       # zoompilot: Cloud holds Send a Drive (zoomlink), sunnylink and Firehose (settings/cloud.py)
       PanelType.SUNNYLINK: PanelInfo(tr_noop("Cloud"), CloudLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_cloud.png"),
       PanelType.TOGGLES: PanelInfo(tr_noop("Toggles"), TogglesLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_toggle.png"),
@@ -134,6 +137,11 @@ class SettingsLayoutSP(OP.SettingsLayout):
       self._panels[PanelType.SUNNYLINK].instance.open_page("firehose")
       return
     super().set_current_panel(panel_type)
+
+  def _draw_current_panel(self, rect: rl.Rectangle):
+    # only the edges, as the panel covers the rest (MainLayout does not clear the screen for settings)
+    rl.draw_rectangle_lines_ex(rect, PANEL_FRAME, rl.BLACK)
+    super()._draw_current_panel(rect)
 
   def _draw_sidebar(self, rect: rl.Rectangle):
     rl.draw_rectangle_rec(rect, OP.SIDEBAR_COLOR)

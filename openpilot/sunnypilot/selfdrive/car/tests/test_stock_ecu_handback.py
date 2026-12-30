@@ -4,12 +4,17 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+from types import SimpleNamespace
+from unittest import mock
+
 from opendbc.car import structs
 from opendbc.sunnypilot.car.stock_ecu import StockEcuState
+from openpilot.sunnypilot.selfdrive.car.card_ext import CardExt
 from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import (FAILED_KEY, HANDBACK_WAIT_T, REQUEST_KEY, RESULT_KEY,
                                                                    StockEcuHandBackGate, StockEcuHandBackServer)
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeClock, FakeParams, answer
 
+GearShifter = structs.CarState.GearShifter
 RESTORED, FAILED, NOT_NEEDED = StockEcuState.RESTORED, StockEcuState.FAILED, StockEcuState.NOT_NEEDED
 
 
@@ -115,6 +120,18 @@ class TestStockEcuHandBackGate:
       assert gate.ready(started=True, hold_on_failure=hold)
       assert not params.get_bool(FAILED_KEY)  # nobody answered: the radar's state is unknown
 
+  def test_the_no_answer_bound_starts_over_when_the_driver_disengages(self):
+    for hold in (True, False):
+      gate, params, clock = _gate(IsEngaged=True)
+      for _ in range(5):
+        clock.t += HANDBACK_WAIT_T
+        assert not gate.ready(started=True, hold_on_failure=hold)
+      params.put_bool("IsEngaged", False)
+      clock.t += HANDBACK_WAIT_T - 0.1
+      assert not gate.ready(started=True, hold_on_failure=hold)
+      clock.t += 0.2
+      assert gate.ready(started=True, hold_on_failure=hold)
+
   def test_going_offroad_mid_wait_releases(self):
     gate, _, _ = _gate()
     assert not gate.ready(started=True)
@@ -165,6 +182,15 @@ class TestStockEcuHandBackServer:
     assert not cc_sp.stockEcuHandBack
     assert params.get(RESULT_KEY) == {"id": 1, "outcome": "notNeeded"}
 
+  def test_nothing_to_hand_back_still_waits_for_disengagement(self):
+    # the answer is what ends the onroad state, and steering with it
+    server, params = _server()
+    for _ in range(20):
+      _step(server, NOT_NEEDED, enabled=True)
+    assert params.get(RESULT_KEY) is None
+    _step(server, NOT_NEEDED)
+    assert params.get(RESULT_KEY)["outcome"] == "notNeeded"
+
   def test_nothing_requested_nothing_asserted(self):
     server, params = _server(request_id=None)
     for _ in range(10):
@@ -187,7 +213,10 @@ class TestStockEcuHandBackServer:
     for _ in range(20):
       assert not _step(server, StockEcuState.READY, enabled=True).stockEcuHandBack
     assert _step(server, StockEcuState.READY, enabled=False).stockEcuHandBack
+    # engaged meanwhile: the hand-back runs on, the answer that ends onroad waits
     assert _step(server, RESTORED, enabled=True).stockEcuHandBack
+    assert params.get(RESULT_KEY) is None
+    assert _step(server, RESTORED, enabled=False).stockEcuHandBack
     assert params.get(RESULT_KEY)["outcome"] == "restored"
 
   def test_failure_then_late_recovery_are_two_answers(self):
@@ -238,3 +267,30 @@ class TestStockEcuHandBackServer:
     params.remove(REQUEST_KEY)
     server.update_params()
     assert not _step(server, StockEcuState.FAILED).stockEcuHandBack
+
+
+class TestCardEngagement:
+  """What card counts as engaged when a stop is asked for."""
+
+  @staticmethod
+  def _answers(state, enabled=False, mads=False, gear=GearShifter.drive):
+    server, params = _server()
+    card = SimpleNamespace(handback=server, stock_ecu_state=state, controller=None,
+                           v_cruise_helper=mock.Mock(), race_read=mock.Mock(), race_trial=mock.Mock())
+    CC_SP = structs.CarControlSP()
+    CC_SP.mads.enabled = mads
+    CardExt.controls_update(card, structs.CarState(gearShifter=gear), structs.CarControl(enabled=enabled), CC_SP)
+    return params.get(RESULT_KEY) is not None
+
+  def test_a_stop_waits_for_longitudinal_and_for_mads(self):
+    for state in (RESTORED, NOT_NEEDED):
+      assert self._answers(state)
+      assert not self._answers(state, enabled=True)
+      assert not self._answers(state, mads=True)
+      assert not self._answers(state, enabled=True, mads=True)
+
+  def test_mads_left_on_in_park_does_not_hold_a_stop(self):
+    # paused there, it stays enabled for as long as the car is on; the EPS page opens in Park
+    for state in (RESTORED, NOT_NEEDED):
+      assert self._answers(state, mads=True, gear=GearShifter.park)
+      assert not self._answers(state, enabled=True, gear=GearShifter.park)

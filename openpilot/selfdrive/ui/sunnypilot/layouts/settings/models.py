@@ -9,6 +9,7 @@ import time
 import raylib_nb as rl
 
 from openpilot.cereal import custom
+from openpilot.sunnypilot.models.carry_over import clear_pick
 from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_selected_bundle, resolve_bundle_by_ref
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.ui_state import device, ui_state
@@ -328,7 +329,7 @@ class ModelsLayout(Widget):
     self.model_dialog = None
     if selected_ref == "Default":
       if self._selection_source in ACTIVE_BUNDLE_KEYS:
-        ui_state.params.remove(ACTIVE_BUNDLE_KEYS[self._selection_source])
+        clear_pick(ui_state.params, self._selection_source)
       return
     if selected_bundle := self._resolve_selected_bundle(selected_ref):
       ui_state.params.put("ModelManager_DownloadRef", selected_bundle.ref)

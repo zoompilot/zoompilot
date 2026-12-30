@@ -5,6 +5,7 @@
 
 #include "common/queue.h"
 #include "system/loggerd/encoder/encoder.h"
+#include "system/loggerd/encoder/encoder_watchdog.h"
 
 #define BUF_IN_COUNT 9
 #define BUF_OUT_COUNT 6
@@ -18,6 +19,7 @@ public:
     uint32_t input_format = V4L2_PIX_FMT_NV12;
     InputDoneCallback input_done_callback;
     bool max_performance = false;
+    bool watchdog = true;  // exit the process when the encoder hangs
   };
 
   V4LEncoder(const EncoderInfo &encoder_info, int in_width, int in_height);
@@ -39,7 +41,10 @@ private:
   SafeQueue<VisionIpcBufExtra> extras;
   PacketCallback packet_callback;
   InputDoneCallback input_done_callback;
+  const bool watchdog_enabled;
+  EncoderWatchdog watchdog;
 
+  void exit_if_hung();
   static void dequeue_handler(V4LEncoder *e);
   std::thread dequeue_handler_thread;
 

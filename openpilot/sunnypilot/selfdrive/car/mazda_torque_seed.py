@@ -9,7 +9,7 @@ from opendbc.car.mazda.values import MazdaFlags
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 
-MAZDA_STEER_TO_ZERO_TORQUE_TUNE = 2.0  # FLOAT param; the tune fitted to the 2022+ EPS (latcontrol_torque_v2.py)
+MAZDA_STEER_TO_ZERO_TORQUE_TUNE = 1.0  # FLOAT param; v1, as on the big model (TorqueControlTuneBig's default). 2.0 until zoompilot 1.0
 
 
 def keeps_torque_settings(CP: structs.CarParams) -> bool:
@@ -28,7 +28,7 @@ def seed_mazda_torque_defaults(CP: structs.CarParams, params: Params | None = No
   boot: TorqueControlTune is already 0.0 on disk by the time card runs, so "unset" never
   survives to here. The two toggles are seeded once behind MazdaTorqueDefaultsApplied. The
   tune is seeded once per value of MAZDA_STEER_TO_ZERO_TORQUE_TUNE, recorded in
-  MazdaTorqueTuneSeeded, so a later bump moves everyone again while a choice made after the
+  MazdaTorqueTuneSeeded, so a later change moves everyone again while a choice made after the
   seed is kept. TorqueControlTune's declared default stays 0.0 for every other brand.
   """
   if params is None:

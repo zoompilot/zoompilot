@@ -124,17 +124,11 @@ def _adapter_class():
       from openpilot.selfdrive.modeld.helpers import chestnut_present
       return chestnut_present()
 
-    def small_reset(self, small):
-      # stock modeld swaps each recurrent state with its next_ output every frame (openpilot
-      # #39534), so the state the next frame reads is either buffer of the pair: zero both.
-      # Stock's reset holds only the input_queues entries it saw before the first frame
-      names = ('input_queues', 'state_pairs', 'packed_input', 'outputs')
-      if not all(hasattr(small, name) for name in names):
-        return super().small_reset(small)
-      from jetlink.openpilot.warp import reset_queues
-      queues = [q for name, next_name in small.state_pairs.items()
-                for q in (small.input_queues[name], small.outputs[next_name])]
-      return reset_queues(queues, (small.packed_input,), getattr(small, 'prev_desire', None))
+    def warp_path(self, cam_w: int, cam_h: int, model_w: int, model_h: int) -> Path:
+      # the file modeld itself loads, by its own rule: a checkout moved between openpilots
+      # can keep an older build's in the other format beside it
+      from openpilot.selfdrive.modeld.helpers import model_path
+      return model_path(f'driving_warp_{cam_w}x{cam_h}')
 
     def model_constants(self):
       # modeld_tinygrad reads modeld_v2's off the model

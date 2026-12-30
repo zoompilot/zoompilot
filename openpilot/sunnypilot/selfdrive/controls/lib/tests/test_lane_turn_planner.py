@@ -16,6 +16,7 @@ from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_planner import LaneTurnPlanner, DONE_HEADING, FORECAST_FRAMES, \
                                                                           FORECAST_MIN, QUEUE_DIST
+from openpilot.sunnypilot.selfdrive.controls.lib.tests.test_lane_turn_desire import set_lane_turn_params
 
 TurnDirection = custom.ModelDataV2SP.TurnDirection
 State = custom.ModelDataV2ZP.LaneTurnPlan.State
@@ -212,17 +213,20 @@ class TestDisarm:
     assert step(p, left=True, prediction=forecast(turn_left=0.8)) == [State.fired]
 
 
+def messages(v=5., left=False, prediction=None, lead=(0., 0.), big=False, pressed=False, torque=0.):
+  cs = messaging.new_message('carState').carState
+  cs.vEgo, cs.leftBlinker, cs.steeringPressed, cs.steeringTorque = v, left, pressed, torque
+  model = messaging.new_message('modelV2').modelV2
+  model.big = big
+  model.meta.desirePrediction = forecast() if prediction is None else prediction
+  model.init('leadsV3', 1)
+  model.leadsV3[0].prob, model.leadsV3[0].x = lead[0], [lead[1]]
+  return cs, model, messaging.new_message('modelDataV2SP').modelDataV2SP
+
+
 class TestLog:
-  """The planner is filled in from the messages modeld holds and changes nothing DesireHelper sends."""
-  @staticmethod
-  def messages(v=5., left=False, prediction=None, lead=(0., 0.)):
-    cs = messaging.new_message('carState').carState
-    cs.vEgo, cs.leftBlinker = v, left
-    model = messaging.new_message('modelV2').modelV2
-    model.meta.desirePrediction = forecast() if prediction is None else prediction
-    model.init('leadsV3', 1)
-    model.leadsV3[0].prob, model.leadsV3[0].x = lead[0], [lead[1]]
-    return cs, model, messaging.new_message('modelDataV2SP').modelDataV2SP
+  """The planner is filled in from the messages modeld holds; on a small model it changes nothing DesireHelper sends."""
+  messages = staticmethod(messages)
 
   def test_filled_from_messages(self):
     dh = DesireHelper()
@@ -266,13 +270,106 @@ class TestLog:
     dh.lane_turn_controller.update_plan(cs, 0., model, sp)
     assert not sp.zoompilot.laneTurn.overridden
 
-  def test_the_desire_sent_is_unchanged(self):
-    """Log only: with the desire off nothing is sent, whatever the planner decides."""
+  @pytest.mark.parametrize("big", [False, True])
+  def test_the_desire_sent_is_unchanged(self, big):
+    """With the desire off nothing is sent, whatever the planner decides."""
     Params().put_bool("LaneTurnDesire", False)
     dh = DesireHelper()
     for _ in range(10):
-      cs, model, sp = self.messages(left=True, prediction=forecast(turn_left=0.9))
+      cs, model, sp = self.messages(left=True, prediction=forecast(turn_left=0.9), big=big)
       dh.lane_turn_controller.update_plan(cs, 0., model, sp)
       dh.update(cs, True, 0.)
     assert sp.zoompilot.laneTurn.state == State.fired
     assert dh.desire == log.Desire.none and dh.lane_turn_direction == TurnDirection.none
+
+
+class TestLive:
+  """With the desire on and the big model running, DesireHelper sends what the planner decides, as modeld drives it."""
+  TURN = forecast(turn_left=0.9)
+
+  def setup_method(self):
+    set_lane_turn_params()
+    self.dh = DesireHelper()
+    self.edges = 0  # rising edges of the desire, as modeld feeds the model: the pulses it is given
+    self.prev = log.Desire.none
+    self.plan = messaging.new_message('modelDataV2SP').modelDataV2SP.zoompilot.laneTurn  # as last logged
+
+  def run(self, frames=1, curvature=0., big=True, **kw):
+    for _ in range(frames):
+      cs, model, sp = messages(left=True, big=big, **kw)
+      self.dh.lane_turn_controller.update_plan(cs, curvature, model, sp)
+      self.plan = sp.zoompilot.laneTurn
+      self.dh.update(cs, True, 0.)
+      self.edges += self.dh.desire != self.prev and self.dh.desire != log.Desire.none
+      self.prev = self.dh.desire
+    return self.dh.desire
+
+  def corner(self, **kw):
+    """Round the corner until the planner has the turn done."""
+    self.run(turn_frames(5., -0.1, DONE_HEADING), curvature=-0.1, **kw)
+    assert self.plan.state == State.done
+
+  def turn(self):
+    self.run(FORECAST_FRAMES, prediction=self.TURN)
+    self.corner()
+
+  def test_nothing_is_sent_while_only_armed(self):
+    assert self.run(100) == log.Desire.none
+    assert self.dh.lane_turn_direction == TurnDirection.none and self.plan.state == State.armed
+
+  def test_sent_from_the_fire_as_one_pulse(self):
+    assert self.run(FORECAST_FRAMES - 1, prediction=self.TURN) == log.Desire.none
+    assert self.run(prediction=self.TURN) == log.Desire.turnLeft
+    assert self.run(300) == log.Desire.turnLeft and self.dh.lane_turn_direction == LEFT
+    assert self.edges == 1
+
+  def test_waiting_with_nothing_ahead_sends_and_renews(self):
+    assert self.run(v=0.) == log.Desire.turnLeft
+    self.run(3 * self.dh.turn_repulse, v=0.)
+    assert self.edges == 4
+
+  def test_waiting_in_a_queue_sends_nothing(self):
+    assert self.run(300, v=0., lead=(0.9, QUEUE_DIST - 1.)) == log.Desire.none
+    assert self.edges == 0
+
+  def test_held_through_the_turn_with_no_pulse_after_it(self):
+    self.turn()
+    assert self.dh.desire == log.Desire.turnLeft  # nothing else steers the rest of the turn
+    assert self.run(3 * self.dh.turn_repulse, v=0.) == log.Desire.turnLeft  # stopped after it: no second turn asked for
+    assert self.edges == 1
+
+  def test_a_small_model_still_renews_after_the_turn(self):
+    self.run(FORECAST_FRAMES, prediction=self.TURN, big=False)
+    self.corner(big=False)
+    self.run(3 * self.dh.turn_repulse, v=0., big=False)
+    assert self.edges > 1
+
+  def test_dropped_after_the_turn_it_is_not_sent_again(self):
+    self.turn()
+    assert self.run(v=SPEED_MAX + 1.) == log.Desire.none
+    assert self.run(300, prediction=self.TURN) == log.Desire.none
+    assert self.run(300, v=0.) == log.Desire.none
+    assert self.edges == 1
+
+  def test_the_drivers_override_holds_it_back(self):
+    self.run(FORECAST_FRAMES, prediction=self.TURN)
+    assert self.run(10, pressed=True, torque=-100.) == log.Desire.none  # torque is left positive: against a left turn
+    assert self.plan.overridden
+    assert self.run(100) == log.Desire.none
+
+  def test_overridden_through_the_turn_it_is_not_sent_after_it(self):
+    self.run(FORECAST_FRAMES, prediction=self.TURN)
+    self.run(10, pressed=True, torque=-100.)
+    self.corner()
+    assert self.run(300, v=0.) == log.Desire.none  # the stop clears the override: no pulse for a second turn
+    assert self.edges == 1
+
+  def test_speeding_up_drops_it_and_slowing_sends_it_again(self):
+    self.run(FORECAST_FRAMES, prediction=self.TURN)
+    assert self.run(v=SPEED_MAX + 1., prediction=self.TURN) == log.Desire.none
+    assert self.run(prediction=self.TURN) == log.Desire.turnLeft
+    assert self.edges == 2
+
+  def test_the_big_model_failing_goes_back_to_arming(self):
+    assert self.run(10) == log.Desire.none
+    assert self.run(big=False) == log.Desire.turnLeft

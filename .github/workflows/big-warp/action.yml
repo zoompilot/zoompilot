@@ -29,7 +29,7 @@ runs:
         s,y,u,sz = get_nv12_info(int(sys.argv[1]), int(sys.argv[2]))
         print(f'{s},{y},{u},{s*(y+u)}')
         " $CAM_W $CAM_H)
-          WARP_PKL="${MODELS_DIR}/big_driving_warp_${res}_tinygrad.pkl"
+          WARP_FILE="${MODELS_DIR}/big_driving_warp_${res}_tinygrad.safetensors"
           python3 tinygrad_repo/test/mockgpu/usb_server.py env PYTHONPATH="$PYTHONPATH" ${CHESTNUT_TG_FLAGS} python3 "${COMPILER}/compile_warp.py" \
             --frame ${CAM_W},${CAM_H},${STRIDE_INFO} \
             --warp-to ${MODEL_SIZE} \
@@ -37,7 +37,7 @@ runs:
             --frames 2 \
             --benchmark-runs 0 \
             --retargetable \
-            --output "${WARP_PKL}"
+            --output "${WARP_FILE}"
         done
 
     - name: Warm up stock modeld on the big warps

@@ -17,10 +17,11 @@ from unittest import mock
 import pytest
 
 from opendbc.car import structs
-from opendbc.car.mazda.values import ANGLE_EPS_FW
+from opendbc.car.mazda.values import ANGLE_EPS_FW, V6_EPS_FW
 from openpilot.selfdrive.ui.sunnypilot.tests.helpers import render
 
-ANGLE = sorted(ANGLE_EPS_FW)[0]
+ANGLE = V6_EPS_FW
+OLDER, = ANGLE_EPS_FW - {V6_EPS_FW}
 STOCK = ANGLE.replace(b"+", b"-")
 
 
@@ -55,6 +56,7 @@ def _started(on: bool):
 @pytest.mark.parametrize("brand, eps, want", [
   ("mazda", ANGLE, True),
   ("mazda", STOCK, False),
+  ("mazda", OLDER, False),  # steers by torque until it has V6
   ("mazda", None, False),
   ("toyota", ANGLE, False),
 ])
@@ -73,6 +75,22 @@ def test_shown_in_torque_mode_too(layout, params):
   with _engaged(False):
     render(layout)
   assert layout._angle_mode.is_visible
+
+
+@pytest.mark.parametrize("last_start", [structs.CarParams.SteerControlType.angle, structs.CarParams.SteerControlType.torque])
+def test_the_torque_settings_open_with_the_switch(layout, params, last_start):
+  # at once, not from the next car start: CarParams is the last start's
+  from openpilot.selfdrive.ui.ui_state import ui_state
+  ui_state.CP.steerControlType = last_start
+  params.put_bool("EnforceTorqueControl", False, block=True)
+  params.put_bool("LateralJerkTorqueController", False, block=True)
+  with _started(False), _engaged(False):
+    for angle in (True, False, True):
+      params.put_bool("MazdaEpsAngleMode", angle, block=True)
+      render(layout)
+      assert layout._torque_settings_btn.enabled is not angle
+      assert layout._torque_toggle.enabled is not angle
+      assert layout._nnlc_toggle.enabled is not angle
 
 
 @pytest.mark.parametrize("started", [False, True])

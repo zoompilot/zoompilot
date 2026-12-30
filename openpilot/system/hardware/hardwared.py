@@ -14,7 +14,6 @@ from openpilot.cereal import log
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.common.utils import strip_deprecated_keys
 from openpilot.common.filter_simple import FirstOrderFilter
-from openpilot.sunnypilot.common.ignition import get_ignition_state
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_HW
 from openpilot.sunnypilot.system.eps_flash.page import eps_page_holds as eps_page_holds, offroad_page_holds
@@ -28,11 +27,11 @@ from openpilot.system.loggerd.config import get_available_percent
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.system.statsd import statlog
 from openpilot.system.hardware.power_monitoring import PowerMonitoring
-from openpilot.sunnypilot.system.hardware.hardwared_ext import HardwaredExt
+from openpilot.sunnypilot.system.hardware.hardwared_ext import HardwaredExt, is_engaged
 from openpilot.system.hardware.fan_controller import FanController
 from openpilot.system.hardware.chestnut.monitoring import chestnut_state_thread
 from openpilot.system.hardware.chestnut.status import ChestnutStatus
-from openpilot.common.version import terms_version, training_version, get_build_metadata, terms_version_sp
+from openpilot.common.version import terms_version, training_version, get_build_metadata, terms_version_sp, training_version_sp
 
 ThermalStatus = log.DeviceState.ThermalStatus
 NetworkType = log.DeviceState.NetworkType
@@ -204,7 +203,8 @@ def hw_state_thread(end_event, hw_queue):
 def hardware_thread(end_event, hw_queue) -> None:
   system_stats = LinuxSystemStats() if sys.platform == "linux" else None
   pm = messaging.PubMaster(['deviceState'])
-  sm = messaging.SubMaster(["peripheralState", "gpsLocationExternal", "selfdriveState", "pandaStates", "chestnutState"], poll="pandaStates")
+  sm = messaging.SubMaster(["peripheralState", "gpsLocationExternal", "selfdriveState", "pandaStates", "chestnutState", "selfdriveStateSP"],
+                           poll="pandaStates")
 
   count = 0
 
@@ -279,7 +279,7 @@ def hardware_thread(end_event, hw_queue) -> None:
     if sm.updated['pandaStates'] and len(pandaStates) > 0:
 
       # Set ignition based on any panda connected
-      onroad_conditions["ignition"] = get_ignition_state(pandaStates)
+      onroad_conditions["ignition"] = any(ps.ignitionLine or ps.ignitionCan for ps in pandaStates if ps.pandaType != log.PandaState.PandaType.unknown)
 
       pandaState = pandaStates[0]
 
@@ -373,6 +373,7 @@ def hardware_thread(end_event, hw_queue) -> None:
     # with 2% left, we killall, otherwise the phone will take a long time to boot
     startup_conditions["free_space"] = msg.deviceState.freeSpacePercent > 2
     startup_conditions["completed_training"] = params.get("CompletedTrainingVersion") == training_version
+    startup_conditions["completed_training_sp"] = params.get("CompletedTrainingVersionSP") == training_version_sp
     startup_conditions["not_driver_view"] = not params.get_bool("IsDriverViewEnabled")
 
     # must be at an engageable thermal band to go onroad
@@ -411,12 +412,12 @@ def hardware_thread(end_event, hw_queue) -> None:
       params.put_bool("IsEngaged", False, block=True)
       engaged_prev = False
 
-    if sm.updated['selfdriveState']:
-      engaged = sm['selfdriveState'].enabled
-      if engaged != engaged_prev:
-        params.put_bool("IsEngaged", engaged, block=True)
-        engaged_prev = engaged
+    engaged = is_engaged(sm)
+    if engaged != engaged_prev:
+      params.put_bool("IsEngaged", engaged, block=True)
+      engaged_prev = engaged
 
+    if sm.updated['selfdriveState']:
       try:
         with open('/dev/kmsg', 'w') as kmsg:
           kmsg.write(f"<3>[hardware] engaged: {engaged}\n")

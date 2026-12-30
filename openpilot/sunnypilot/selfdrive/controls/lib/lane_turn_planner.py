@@ -10,8 +10,9 @@ The model takes a turn desire as a pulse and turns at the next opening it sees, 
 the moment the blinker is on under the speed limit can take an opening before the one meant. The
 blinker only arms the turn here. The pulse is timed by the model's own forecast of that turn
 (modelV2.meta.desirePrediction, 2 s ahead), which rises on the approach with no desire sent, or
-by the car waiting at the head of a queue. Once the car has turned, the turn is done and nothing
-more is sent until the blinker goes off.
+by the car waiting at the head of a queue. Once the car has turned, the turn is done: the desire
+is held for the rest of it, so nothing else steers the turn, and no pulse is sent again until
+the blinker goes off.
 
 The forecast is one distribution over the desires, so a lane change or a pull to the side reads
 as a lane change there and holds the turn forecast down: no separate lane change test is needed.
@@ -25,7 +26,8 @@ Over the owner's drives with the desire off (big models, 336 turns, 51 blinkers 
 that were no turn), against a pulse sent on arming: first pulse more than 15 m before the turn
 17% against 34%, pulses on a blinker that was no turn 21 against 51, no pulse by the start of
 the turn 5% against 1% (half of those within 0.4 s of it). Some small models forecast late or
-not at all, so the planner is only a log for now: DesireHelper still sends the pulse on arming.
+not at all, so the planner sends the desire only with the big model running
+(LaneTurnController.live); on a small model it is a log and the pulse is sent on arming.
 """
 import math
 
@@ -75,6 +77,12 @@ class LaneTurnPlanner:
   @property
   def direction(self):
     return TurnDirection.none if self.state == State.off else self.side
+
+  def sending(self, sent: bool) -> bool:
+    """Whether the desire is sent, given that it was the frame before: from the fire, and past a
+    turn that is done it may go on but never start again, as nothing is left to turn into but
+    the next opening."""
+    return self.state == State.fired or (self.state == State.done and sent)
 
   def _new_blinker(self, side) -> None:
     self.side = side  # the one blinker that is on

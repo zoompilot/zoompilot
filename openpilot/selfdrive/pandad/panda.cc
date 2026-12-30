@@ -83,14 +83,6 @@ std::string Panda::get_race_telemetry() {
   return ret;
 }
 
-// zoompilot: the race's calibration overrides (panda board/drivers/race_probe.h, requests 0xaa and 0xab): fire
-// delay_us after the sender's frame, with the bus hold as the slot says or off. The panda takes them only in a
-// safety mode whose slot allows probing (Mazda's RACE_PROBE param), and forgets them when the mode is set.
-void Panda::set_race_probe(uint16_t delay_us, bool hold_off) {
-  handle->control_write(0xaa, delay_us, 0);
-  handle->control_write(0xab, hold_off ? 1 : 0, 0);
-}
-
 // zoompilot: the receiver's read of the raced frame as an earlier drive measured it (panda board/drivers/race_cal.h,
 // request 0xad): us after the beacon's start, then the kind (RACE_READ_*) under the half-width / 8. The panda forgets
 // it when the mode is set, and ignores it in a mode with no race.

@@ -41,6 +41,7 @@ def _read_sp(cache_bytes):
   with log.Event.from_bytes(cache_bytes) as evt:
     sp = getattr(evt, LIVE_TORQUE_PARAMETERS_SP_SERVICE)
     return (list(sp.speedBinLatAccelFactors), list(sp.speedBinFrictions),
+            [np.frombuffer(packed, "<f4").reshape(-1, 2).tolist() for packed in sp.speedBinPointsPacked] or
             [[list(p) for p in bin_points] for bin_points in sp.speedBinPoints])
 
 
@@ -350,19 +351,22 @@ class TestCacheRestoreGolden:
   pinned through _restore_ext_cache above."""
 
   @staticmethod
-  def _healthy_cache(CP, decay=173.25):
+  def _healthy_cache(CP, decay=173.25, packed=False):
     """The two blobs torqued itself would write for this CP: upstream's cache, and the fork
     cache with matching centers, finite values inside the per-bin sanity bounds and three
-    points per bin. Returns (cache, cache_sp, seed_est)."""
+    points per bin, packed or as the lists of a cache from before 2026-12-26. Returns
+    (cache, cache_sp, seed_est)."""
     seed_est = TorqueEstimator(CP)
     n_bins = len(seed_est.speed_bin_bounds)
     lafs, frictions = in_bounds_values(seed_est)
     points = [[[0.11 + 0.01 * i, 0.3 + 0.02 * i]] * 3 for i in range(n_bins)]
     cache = make_cache(decay=decay, global_laf=CP.lateralTuning.torque.latAccelFactor,
                        global_friction=CP.lateralTuning.torque.friction).to_bytes()
-    cache_sp = make_cache_sp(seed_est.speed_bin_centers, lafs, frictions, points=points,
-                             seed_version=seed_est.speed_dep_seed_version).to_bytes()
-    return cache, cache_sp, seed_est
+    cache_sp = make_cache_sp(seed_est.speed_bin_centers, lafs, frictions, points=None if packed else points,
+                             seed_version=seed_est.speed_dep_seed_version)
+    if packed:
+      getattr(cache_sp, LIVE_TORQUE_PARAMETERS_SP_SERVICE).speedBinPointsPacked = [np.array(p, "<f4").tobytes() for p in points]
+    return cache, cache_sp.to_bytes(), seed_est
 
   @staticmethod
   def _restore_from(fake, CP, cache, cache_sp, prev_route=None):
@@ -370,9 +374,10 @@ class TestCacheRestoreGolden:
                         LIVE_TORQUE_PARAMETERS_SP_KEY: cache_sp})
     return TorqueEstimator(CP)
 
-  def test_valid_cache_restores_values_bit_identical(self, fake_params):
+  @pytest.mark.parametrize("packed", [False, True])
+  def test_valid_cache_restores_values_bit_identical(self, fake_params, packed):
     CP = make_cp()
-    cache, cache_sp, _ = self._healthy_cache(CP)
+    cache, cache_sp, _ = self._healthy_cache(CP, packed=packed)
     est = self._restore_from(fake_params, CP, cache, cache_sp)
 
     # expected values are what the wire carries (Float32), read back through the same reader
@@ -441,7 +446,7 @@ class TestRestoreAcrossBoots:
 
     with log.Event.from_bytes(cache_sp) as evt:
       sp = evt.as_builder()
-      getattr(sp, LIVE_TORQUE_PARAMETERS_SP_SERVICE).speedBinPoints = []
+      getattr(sp, LIVE_TORQUE_PARAMETERS_SP_SERVICE).speedBinPointsPacked = []
       cache_sp = sp.to_bytes()
 
     for _ in range(2):
@@ -467,11 +472,11 @@ class TestPointsCacheWrite:
     est._pm = FakePubMaster()
     self._two_points(est)
     est.get_msg(with_points=False)
-    assert len(est._pm.last().speedBinPoints) == 0
+    assert len(est._pm.last().speedBinPoints) == len(est._pm.last().speedBinPointsPacked) == 0
     assert LIVE_TORQUE_PARAMETERS_SP_KEY not in fake_params.values
     est.frame += 1
     est.get_msg(with_points=True)
-    assert len(est._pm.last().speedBinPoints) == 0
+    assert len(est._pm.last().speedBinPoints) == len(est._pm.last().speedBinPointsPacked) == 0
     assert LIVE_TORQUE_PARAMETERS_SP_KEY in fake_params.values
 
   def test_cache_write_persists_fork_key(self, fake_params):
@@ -486,9 +491,21 @@ class TestPointsCacheWrite:
       assert sp.seedVersion == est.speed_dep_seed_version == seed_version_of(est.CP.carFingerprint)
       assert list(sp.speedBinCenters) == pytest.approx(est.speed_bin_centers)
       assert len(sp.speedBinLatAccelFactors) == len(bounds)
-      assert len(sp.speedBinPoints) == len(bounds)
+      assert len(sp.speedBinPoints) == 0 and len(sp.speedBinPointsPacked) == len(bounds)
       assert list(sp.speedBinDecays) == pytest.approx(est.speed_bin_decays)
-      assert sum(len(bin_pts) for bin_pts in sp.speedBinPoints) >= 2
+      assert sum(len(packed) // 8 for packed in sp.speedBinPointsPacked) >= 2
+
+  @pytest.mark.parametrize("packed", [b"\0" * 12, np.array([0.1, np.nan], "<f4").tobytes()], ids=["half a point", "nan"])
+  def test_bad_packed_points_leave_the_values_restored(self, fake_params, packed):
+    CP = make_cp()
+    est = TorqueEstimator(CP)
+    lafs, frictions = in_bounds_values(est)
+    evt = make_cache_sp(est.speed_bin_centers, lafs, frictions, learned=[True] * len(lafs))
+    cache_sp = getattr(evt, LIVE_TORQUE_PARAMETERS_SP_SERVICE)
+    cache_sp.speedBinPointsPacked = [packed] * len(lafs)
+    est._restore_ext_cache(_cache(), CP, cache_sp)
+    assert [f['latAccelFactor'].x for f in est.speed_bin_filtered] == pytest.approx(lafs)
+    assert all(len(b) == 0 for b in est.speed_bin_points)
 
   def test_written_points_round_trip_into_a_fresh_estimator(self, fake_params):
     CP = make_cp()

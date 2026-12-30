@@ -144,7 +144,7 @@ correlated request/result pair (`StockEcuHandBackRequest` `{id}`, `StockEcuHandB
 toggles) and `OffroadModeRequested` (forced offroad), manager holds `DoReboot` / `DoShutdown` / `DoUninstall`; a second consumer joins an
 open request. Forced offroad proceeds only on restored or notNeeded and stays open on failed
 (neutral replacement traffic continues, a late recovery completes it, the exit button withdraws
-it); every other stop proceeds on any answer; either proceeds after 15 s with no answer at all. `OffroadMode` is written by hardwared alone, because pandad reads it and drops the panda's
+it); every other stop proceeds on any answer; either proceeds after 15 s disengaged with no answer at all. `OffroadMode` is written by hardwared alone, because pandad reads it and drops the panda's
 ignition within 100 ms; remote writes are blocked and the sunnylink toggle is bound to the
 request param. These stops are served moving or not, since they happen either way: route 0000020c
 handed the radar back at 117.7 km/h in 0.63 s (request 569.566, `06 50 01` 569.572, stock
@@ -1021,7 +1021,8 @@ publishes it as `cruiseState.speedCluster`.
 
 `create_alert_command` passes the camera's own CAM_LANEINFO state through untouched, the way
 Toyota's `create_ui_command` preserves every stock signal it does not own; letting the packer zero
-ERR_BIT hid camera-asserted error state from the car. The TJA mode fields are the exception:
+ERR_BIT hid camera-asserted error state from the car, and forwarding only that bit of FAULT_CLASS
+turned "can't see" into a vehicle fault. The TJA mode fields are the exception:
 under openpilot the camera's own TJA/CTS state machine churns against steering it did not
 command (TJA_TRANSITION toggled 442 times in 22 min on route 0000010b) and relaying that flapped
 the dash lane indicators, so those two stay zeroed.

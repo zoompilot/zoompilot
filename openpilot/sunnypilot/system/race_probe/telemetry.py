@@ -19,8 +19,8 @@ BASE_FIELDS = ("seq", "fires", "holds", "hold_hits", "hold_misses", "sender_star
 READ = struct.Struct("<II4BIIHBB")
 READ_FIELDS = ("read_moves", "read_phase", "cal_state", "cal_source", "cal_why", "cal_tries", "cal_lo", "cal_width",
                "cal_steps", "cal_lag", "cal_seen")
-RHYTHM = struct.Struct("<BBH")   # appended once more: a firmware that measures at every stop
-RHYTHM_FIELDS = ("cal_renew", "cal_runs", "cal_pad")
+RHYTHM = struct.Struct("<BBH")   # appended once more: a firmware that measures at every stop. read_over was padding: 0 on an older one
+RHYTHM_FIELDS = ("cal_renew", "cal_runs", "read_over")
 DRIVE = struct.Struct("<IIHHHHHHHH")   # and once more: what the drive did, since the panda took the race up
 DRIVE_FIELDS = ("echo_frames", "echo_stale", "hold_slips", "sender_early", "sender_jitter", "gap_max", "hold_cut",
                 "hold_lead", "hold_span_max", "hold_far")
@@ -33,8 +33,13 @@ GAP_FIELDS = ("gap_free", "gap_1ms", "gap_2ms", "gap_over")
 ANSWER_FIELDS = ("cal_answer", "cal_pending")
 SHADOW = struct.Struct("<IIHHHH")   # and once more: the dash lead's copy, and how long behind the radar's CRZ_CTRL it left the bus (race_shadow.h)
 SHADOW_FIELDS = ("shadow_sent", "shadow_us", "shadow_1ms", "shadow_2ms", "shadow_max", "shadow_lost")
+OPEN = struct.Struct("<B")   # and once more: whether the bus is open behind 0xFD (0x80), and the open cycles in the last 100 (race_open.h)
+OPEN_FIELDS = ("bus_open",)
+FEW = struct.Struct("<II")   # and once more: holds left out and echoes behind ours, where a hold waits for a missed frame (slot hold_every)
+FEW_FIELDS = ("hold_spared", "echo_behind")
 PARTS = ((BASE, BASE_FIELDS), (READ, READ_FIELDS), (RHYTHM, RHYTHM_FIELDS), (DRIVE, DRIVE_FIELDS), (GUARD, GUARD_FIELDS),
-         (KEEP, KEEP_FIELDS), (MORE, GAP_FIELDS + ANSWER_FIELDS), (SHADOW, SHADOW_FIELDS))
+         (KEEP, KEEP_FIELDS), (MORE, GAP_FIELDS + ANSWER_FIELDS), (SHADOW, SHADOW_FIELDS), (OPEN, OPEN_FIELDS),
+         (FEW, FEW_FIELDS))
 
 CAL_NEEDED, CAL_SWEEP, CAL_DONE, CAL_FAILED = 1, 2, 3, 4      # RACE_CAL_*: the measurement
 SRC_NONE, SRC_MEASURED, SRC_SEED, SRC_ECHO = 0, 1, 2, 3       # RACE_CAL_SRC_*: who placed the read in use

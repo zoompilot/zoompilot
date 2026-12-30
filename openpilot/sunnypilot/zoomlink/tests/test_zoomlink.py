@@ -289,31 +289,84 @@ def test_a_race_drive_reports_its_distance_and_faults_on_its_own(roots):
   assert not drive_summary.step(10)
 
 
+def drop_rlog(seg_dir, t0, drop_at, fcw=0, button=False, holds_per_s=50, until=None):
+  """2 s of the bus and the panda's telemetry either side of cruise's availability falling at drop_at s: the radar's
+  CRZ_CTRL with this FCW_ALARM from there on, MRCC's main button held for the 0.1 s before it. until: cut off there."""
+  from openpilot.cereal import messaging
+  from openpilot.sunnypilot.system.race_probe import telemetry
+  from openpilot.sunnypilot.zoomlink import race_snapshot
+  msgs = []
+  for i in range(-100, 100):
+    s = drop_at + i * 0.02
+    if until is not None and s > until:
+      break
+    m = messaging.new_message("can", 2)
+    pressed = button and -5 <= i < 0
+    frames = [(race_snapshot.CRZ_CTRL, bytes([0, 0, 2 if i < 0 else 0, 0, 0, 0, fcw if i >= 0 else 0, 0])),
+              (race_snapshot.CRZ_BTNS, bytes([0, 0x61 if pressed else 0x01, 0xFF, 0, 0, 0, 0, 0]))]
+    for c, (addr, dat) in zip(m.can, frames, strict=True):
+      c.src, c.address, c.dat = 0, addr, dat
+    raw = messaging.new_message(None)
+    holds = round((i + 100) * 0.02 * holds_per_s)
+    raw.customReservedRawData0 = telemetry.MAGIC + telemetry.BASE.pack(0, 0, holds, *([0] * 16), 0, 0, 0, 0)
+    t = t0 + round(s * 1e9)
+    msgs += [(t, m), (t, raw)]
+  write_qlog(seg_dir, msgs, name=drives.LOG_FILE)
+
+
+def radar_drop(i):
+  """The radar's at 2.0 s: available goes first, back at 3.5 s, no pedal. The driver's at 6.0 s: a brake, available falling after it."""
+  if i < 20:
+    return True, True, False
+  if i < 40:
+    return i < 23, i >= 35, False
+  if i < 60:
+    return True, True, False
+  return False, i < 62, 60 <= i < 65
+
+
 def test_the_radar_ending_cruise_counts_as_a_race_fault(roots):
-  # Route ff7df7d6f9c3403b/00000043: cruise still on, the radar drops CRZ_AVAILABLE, no pedal. A brake that ends
-  # cruise, and the availability falling after it, is the driver's.
+  # Route ff7df7d6f9c3403b/00000043: cruise still on, the radar drops CRZ_AVAILABLE with FCW_ALARM 6, no pedal, the panda
+  # holding the bus every cycle.
   from openpilot.sunnypilot.zoomlink import drive_summary
   route = "00000030--abcdef0123"
   segment(roots, route, 0)
-
-  def cruise(i):
-    if i < 20:
-      return True, True, False
-    if i < 40:
-      return i < 23, i < 20 or i >= 35, False   # the radar's: available goes first, at 2.0 s, back at 3.5 s
-    if i < 60:
-      return True, True, False
-    return False, i < 62, 60 <= i < 65          # the driver's: braking at 6.0 s
-  race_qlog(roots / f"{route}--0", 10**12, cruise=cruise)
+  race_qlog(roots / f"{route}--0", 10**12, cruise=radar_drop)
+  drop_rlog(roots / f"{route}--0", 10**12, 1.95, fcw=6)   # the qlog's carState shows it up to 0.1 s late
   assert drive_summary.step(10)
   s = drive_summary.load(route)
-  assert s["radar_ended"] == 1 and s["faults"] == {"accFaulted": 1}
+  assert s["radar_ended"] == 1 and s["faults"] == {"accFaulted": 1} and "cruise_drops_unread" not in s
   assert drive_summary.text(s) == "2 faults"
   [rep] = reports("race")
   body = rep["body"]
   assert body["race_faults"] == 2 and body["radar_ended"] == 1
   assert body["faults"] == {"accFaulted": 1, "radarEndedCruise": 1}
   assert body["fault_times"] == [["radarEndedCruise", 2.0], ["accFaulted", 8.0]]
+  [snap] = [n for n in body["snapshots"] if n["cause"] == "radarEndedCruise"]
+  assert snap["t"] == 2.0 and snap["holds_1s"] == 50 and snap["fcw_6"] and not snap["main_button"]
+
+
+@pytest.mark.parametrize("rlog", [{"button": True}, {}, {"until": 1.0}, None])
+def test_a_cruise_drop_the_radar_did_not_make_is_no_race_fault(roots, rlog):
+  # MRCC's main button drops CRZ_AVAILABLE as the radar does, without FCW_ALARM 6 (route 746d/00000150). Nor is one
+  # without the alarm or the button, and one the rlog doesn't show is counted apart.
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "00000031--abcdef0123"
+  segment(roots, route, 0)
+  race_qlog(roots / f"{route}--0", 10**12, cruise=radar_drop)
+  rlog_file = roots / f"{route}--0" / drives.LOG_FILE
+  if rlog is None:
+    rlog_file.unlink(missing_ok=True)
+  else:
+    drop_rlog(roots / f"{route}--0", 10**12, 1.95, **rlog)
+  assert drive_summary.step(10)
+  s = drive_summary.load(route)
+  unread = rlog is None or "until" in rlog
+  assert "radar_ended" not in s and s.get("cruise_drops_unread", 0) == unread
+  assert drive_summary.text(s) == "1 fault"
+  [rep] = reports("race")
+  assert rep["body"]["race_faults"] == 1 and rep["body"]["faults"] == {"accFaulted": 1}
+  assert rep["body"].get("cruise_drops_unread", 0) == unread
 
 
 @pytest.fixture
@@ -364,7 +417,10 @@ def test_a_race_fault_snapshot_reads_the_rlog_around_it(roots, monkeypatch):
     sp = messaging.new_message("carStateSP")
     sp.carStateSP.zoompilot.raceLost = "frozen" if i >= 0 else "none"
     raw = messaging.new_message(None)
-    raw.customReservedRawData0 = telemetry.MAGIC + telemetry.BASE.pack(*([i + 60] * 19), 0, 0, 0, 0)
+    base = telemetry.MAGIC + telemetry.BASE.pack(*([i + 60] * 19), 0, 0, 0, 0)
+    # the first 60 from a firmware from before most of it, the rest with the newest byte, the bus open behind 0xFD
+    more = b"\0" * sum(part.size for part, _ in telemetry.PARTS[1:-2]) + telemetry.OPEN.pack(0x80 | 7)
+    raw.customReservedRawData0 = base if i < 0 else base + more
     msgs += [(t, m), (t, sp), (t, raw)]
   dat = b""
   for t, m in msgs:
@@ -379,6 +435,7 @@ def test_a_race_fault_snapshot_reads_the_rlog_around_it(roots, monkeypatch):
   assert snap["echo"] == {"ours": 60, "radar": 0, "stale": 20} and snap["first_stale"] == 0.0
   assert snap["order"] == {"higher": 0, "lower": 20}
   assert len(snap["rct"]["t"]) == 80 and snap["rct"]["cal_state"][0] is None
+  assert snap["rct"]["bus_open"] == [None] * 60 + [0x80 | 7] * 20
   assert "_race_faults" not in drive_summary.load(route)
 
 
@@ -481,6 +538,139 @@ def test_a_trim_that_never_learned_has_no_convergence():
   assert a.summary()["trim_converge_s"] == 0.
 
 
+def test_angle_measurement_statistics():
+  """Item M (V5.3 with EN_M): per-drive statistics over the carStateSP samples that had a measurement page."""
+  from openpilot.sunnypilot.zoomlink.angle_report import Angle
+  from openpilot.sunnypilot.zoomlink.feature import Drive
+  a = Angle(Drive())
+  assert a.summary()["meas"] is None
+  # (offset, conf, lag, abs_ok_b, fine_bad)
+  for sample in ((-400, 900, 3, 1, 0), (-400, 900, 3, 1, 0), (-384, 700, -128, 0, 0), (-416, 800, -5, 1, 2), (-400, 800, 8, 1, 0)):
+    a._meas(*sample)
+  m = a.summary()["meas"]
+  assert m == {"coarse_fine_deg": [-0.5, 0.3125, -0.5], "coarse_offset_deg": [-26.0, -24.0, -25.0], "conf_min": 700,
+               "abs_ok_share": 0.8, "fine_bad_share": 0.2, "lag16": [-5, 3, 8], "sas_invalid_share": 0.2,
+               "pass_timer_max_us": None, "pass_timer_p99_us": None}
+  # only invalid lag samples: no lag statistics, the rest as before
+  a = Angle(Drive())
+  a._meas(0, 0, -128, 0, 0)
+  m = a.summary()["meas"]
+  assert m["lag16"] is None and m["coarse_fine_deg"] is None and m["sas_invalid_share"] == 1.0 and m["conf_min"] == 0
+
+
+def test_angle_pass_timer_statistics():
+  """rc4's pass timer: max and 99th percentile (nearest rank) over the samples with one, in us; passTimer 0 is none."""
+  from openpilot.sunnypilot.zoomlink.angle_report import Angle
+  from openpilot.sunnypilot.zoomlink.feature import Drive
+  a = Angle(Drive())
+  for i in range(200):
+    a._meas(0, 0, 0, 0, 0, 0 if i < 10 else 1500 + (i % 3) if i < 199 else 5200 + i)   # 190 samples, one 5399
+  m = a.summary()["meas"]
+  assert (m["pass_timer_max_us"], m["pass_timer_p99_us"]) == (round(5399 * 0.8, 1), 1201.6)
+  a._meas(0, 0, 0, 0, 0, 0)
+  assert a.pass_timer_us() == (round(5399 * 0.8, 1), 1201.6)
+  b = Angle(Drive())
+  b._meas(0, 0, 0, 0, 0)
+  assert b.pass_timer_us() == (None, None) and b.summary()["meas"]["pass_timer_max_us"] is None
+
+
+def test_an_angle_drive_reports_its_measurements(roots):
+  """A V5.3 drive whose EPS sends item M's pages from 1 s in: the report carries meas; samples before the first page
+  (hasMeasurement false) count for nothing."""
+  from opendbc.car.mazda.values import MazdaFlags
+  from openpilot.cereal import messaging
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  from openpilot.sunnypilot.zoomlink.angle_report import Angle
+  assert Angle.VERSION == 4
+  route = "00000037--abcdef0123"
+  segment(roots, route, 0)
+  t0 = 10**12
+  m = messaging.new_message("carParams")
+  m.carParams.brand = "mazda"
+  m.carParams.flags = int(MazdaFlags.ANGLE_EPS)
+  msgs = [(t0, m)]
+  for i in range(50):
+    t = t0 + i * 100_000_000
+    cs = messaging.new_message("carState")
+    cs.carState.vEgo = 20.
+    sp = messaging.new_message("carStateSP")
+    eps = sp.carStateSP.zoompilot.angleEps
+    eps.firmwareBuild, eps.firmwareCalId = 0x15, 0xDEAD
+    if i >= 10:
+      eps.hasMeasurement = True
+      eps.coarseOffset, eps.coarseConf, eps.lagSample = -400 + (i >= 30) * 16, 500 + i, (i % 5) - 2
+      eps.absOkB, eps.fineBad = 1, int(i >= 40)
+      eps.passTimer = 0 if i < 12 else 6000 if i == 45 else 2000   # rc4: none before the first PASS page; one 4.8 ms pass
+    msgs += [(t, cs), (t, sp)]
+  write_qlog(roots / f"{route}--0", msgs)
+  assert drive_summary.step(10)
+  s = drive_summary.load(route)
+  want = {"coarse_fine_deg": [-0.125, 0.125, -0.125], "coarse_offset_deg": [-25.0, -24.0, -24.0], "conf_min": 510,
+          "abs_ok_share": 1.0, "fine_bad_share": 0.25, "lag16": [-2, 0, 2], "sas_invalid_share": 0.0,
+          "pass_timer_max_us": 4800.0, "pass_timer_p99_us": 4800.0}   # 38 samples: the 99th is the largest
+  assert s["meas"] == want
+  [rep] = reports("angle")
+  assert rep["body"]["meas"] == want
+
+
+def test_an_angle_drive_without_v6_fields():
+  """A drive before V6 (or before the EPS sent any of it): the four V6 keys are None."""
+  from openpilot.sunnypilot.zoomlink.angle_report import Angle
+  from openpilot.sunnypilot.zoomlink.feature import Drive
+  s = Angle(Drive()).summary()
+  assert (s["pass_timer_peak_us"], s["eps_limit"], s["speed_check"], s["wheel_rate"]) == (None, None, None, None)
+
+
+def test_an_angle_drive_reports_v6_limits(roots):
+  """A V6 drive (build 0x16): LIMIT pages from 1 s in (RAISED from 2 s, a ZONE burst, set 5 then 8), the EPS speed check
+  on every sample from 0.5 s, two wheel-rate excursions, a pass-timer peak only the ignition max carries. The report has
+  the carstate's counts (the largest), the shares over the samples with a page, and the ranges."""
+  from opendbc.car.mazda.values import MazdaFlags
+  from openpilot.cereal import messaging
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "00000038--abcdef0123"
+  segment(roots, route, 0)
+  t0 = 10**12
+  m = messaging.new_message("carParams")
+  m.carParams.brand = "mazda"
+  m.carParams.flags = int(MazdaFlags.ANGLE_EPS)
+  msgs = [(t0, m)]
+  for i in range(50):
+    t = t0 + i * 100_000_000
+    cs = messaging.new_message("carState")
+    cs.carState.vEgo = 20.
+    sp = messaging.new_message("carStateSP")
+    eps = sp.carStateSP.zoompilot.angleEps
+    eps.firmwareBuild, eps.firmwareCalId = 0x16, 0x6222
+    eps.passTimerMax = 0 if i < 5 else 3000 if i < 20 else 5100
+    if i >= 10:
+      eps.hasLimit = True
+      eps.limitSetId = 5 if i < 40 else 8
+      eps.limitEnvK = 512 if i < 30 else 128
+      eps.limitFlags = (0x01 if i >= 20 else 0) | 0x02 | (0x04 | 0x20 if 30 <= i < 33 else 0)
+      eps.limitPages, eps.zonePages, eps.flagPagesHandsOff = 2 * (i - 9), min(max(i - 29, 0), 3), min(max(i - 29, 0), 1)
+      eps.appliedLimit, eps.appliedSlew = (1951, 1414) if i >= 20 else (1250, 909)
+    if i >= 5:
+      eps.hasSpeedCheck = True
+      eps.epsSpeedDiff, eps.epsSpeedDiffMax = (0.5 if i % 2 else -1.0), 1.5
+    eps.wheelRateExcursions, eps.wheelRateExcursionsHandsOff = (0 if i < 25 else 1 if i < 35 else 2), 0
+    eps.wheelRateRatioMax = 0. if i < 3 else 0.8 if i < 25 else 1.42
+    eps.wheelRateStopExcursionsHandsOff = 0 if i < 30 else 1
+    eps.ceilingOverFrames, eps.ceilingOverMax = (0, 0) if i < 40 else (i - 39, 2)
+    msgs += [(t, cs), (t, sp)]
+  write_qlog(roots / f"{route}--0", msgs)
+  assert drive_summary.step(10)
+  s = drive_summary.load(route)
+  want_limit = {"pages": 80, "zone_pages": 3, "twin_pages": 0, "rate_pages": 0, "flag_pages_hands_off": 1, "set_ids": [5, 8],
+                "env_k": [128, 512], "rel_x_max": 2, "raised_share": 0.75, "c6_ok_share": 1.0,
+                "applied_limit_u": [1250, 1951], "applied_slew": [909, 1414], "ceiling_over": {"frames": 10, "max_steps": 2}}
+  want = {"pass_timer_peak_us": 4080.0, "eps_limit": want_limit, "speed_check": {"diff_kph": [-1.0, 0.5, 0.5], "abs_max_kph": 1.5},
+          "wheel_rate": {"excursions": 2, "hands_off": 0, "ratio_max": 1.42, "stop_hands_off": 1}}
+  assert {k: s[k] for k in want} == want
+  [rep] = reports("angle")
+  assert {k: rep["body"][k] for k in want} == want
+
+
 def test_a_feature_version_rise_rereads_only_the_drives_it_claims(roots, mazda_features):
   """Summaries from before versions: angle and lateral are new, so each drive's first qlog is read up to carParams.
   A Toyota is claimed by neither and keeps its counts; the Mazda is reread for lateral and, since race 2 counts the
@@ -536,6 +726,70 @@ def test_a_lateral_drive_reports_steering_against_its_limits(roots):
                               "flags": ["alert", "pressed", "sat"], "tq": 150, "end": "driver"}]
   [rep] = reports("lateral")
   assert rep["body"]["episode_count"] == 1 and rep["body"]["lat_m"] == 118 and rep["body"]["cells"] == lat["cells"]
+
+
+def camera_qlog(seg_dir, seconds, camera, lat_active=lambda t: True, angle=False):
+  """A Mazda at 5 m/s with its messages at the qlog's 10 Hz. camera(t): the camera's (fault class, view flag)."""
+  from openpilot.cereal import messaging
+  t0 = 10**12
+  cp = messaging.new_message("carParams")
+  cp.carParams.brand = "mazda"
+  if angle:
+    from opendbc.car.mazda.values import MazdaFlags
+    cp.carParams.steerControlType, cp.carParams.flags = "angle", int(MazdaFlags.ANGLE_EPS)
+  msgs = [(t0, cp)]
+  for i in range(seconds * 10):
+    t = t0 + i * 100_000_000
+    cc = messaging.new_message("carControl")
+    cc.carControl.latActive = lat_active(i / 10)
+    cs = messaging.new_message("carState")
+    cs.carState.vEgo = 5.
+    sp = messaging.new_message("carStateSP")
+    sp.carStateSP.zoompilot.cameraFaultClass, sp.carStateSP.zoompilot.cameraViewMonitor = camera(i / 10)
+    msgs += [(t, cc), (t, cs), (t, sp), (t, messaging.new_message("controlsState"))]
+  write_qlog(seg_dir, msgs)
+
+
+@pytest.mark.parametrize("angle", [False, True])
+def test_a_lateral_drive_lists_the_camera_faults(roots, angle):
+  """Can't see (5) for 10 s, 31 s into the view flag; sun (3) that turns into an internal fault (4) with openpilot
+  not steering; and that one still there at the end of the drive."""
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "00000037--abcdef0123"
+  segment(roots, route, 0)
+  camera_qlog(roots / f"{route}--0", 70, lambda t: (5 if 41 <= t < 51 else 3 if 60 <= t < 62 else 4 if t >= 62 else 0, 10 <= t < 51),
+              lat_active=lambda t: t < 60, angle=angle)
+  assert drive_summary.step(10)
+  want = [{"t": 41.0, "class": 5, "dur": 10.0, "kph": 18, "lat": True, "view_s": 31.0},
+          {"t": 60.0, "class": 3, "dur": 2.0, "kph": 18, "lat": False, "view_s": 0.0},
+          {"t": 62.0, "class": 4, "dur": None, "kph": 18, "lat": False, "view_s": 0.0}]
+  [rep] = reports("lateral")
+  for lat in (drive_summary.load(route)["lateral"], rep["body"]):
+    assert lat["camera_faults"] == want and lat["camera_fault_counts"] == {"3": 1, "4": 1, "5": 1}
+  assert not rep["body"]["episodes"]
+
+
+def test_a_drive_without_camera_faults_adds_nothing_to_its_report(roots):
+  """The view flag alone, on at every start, is no fault."""
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  route = "00000038--abcdef0123"
+  segment(roots, route, 0)
+  camera_qlog(roots / f"{route}--0", 5, lambda t: (0, t < 2))
+  assert drive_summary.step(10)
+  [rep] = reports("lateral")
+  assert not [k for k in rep["body"] if k.startswith("camera")]
+
+
+def test_the_camera_fault_list_is_capped_and_the_counts_are_not(roots, monkeypatch):
+  from openpilot.sunnypilot.zoomlink import drive_summary
+  monkeypatch.setattr(drive_summary.lateral_report, "MAX_EPISODES", 2)
+  route = "00000039--abcdef0123"
+  segment(roots, route, 0)
+  camera_qlog(roots / f"{route}--0", 8, lambda t: (3 if int(t) % 2 else 0, False))
+  assert drive_summary.step(10)
+  [rep] = reports("lateral")
+  assert [(f["t"], f["dur"]) for f in rep["body"]["camera_faults"]] == [(1.0, 1.0), (3.0, 1.0)]
+  assert rep["body"]["camera_fault_counts"] == {"3": 4}
 
 
 def bookmark_qlog(seg_dir, t0, wall_s, bookmarks):

@@ -1,3 +1,4 @@
+import time
 import raylib_nb as rl
 from enum import IntEnum
 import openpilot.cereal.messaging as messaging
@@ -10,10 +11,14 @@ from openpilot.selfdrive.ui.onroad.augmented_road_view import AugmentedRoadView
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.selfdrive.ui.layouts.onboarding import OnboardingWindow
 from openpilot.selfdrive.ui.body.layouts.onroad import BodyLayout
+from openpilot.selfdrive.ui.onroad.cameraview import CameraView
+from openpilot.system.ui.sunnypilot.lib.application import MENU_FPS, MENU_IDLE
 
 if gui_app.sunnypilot_ui():
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.settings import SettingsLayoutSP as SettingsLayout
   from openpilot.selfdrive.ui.sunnypilot.layouts.home import HomeLayoutSP as HomeLayout
+
+from openpilot.sunnypilot.system.eps_flash.page import offroad_page_holds
 
 
 class MainState(IntEnum):
@@ -23,10 +28,19 @@ class MainState(IntEnum):
 
 
 class MainLayout(Widget):
+  paints_background = True  # zoompilot: _render clears the screen for the layouts that don't paint all of it
+
   def __init__(self):
     super().__init__()
 
     self._pm = messaging.PubMaster(['bookmarkButton', 'userBookmark'])
+
+    # zoompilot: the stock rate for the camera views, MENU_FPS for the rest while in use. Each widget is built at the rate it
+    # draws at, as its animations keep the time step they are made with
+    self._camera_fps = gui_app.target_fps
+    self._last_touch = time.monotonic()
+    onroad_layout = AugmentedRoadView()
+    gui_app.set_target_fps(MENU_FPS)
 
     self._sidebar = Sidebar()
     self._current_mode = MainState.HOME
@@ -39,7 +53,7 @@ class MainLayout(Widget):
     self._layouts: dict[MainState, Widget] = {
       MainState.HOME: self._home_layout,
       MainState.SETTINGS: self._settings_layout,
-      MainState.ONROAD: AugmentedRoadView(),
+      MainState.ONROAD: onroad_layout,
     }
 
     self._sidebar_rect = rl.Rectangle(0, 0, 0, 0)
@@ -49,14 +63,29 @@ class MainLayout(Widget):
     self._setup_callbacks()
 
     gui_app.push_widget(self)
+    gui_app.add_nav_stack_tick(self._update_fps)
 
     # Start onboarding if terms or training not completed, make sure to push after self
     self._onboarding_window = OnboardingWindow()
     if not self._onboarding_window.completed:
       gui_app.push_widget(self._onboarding_window)
 
+  def _update_fps(self):
+    # the cameras run at 20 Hz: a camera view gains nothing from more frames, and takes the most time to draw
+    top = gui_app.get_active_widget()
+    camera = isinstance(top, CameraView) or (top is self and self._current_mode == MainState.ONROAD)
+    # and a menu nobody touches stands still: more frames only draw the same picture again
+    if gui_app.mouse_events:
+      self._last_touch = time.monotonic()
+    idle = time.monotonic() - self._last_touch > MENU_IDLE
+    gui_app.set_target_fps(self._camera_fps if camera or idle else MENU_FPS)
+
   def _render(self, _):
     self._handle_onroad_transition()
+    # zoompilot: settings paint the whole screen themselves; clearing it first is a third of their drawing.
+    # decided here, as the transition above can change the layout
+    if not self._layouts[self._current_mode].paints_background:
+      rl.clear_background(rl.BLACK)
     self._render_main_content()
 
   def _setup_callbacks(self):
@@ -82,7 +111,9 @@ class MainLayout(Widget):
     if ui_state.started != self._prev_onroad:
       self._prev_onroad = ui_state.started
 
-      self._set_mode_for_state()
+      # zoompilot: the EPS page takes a parked car offroad itself; going home would close it
+      if ui_state.started or not offroad_page_holds(ui_state.params, time.monotonic()):
+        self._set_mode_for_state()
 
   def _set_mode_for_state(self):
     # Don't go onroad if body, home is onroad
@@ -104,6 +135,7 @@ class MainLayout(Widget):
     if layout != self._current_mode:
       self._layouts[self._current_mode].hide_event()
       self._current_mode = layout
+      self._update_fps()  # before show_event, which counts its timers in frames
       self._layouts[self._current_mode].show_event()
 
   def open_settings(self, panel_type: PanelType):

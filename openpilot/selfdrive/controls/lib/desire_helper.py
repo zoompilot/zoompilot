@@ -105,7 +105,7 @@ class DesireHelper:
     self.prev_one_blinker = one_blinker and lateral_active
 
     if self.lane_turn_direction != TurnDirection.none:
-      renew = self.lane_turn_controller.guard.renew(self.turn_repulse)
+      renew = self.lane_turn_controller.renew(self.turn_repulse)
       self.desire = log.Desire.none if renew else TURN_DESIRES[self.lane_turn_direction]
     else:
       self.desire = log.Desire.none

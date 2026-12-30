@@ -26,7 +26,7 @@ def test_card_controls_update_runs(platform, alpha_long):
     from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 
     params = Params()
-    params.put_bool("OpenpilotEnabledToggle", True)
+    params.put_bool("OpenpilotEnabledToggle", True, block=True)
     CarInterface = interfaces[platform]
     fingerprints = {bus: {} for bus in range(7)}
     CP = CarInterface.get_params(platform, fingerprints, [], alpha_long=alpha_long, is_release=False, docs=False)

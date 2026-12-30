@@ -10,7 +10,7 @@ from openpilot.common.params import ParamKeyFlag
 from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import HANDBACK_WAIT_T, REQUEST_KEY
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeClock, FakeParams, answer
 from openpilot.sunnypilot.system.hardware import hardwared_ext
-from openpilot.sunnypilot.system.hardware.hardwared_ext import ACCELERATOR_OFF_WAIT_T, HardwaredExt
+from openpilot.sunnypilot.system.hardware.hardwared_ext import ACCELERATOR_OFF_WAIT_T, HardwaredExt, is_engaged
 
 
 def _ext(**values):
@@ -23,6 +23,27 @@ def _ext(**values):
 
 def _device(chestnut=False):
   return SimpleNamespace(chestnutPresent=chestnut)
+
+
+class TestIsEngaged:
+  @staticmethod
+  def _engaged(op=False, mads=False, dead=()):
+    msgs = {"selfdriveState": SimpleNamespace(enabled=op), "selfdriveStateSP": SimpleNamespace(mads=SimpleNamespace(enabled=mads))}
+
+    class SM(dict):
+      alive = {s: s not in dead for s in msgs}
+    return is_engaged(SM(msgs))
+
+  def test_longitudinal_or_mads(self):
+    assert not self._engaged()
+    assert self._engaged(op=True) and self._engaged(mads=True) and self._engaged(op=True, mads=True)
+
+  def test_a_silent_message_engages_nothing(self):
+    assert not self._engaged(op=True, dead=("selfdriveState",))
+    assert not self._engaged(mads=True, dead=("selfdriveStateSP",))
+    # each on its own: one going quiet does not hide the other
+    assert self._engaged(op=True, mads=True, dead=("selfdriveState",))
+    assert self._engaged(op=True, mads=True, dead=("selfdriveStateSP",))
 
 
 class TestOnroadCycle:
@@ -86,6 +107,17 @@ class TestForcedOffroad:
     assert not ext.update(started=True)
     assert params.get_bool("OffroadMode")
     assert params.cleared == []
+
+  def test_entering_waits_for_as_long_as_the_driver_is_engaged(self):
+    ext, params, clock = _ext(OffroadModeRequested=True, IsEngaged=True)
+    for _ in range(5):
+      clock.t += HANDBACK_WAIT_T
+      ext.update(started=True)
+    assert not params.get_bool("OffroadMode")
+    params.put_bool("IsEngaged", False)
+    answer(params, "notNeeded")
+    ext.update(started=True)
+    assert params.get_bool("OffroadMode")
 
   def test_entering_holds_on_a_failed_handback(self):
     # the radar never came back: stopping now leaves the camera without radar frames, so the
