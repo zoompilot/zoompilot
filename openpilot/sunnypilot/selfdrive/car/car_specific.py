@@ -161,7 +161,9 @@ class CarSpecificEventsSP:
         # a stop that means the brakes let go with nobody told (route 98673c0899e64dff/00000189
         # t+72: the car crept 4 m toward a stopped lead before the driver braked). The race's: the
         # radar teardown keeps develop's events.
-        driver = CS.brakePressed or not CS.cruiseState.available or any(be.type == ButtonType.cancel for be in CS.buttonEvents)
+        # The main button is looked for itself: the radar drops CRZ_ACTIVE a frame before CRZ_AVAILABLE.
+        driver = (CS.brakePressed or not CS.cruiseState.available or
+                  any(be.type in (ButtonType.cancel, ButtonType.mainCruise) for be in CS.buttonEvents))
         self.driver_cancel_frames = 0 if driver else self.driver_cancel_frames + 1
         if self.cruise_prev and not CS.cruiseState.enabled and self.driver_cancel_frames > MAZDA_OWN_CANCEL_FRAMES:
           events.add(EventName.cruiseDisabled)

@@ -24,13 +24,13 @@ def _car_events(op_long=True, teardown=False) -> CarSpecificEventsSP:
   return CarSpecificEventsSP(CP, structs.CarParamsSP())
 
 
-def _cs(enabled=True, brake=False, available=True, cancel=False) -> structs.CarState:
+def _cs(enabled=True, brake=False, available=True, button=None) -> structs.CarState:
   cs = structs.CarState()
   cs.cruiseState.enabled = enabled
   cs.cruiseState.available = available
   cs.brakePressed = brake
-  if cancel:
-    cs.buttonEvents = [structs.CarState.ButtonEvent(pressed=True, type=ButtonType.cancel)]
+  if button is not None:
+    cs.buttonEvents = [structs.CarState.ButtonEvent(pressed=True, type=button)]
   return cs
 
 
@@ -55,11 +55,18 @@ class TestMazdaCruiseDropEvent:
     assert not any(e.has(EventName.cruiseDisabled) for e in out[:-2])
 
   def test_a_driver_caused_drop_does_not(self):
-    for cause in ({"brake": True}, {"cancel": True}, {"available": False}):
+    for cause in ({"brake": True}, {"button": ButtonType.cancel}, {"button": ButtonType.mainCruise}, {"available": False}):
       steady = [_cs()] * (MAZDA_OWN_CANCEL_FRAMES + 1)
       # the brake or the button lands up to half a second before cruise falls
       out = _run(_car_events(), steady + [_cs(**cause)] + [_cs()] * (MAZDA_OWN_CANCEL_FRAMES - 1) + [_cs(enabled=False)])
       assert not any(e.has(EventName.cruiseDisabled) for e in out), cause
+
+  def test_main_off_with_enabled_falling_first_does_not(self):
+    # as a car sent it: the press, cruise off 70 ms later, available two carState frames after that
+    steady = [_cs()] * (MAZDA_OWN_CANCEL_FRAMES + 1)
+    main_off = [_cs(button=ButtonType.mainCruise)] + [_cs()] * 6 + [_cs(enabled=False)] * 2 + [_cs(enabled=False, available=False)]
+    out = _run(_car_events(), steady + main_off)
+    assert not any(e.has(EventName.cruiseDisabled) for e in out)
 
   def test_stock_longitudinal_keeps_upstreams_events(self):
     out = _run(_car_events(op_long=False), [_cs()] * (MAZDA_OWN_CANCEL_FRAMES + 1) + [_cs(enabled=False)])
