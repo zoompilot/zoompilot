@@ -95,6 +95,8 @@ class AugmentedRoadView(CameraView, AugmentedRoadViewSP):
 
     # Custom UI extension point - add custom overlays here
     # Use self._content_rect for positioning within camera bounds
+    if (wheel_menu := getattr(self, "wheel_menu", None)) is not None:
+      wheel_menu.render(self._content_rect)
 
     # End clipping region
     rl.end_scissor_mode()
