@@ -537,6 +537,12 @@ LAYOUT_TARGETS = [
   ("visuals", "VisualsLayoutMici"),
 ]
 
+# sunnypilot's own pages, whose rows carry no descriptions: drawn only
+SP_LAYOUT_TARGETS = [
+  ("bluetooth", "BluetoothLayoutMici"),
+  ("bluetooth", "ConnectedPhonesMici"),
+]
+
 
 class TestCruiseBadges:
   """The speed limit button's icbm badge follows the stored mode. Which setups move speed limits
@@ -712,7 +718,7 @@ class TestUpdateAlert:
 class TestLayoutsSurviveRender:
   """Post-sync guard. A layout that imports and updates cleanly can still crash on draw."""
 
-  @pytest.mark.parametrize(("module", "cls"), LAYOUT_TARGETS)
+  @pytest.mark.parametrize(("module", "cls"), LAYOUT_TARGETS + SP_LAYOUT_TARGETS)
   def test_layout_renders(self, params, module, cls):
     import importlib
 
@@ -721,7 +727,7 @@ class TestLayoutsSurviveRender:
     render(layout)
     render(layout)  # second frame: first one only populates the scroller's visible set
 
-  @pytest.mark.parametrize(("module", "cls"), LAYOUT_TARGETS)
+  @pytest.mark.parametrize(("module", "cls"), LAYOUT_TARGETS + SP_LAYOUT_TARGETS)
   def test_every_scroller_item_renders(self, params, module, cls):
     # The scroller culls anything off screen, so rendering the layout alone only proves the
     # top of the list draws. Draw every item so a break further down cannot hide behind a
@@ -758,6 +764,26 @@ class TestLayoutsSurviveRender:
       assert home._long_icon.is_visible == long_shown
       assert home._speed_assist_icon.is_visible == assist_shown
     render(home)
+
+  @pytest.mark.parametrize("status, shown", [(None, False), ({"enabled": True, "connected": 0}, True), ({"enabled": True, "connected": 1}, True)])
+  def test_home_bluetooth_icon(self, params, status, shown):
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.home import MiciHomeLayoutSP
+
+    if status is not None:
+      params.put("SunnylinkLocalBluetoothStatus", status, block=True)
+    try:
+      home = MiciHomeLayoutSP()
+      render(home)
+      render(home)
+      assert home._bluetooth_icon.is_visible == shown
+    finally:
+      params.remove("SunnylinkLocalBluetoothStatus")
+
+  def test_bluetooth_follows_network_in_settings(self, params):
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.settings import SettingsLayoutSP
+
+    labels = [getattr(w, "text", "") for w in SettingsLayoutSP()._scroller.items]
+    assert labels[labels.index("network") + 1] == "bluetooth"
 
   def test_home_long_press_switches_speed_assist(self, params, monkeypatch):
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.home import MiciHomeLayoutSP
