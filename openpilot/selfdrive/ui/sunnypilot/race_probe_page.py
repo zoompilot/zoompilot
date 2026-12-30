@@ -10,6 +10,7 @@ what they say is race_probe/view.py, and the run is raceprobed's, which ends it 
 """
 import time
 
+from opendbc.sunnypilot.car.mazda.long_mode import panda_can_race
 from openpilot.selfdrive.ui.sunnypilot.eps_flash_page import PageController, _ids, is_mazda
 from openpilot.cereal import log
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -20,8 +21,8 @@ SCREEN_TIMEOUT_S = 45 * 60     # a run takes up to 40 min; restarted while one r
 
 
 def offered() -> bool:
-  """A Mazda with openpilot longitudinal: the race is one of its two ways to it."""
-  return is_mazda() and bool(ui_state.CP.openpilotLongitudinalControl)
+  """A Mazda with openpilot longitudinal: the race is one of its two ways to it. Not on a comma three, whose panda can't race."""
+  return is_mazda() and bool(ui_state.CP.openpilotLongitudinalControl) and panda_can_race()
 
 
 class RaceProbeController(PageController):
