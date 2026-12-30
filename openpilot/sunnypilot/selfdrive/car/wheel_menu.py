@@ -4,8 +4,8 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-The wheel menu: four favorite settings (chosen in sunnylink, from those it lets you change while driving) and the
-bookmark, picked from the steering wheel and shown semi-transparent over the camera view so the road stays in sight.
+The wheel menu: up to eight favorite settings (chosen in sunnylink, from those it lets you change while driving,
+or the bookmark), picked from the steering wheel and shown semi-transparent over the camera view so the road stays in sight.
 
   - Hold the distance button OPEN_FRAMES (0.5 s, the hold that switched Set Speed Assist) and the menu opens.
   - Up and down move through it; a press of the distance button picks the highlighted favorite. A toggle switches,
