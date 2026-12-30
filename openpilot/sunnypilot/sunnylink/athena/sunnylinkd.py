@@ -240,6 +240,7 @@ def getParams(params_keys: list[str], compression: bool = False) -> str | dict[s
 
 @dispatcher.add_method(params_to_update=dict_of(PARAM_KEY, PARAM_VALUE), compression=boolean)
 def saveParams(params_to_update: dict[str, str], compression: bool = False) -> None:
+  params = Params()
   for key, value in params_to_update.items():
     key = REDIRECTED_PARAMS.get(key, key)
     if (refusal := remote_write_refusal(params, key)) is not None:
