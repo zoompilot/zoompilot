@@ -896,6 +896,7 @@ struct LongitudinalPlanZP @0xc3b0556e1118c2db {
     shouldStop @6 :Bool;
     kind @7 :UInt8;         # 0 stop sign (rolling stop, remembered), 1 red light (full stop, let go when it plans to go)
     softening @8 :Bool;     # the model's own braking may be eased toward this stop's curve this frame
+    softenLocked @9 :Bool;  # the model braked for something other than this stop: no easing for the rest of it
   }
 
   # Experimental mode's follow-distance assist, retired 2026-10-27 (Set Speed Assist lifts toward the

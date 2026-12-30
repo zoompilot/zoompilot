@@ -33,10 +33,21 @@ ONROAD_ONLY_DESCRIPTION = tr_noop("Start the vehicle to check vehicle compatibil
 STOP_SIGN_DESCRIPTION = tr_noop("Come to a full stop at stop signs instead of the driving model's rolling stop, this far back " +
                                 "from the line: 0 stops at the line, 5 ft (1.5 m) stops short of it, -3 ft (-0.9 m) creeps 3 ft " +
                                 "past. The stop is remembered after the sign leaves view. Behind a car at a sign, it waits, then " +
-                                "pulls up to the line once that car has gone. In slow queues (under 9 mph) it also stops closer " +
-                                "behind the car ahead, about 8 ft (2.5 m) instead of 13 ft (4 m). Red lights get the same stop " +
-                                "position and soft finish, and are let go the moment the light changes. Holds for 2 seconds, then " +
-                                "drives on. Below 49 mph (79 km/h). Always be ready to brake.")
+                                "pulls up to the line once that car has gone. Red lights get the same stop position and soft " +
+                                "finish, and are let go the moment the light changes. After a full stop it drives on once the model " +
+                                "pulls away, or after 2 seconds. Below 49 mph (79 km/h). Always be ready to brake.")
+QUEUE_GAP_DESCRIPTION = tr_noop("In slow stop-sign queues (under 9 mph), stop closer behind the car ahead: about 8 ft (2.5 m) " +
+                                "instead of 13 ft (4 m). Changes only while the car is stopped.")
+
+
+def car_stopped() -> bool:
+  """Offroad, or onroad at a standstill: when the queue gap may change."""
+  if ui_state.is_offroad():
+    return True
+  try:
+    return ui_state.sm['carState'].vEgo < 0.1
+  except (KeyError, AttributeError):
+    return False
 
 
 def stop_distance_label(ft: int) -> str:
@@ -80,6 +91,11 @@ class CruiseLayout(Widget):
       inline=True,
       switch=Switch("StopSignAssist", False, tr("Off")))
 
+    self.queue_gap_toggle = toggle_item_sp(
+      title=tr("Queue Gap"),
+      description=tr(QUEUE_GAP_DESCRIPTION),
+      param="StopSignQueueGap")
+
     self.custom_acc_toggle = toggle_item_sp(
       title=tr("Custom ACC Speed Increments"),
       description="",
@@ -111,6 +127,7 @@ class CruiseLayout(Widget):
       self.scc_m_toggle,
       self.curve_speed.item,
       self.stop_sign_control,
+      self.queue_gap_toggle,
       self.sla_settings_button,
       self.custom_acc_toggle,
       self.custom_acc_short_increment,
@@ -128,6 +145,7 @@ class CruiseLayout(Widget):
     self._set_current_panel(PanelType.CRUISE)
     self._scroller.show_event()
     self._alpha_long.refresh()
+    self.queue_gap_toggle.action_item.set_state(ui_state.params.get_bool("StopSignQueueGap"))
     self.custom_acc_toggle.show_description(True)
 
   def _set_current_panel(self, panel: PanelType):
@@ -166,6 +184,7 @@ class CruiseLayout(Widget):
     # the car at a stop
     self.stop_sign_control.action_item.refresh()
     self.stop_sign_control.action_item.set_enabled(has_long)
+    self.queue_gap_toggle.action_item.set_enabled(has_long and ui_state.params.get_bool("StopSignAssist") and car_stopped())
     self.curve_speed.update_state(has_long or has_icbm)
 
     show_custom_acc_desc = False

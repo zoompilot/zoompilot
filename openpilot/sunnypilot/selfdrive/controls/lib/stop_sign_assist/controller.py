@@ -51,6 +51,7 @@ from typing import Any, TypeGuard
 import numpy as np
 
 PARAM = "StopSignAssist"
+QUEUE_PARAM = "StopSignQueueGap"  # the queue gap (QUEUE_GAP_SHORTEN); a change applies only at a standstill
 DISTANCE_PARAM = "StopSignDistance"  # whole feet before the line: -3 (creep 3 ft past) to 5
 DISTANCE_MIN_FT, DISTANCE_MAX_FT = -3, 5
 FT_TO_M = 0.3048
@@ -144,6 +145,10 @@ LEAD_YIELD_V = 2.0         # m/s: ...when it's stopped or creeping (a queue). A 
 STOPPED_V = 0.3            # m/s
 SETTLED_V = 0.1            # m/s, at the stop point: roll on down to this before handing over to the hold
 HOLD_TIME = 2.0            # s full stop before releasing
+# A sign's full stop ends after HOLD_MIN once the plan pulls away (LIGHT_LOST_FRAMES in a row), not HOLD_TIME. A light
+# about to change can plan a rolling stop and be taken for a sign: held 2 s after it turned green (drive 0000001d,
+# 388 s and 511 s). A real sign's stop is still a full stop; a plan that keeps the car stopped holds the full 2 s.
+HOLD_MIN = 0.5             # s
 FINAL_ACCEL = -0.65        # m/s^2 commanded while holding: the tail's own end, so it carries straight in
 CREEP_A_MAX = 0.5          # m/s^2, never pull forward harder than this (a slow arrival creeps in)
 
@@ -179,6 +184,12 @@ TAIL_FIRM_MAX = (1.25, 1.6)  # x the tail's braking at most when short of room, 
 SOFTEN_MAX = 1.0           # m/s^2
 SOFTEN_FLOOR = -2.0        # m/s^2
 SOFTEN_LEAD_CLEAR = 5.0    # m past the stop point a lead (leadOne or leadTwo) must be beyond
+# Easing the model's braking checks for cars ahead, but the model also brakes for people, bikes and things no lead
+# track shows. At a stop sign it plans a rolling stop: slow, then pull away. Braking for someone in the way, it plans
+# to stay stopped, or to stop earlier than the stop being tracked. Either, for even one frame, ends easing for the
+# rest of this stop, and the model's braking applies in full.
+SOFTEN_EARLY = 1.5         # m the model's slowest point may come before where this stop expects it
+SOFTEN_X_MIN = 1.0         # m: a slowdown that close is the car's own, not one ahead (a plan that forgot the sign)
 SOFTEN_NEAR = 2.0          # m before the tail: easing is for the stop's ending, not a hazard further out
 A_JOIN_MAX = 2.3           # m/s^2, the firmest main curve a late join may pick
 JOIN_MIN_D = 2.0           # m before the tail a late join may still be picked: closer, the room left is a few feet
@@ -368,6 +379,25 @@ def find_line_after_lead(model) -> float | None:
   return float(x[int(slow[0]) if len(slow) else i_min])
 
 
+def plan_slowest(model) -> tuple[float | None, bool] | None:
+  """At any speed: metres ahead of a slowdown in the plan to under DIP_SPEED_MAX (None if it has none ahead: a plan
+  slowest where the car already is), and whether the plan pulls away from its slowest point (speeds back up by
+  ROLL_ON_DV and ends moving). None for a plan that can't be read."""
+  x = np.asarray(model.position.x, dtype=float)
+  v = np.asarray(model.velocity.x, dtype=float)
+  n = min(len(x), len(v))
+  if n < 3 or not _finite(x[:n], v[:n]):
+    return None
+  x, v = x[:n], v[:n]
+  i_min = int(np.argmin(v))
+  v_min = float(v[i_min])
+  slow = np.nonzero(v[:i_min + 1] <= v_min + DIP_SLOW_BAND)[0]
+  x_slow = float(x[int(slow[0]) if len(slow) else i_min])
+  slows_ahead = v_min <= DIP_SPEED_MAX and x_slow >= SOFTEN_X_MIN and v[0] - v_min >= ROLL_IN_DV
+  pulls_away = bool(i_min < n - 2 and v[i_min:].max() > v_min + ROLL_ON_DV and v[-1] > LIGHT_STOP_V + ROLL_ON_DV)
+  return (x_slow if slows_ahead else None), pulls_away
+
+
 def plan_holds_stop(model) -> bool:
   """The plan brings the car to a stop and keeps it there, at any speed including standstill: a red
   light (or anything else the model is stopping for). False once it plans to go."""
@@ -388,6 +418,9 @@ class StopSignAssist:
     self.params_frames = max(int(round(PARAMS_PERIOD / dt)), 1)
     self.frame = 0
     self.toggle = False
+    self.queue_gap_wanted = True   # the setting
+    self.queue_gap_on = True       # in use: follows the setting only at a standstill
+    self.go_frames = 0             # held: frames in a row the plan has pulled away
     self._read_params()
     self.enabled = False
     self.clock = 0.0               # s, this feature's own time (update calls x dt)
@@ -403,6 +436,7 @@ class StopSignAssist:
     if self.params is None:
       return
     self.toggle = self.params.get_bool(PARAM)
+    self.queue_gap_wanted = self.params.get_bool(QUEUE_PARAM)
     self.stop_margin = margin_from_feet(self.params.get(DISTANCE_PARAM, return_default=True))
 
   def fill(self, msg) -> None:
@@ -416,6 +450,7 @@ class StopSignAssist:
     msg.shouldStop = bool(self.should_stop)
     msg.kind = int(self.kind)
     msg.softening = bool(self.soften_ok)
+    msg.softenLocked = bool(self.soften_locked)
 
   def reset(self):
     self.state = State.IDLE
@@ -435,6 +470,7 @@ class StopSignAssist:
     self.kind = Kind.SIGN
     self.light_lost = 0            # frames a light's full stop has been missing from the plan
     self.proven = False            # seen as a sign's rolling stop or a full stop: only then does it brake
+    self.soften_locked = False     # the model braked for something other than this stop: never ease it (SOFTEN_EARLY)
     self.cooldown_until = 0.0
     self.overriding = False        # the driver's foot is on the gas (zoompilot long paused, still engaged)
     self.soften_ok = False         # this frame, the model's braking may be eased toward this feature's
@@ -458,6 +494,8 @@ class StopSignAssist:
     self.cooldown_until = self.odom + COOLDOWN_DIST if cooldown else self.odom
     self.confirm = 0
     self.hold_t = 0.0
+    self.soften_locked = False
+    self.go_frames = 0
     self.a_prev = None  # the next stop's jerk limit starts from the car, not this stop's last braking
 
   def _skip(self):
@@ -495,10 +533,29 @@ class StopSignAssist:
       self.a_prev = None
       return None
     self.clock += dt
-    self._update_queue_gap(enabled and engaged and long_active, v_ego, lead, dt)
+    if standstill or v_ego < ROLLING_V or not engaged:
+      self.queue_gap_on = self.queue_gap_wanted  # never switched while moving: no gap jumping in or out mid-queue
+    self._update_queue_gap(enabled and engaged and long_active and self.queue_gap_on, v_ego, lead, dt)
     out = self._update(enabled, long_active, v_ego, standstill, gas_pressed, model, lead, dt, a_ego, engaged)
+    self._guard_soften(model)
     self.soften_ok = out is not None and self._may_soften(v_ego, standstill, lead, lead_two, force_decel)
     return out
+
+  def _guard_soften(self, model) -> None:
+    """Lock easing for the rest of this stop once the model brakes for something else (see SOFTEN_EARLY)."""
+    if not self.active or self.soften_locked:
+      return
+    slowest = plan_slowest(model)
+    if slowest is None:
+      self.soften_locked = True  # can't read the plan: can't tell what it's braking for
+      return
+    x_slow, pulls_away = slowest
+    if self.kind == Kind.SIGN:
+      expected = self.remaining - SIGN_FORWARD + self.stop_margin  # where this stop's slowest point sits in the plan
+      if not pulls_away or (x_slow is not None and x_slow < expected - SOFTEN_EARLY):
+        self.soften_locked = True
+    elif x_slow is not None and x_slow < self.remaining - SOFTEN_EARLY:
+      self.soften_locked = True  # a light's stop, planned earlier than this stop's point
 
   def _update_queue_gap(self, active: bool, v_ego: float, lead, dt: float) -> None:
     """How much shorter the lead planner's gap behind a queued car is (see QUEUE_GAP_SHORTEN)."""
@@ -518,7 +575,7 @@ class StopSignAssist:
                                              and v_ego >= STOPPED_V and not standstill)
     lead_before = any(lead_present(ld) and ld.dRel < self.remaining + SOFTEN_LEAD_CLEAR for ld in (lead, lead_two))
     at_or_before_model = self.kind == Kind.SIGN or self.stop_margin >= 0.0
-    return ending and not lead_before and at_or_before_model
+    return ending and not lead_before and at_or_before_model and not self.soften_locked
 
   def soften_model(self, a_model: float, should_stop_model: bool) -> tuple[float, bool]:
     """The model's (e2e) request, eased toward this stop's own while soften_ok (see SOFTEN_MAX). Only ever braking
@@ -684,6 +741,7 @@ class StopSignAssist:
       if (settled and d < STOP_DONE) or (stopped and self.stall_t >= STALL_TIME):
         self.state = State.HOLDING
         self.hold_t = 0.0
+        self.go_frames = 0
         if self.a_prev is not None:
           self.a_prev = min(self.a_prev, 0.0)  # the hold never starts from a forward ask
       else:
@@ -771,6 +829,12 @@ class StopSignAssist:
           self._clear(cooldown=False)
           return None
       self.hold_t += dt
+      if self.kind == Kind.SIGN:
+        pulls = plan_slowest(model)
+        self.go_frames = self.go_frames + 1 if pulls is not None and pulls[1] else 0
+        if self.hold_t >= HOLD_MIN and self.go_frames >= LIGHT_LOST_FRAMES:
+          self._clear(cooldown=True)    # full stop made and the plan pulls away (a green light read as a sign, too)
+          return None
       if self.hold_t >= HOLD_TIME:
         self._clear(cooldown=True)      # full stop done; normal planning resumes
         return None

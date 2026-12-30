@@ -5,7 +5,7 @@ import pytest
 
 import openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller as controller
 
-from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import (DISTANCE_PARAM, PARAM, StopSignAssist, State, find_stop_dip,
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_sign_assist.controller import (DISTANCE_PARAM, PARAM, QUEUE_PARAM, StopSignAssist, State, find_stop_dip,
                                                                                    margin_from_feet)
 
 DT = 0.05
@@ -203,11 +203,14 @@ def test_disengaging_forgets_the_stop():
 
 
 class FakeParams:
-  def __init__(self, on, ft=0):
+  def __init__(self, on, ft=0, queue_gap=True):
     self.on = on
     self.ft = ft
+    self.queue_gap = queue_gap
 
   def get_bool(self, key):
+    if key == QUEUE_PARAM:
+      return self.queue_gap
     assert key == PARAM
     return self.on
 
@@ -1118,10 +1121,119 @@ def test_a_slow_arrival_at_the_line_isnt_let_go_and_grabbed():
       v = max(v + a_car * DT, 0.0)
       if ssa.state == State.TRACKING:
         asks.append(cmd)
-      if v == 0.0 and ssa.state == State.HOLDING:
+      if ssa.state == State.HOLDING:
+        held_at = ssa.remaining
         break
+    else:
+      held_at = None
     a = np.array(asks)
-    assert ssa.state == State.HOLDING and ssa.remaining < 0.5, (rem, ssa.remaining)
+    assert held_at is not None and held_at < 0.5, (rem, held_at)
     assert a.max() <= 0.0, rem                                    # never throttles into the line
     eased = int(np.argmax(a))                                     # the softest it got...
     assert a[eased] - a[eased:].min() <= 0.35, (rem, np.round(a[::3], 2))  # ...then no grab back from it
+
+
+def _plan_of(xs, vs):
+  n = len(xs)
+  return NS(position=NS(t=list(T_IDXS[:n]), x=list(xs)), velocity=NS(x=list(vs)), orientationRate=NS(z=[0.0] * n))
+
+
+def _stays_stopped(v0, d):
+  """The model braking to a stop d m ahead and staying there: for someone in the way, say."""
+  xs, vs, x, v, t_prev = [], [], 0.0, v0, 0.0
+  for t in T_IDXS:
+    dt, t_prev = t - t_prev, t
+    a = -v ** 2 / (2 * max(d - x, 0.05)) if x < d else 0.0
+    v = max(v + a * dt, 0.0)
+    x = min(x + v * dt, d)
+    xs.append(x)
+    vs.append(v)
+  return _plan_of(xs, vs)
+
+
+def test_easing_ends_for_the_stop_once_the_model_plans_to_stay_stopped():
+  # The model braking for a person (or anything no lead track shows) plans to stay stopped, not pull away: easing
+  # its braking is off for the rest of this stop, even once its plan pulls away again.
+  ssa = _braking_sign()
+  assert ssa.soften_ok
+  ssa.update(True, True, 2.0, False, False, _stays_stopped(2.0, 2.0), no_lead())
+  assert ssa.soften_locked and not ssa.soften_ok
+  assert ssa.soften_model(-1.2, True) == (-1.2, True)
+  for _ in range(10):
+    ssa.update(True, True, 2.0, False, False, plan(2.0, None), no_lead())
+  assert ssa.soften_locked and not ssa.soften_ok
+  assert ssa.soften_model(-1.2, True) == (-1.2, True)
+
+
+def test_easing_ends_for_the_stop_once_the_model_stops_earlier_than_it():
+  # 3 m from this stop's point; the model now slows to a crawl 1.2 m ahead (and pulls away after): something before
+  # the line. Its braking is left alone.
+  ssa = _braking_sign()
+  xs = [0.0, 0.5, 1.0, 1.2, 1.4, 2.0, 3.0, 5.0, 8.0]
+  vs = [2.0, 1.6, 1.1, 0.9, 1.0, 1.5, 2.5, 3.5, 4.5]
+  ssa.update(True, True, 2.0, False, False, _plan_of(xs, vs), no_lead())
+  assert ssa.soften_locked and not ssa.soften_ok
+
+
+def test_a_plan_that_forgot_the_sign_still_eases_the_end():
+  # the sign out of view, the plan just pulls away from where the car is: not a slowdown ahead, nothing locks
+  ssa = _braking_sign()
+  for _ in range(5):
+    ssa.update(True, True, 2.0, False, False, plan(2.0, None), no_lead())
+  assert ssa.soften_ok and not ssa.soften_locked
+
+
+def test_the_lock_is_per_stop():
+  ssa = _braking_sign()
+  ssa.update(True, True, 2.0, False, False, _stays_stopped(2.0, 2.0), no_lead())
+  assert ssa.soften_locked
+  ssa._clear(cooldown=False)
+  assert not ssa.soften_locked
+
+
+def _held_sign():
+  ssa = _tracked_sign()
+  ssa.odom = ssa.target_s
+  ssa.braking = True
+  ssa.update(True, True, 0.0, True, False, plan(0.0, None), no_lead())
+  assert ssa.state == State.HOLDING
+  return ssa
+
+
+def _held_for(ssa, model, limit=3.0):
+  t = 0.0
+  while ssa.state == State.HOLDING and t < limit:
+    ssa.update(True, True, 0.0, True, False, model, no_lead())
+    t += DT
+  return t
+
+
+def test_a_signs_full_stop_drives_on_once_the_plan_pulls_away():
+  # a light about to change can plan a rolling stop and be taken for a sign: it was held 2 s after it turned green
+  # (drive 0000001d, 388 s and 511 s). A full stop is made, then it goes when the model does.
+  ssa = _held_sign()
+  t = _held_for(ssa, plan(0.0, None))
+  assert controller.HOLD_MIN - DT <= t <= controller.HOLD_MIN + 0.5
+  assert ssa.state == State.COOLDOWN
+
+
+def test_a_signs_full_stop_holds_while_the_plan_stays_stopped():
+  ssa = _held_sign()
+  t = _held_for(ssa, _plan_of([0.0] * 9, [0.0] * 9))
+  assert t >= controller.HOLD_TIME - DT
+
+
+def test_the_queue_gap_setting_changes_only_at_a_standstill():
+  params = FakeParams(True, queue_gap=True)
+  ssa = StopSignAssist(DT, params=params)
+  queued = NS(present=True, dRel=8.0, vLead=0.5)
+  params.queue_gap = False
+  ssa._read_params()
+  for _ in range(20):  # turned off while creeping up a queue: keeps closing the gap until stopped
+    ssa.update(True, True, 2.0, False, False, plan(2.0, None), queued)
+  assert ssa.queue_gap_on and ssa.gap_shorten > 0.0
+  ssa.update(True, True, 0.0, True, False, plan(0.0, None), queued)
+  assert not ssa.queue_gap_on
+  for _ in range(100):
+    ssa.update(True, True, 2.0, False, False, plan(2.0, None), queued)
+  assert ssa.gap_shorten == 0.0

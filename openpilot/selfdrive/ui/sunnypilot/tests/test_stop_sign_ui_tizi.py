@@ -64,3 +64,27 @@ def test_tizi_cruise_follows_a_toggle_changed_elsewhere(params, monkeypatch):
   params.put_bool("StopSignAssist", True, block=True)
   cruise._update_state()
   assert control.get_value() == 3
+
+
+@pytest.mark.parametrize("v_ego,unlocked", [(0.0, True), (5.0, False)])
+def test_tizi_queue_gap_changes_only_when_stopped(params, monkeypatch, v_ego, unlocked):
+  import raylib_nb as rl
+  from types import SimpleNamespace
+  from openpilot.system.ui.lib.application import gui_app
+  monkeypatch.setattr(type(gui_app), "_load_image_from_path",
+                      lambda self, path, width=None, height=None, *a, **k: rl.gen_image_color(int(width or 8), int(height or 8), rl.BLANK))
+  from openpilot.selfdrive.ui.sunnypilot.tests.helpers import render
+  from opendbc.car.structs import car
+  from openpilot.cereal import custom
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.cruise import CruiseLayout
+  from openpilot.selfdrive.ui.ui_state import ui_state
+  monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(openpilotLongitudinalControl=True))
+  monkeypatch.setattr(ui_state, "CP_SP", custom.CarParamsSP.new_message())
+  monkeypatch.setattr(ui_state, "has_longitudinal_control", True)
+  monkeypatch.setattr(ui_state, "is_offroad", lambda: False)
+  monkeypatch.setattr(ui_state, "sm", {"carState": SimpleNamespace(vEgo=v_ego)}, raising=False)
+  params.put_bool("StopSignAssist", True, block=True)
+  cruise = CruiseLayout()
+  cruise.show_event()
+  render(cruise, 2160, 1080)
+  assert cruise.queue_gap_toggle.action_item.enabled == unlocked

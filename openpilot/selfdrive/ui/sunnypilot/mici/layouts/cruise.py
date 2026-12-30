@@ -32,6 +32,16 @@ SL_MODE_ASSIST = 3
 ACC_LONG_PRESS_MAP = {1: 1, 2: 5, 3: 10}
 
 
+def car_stopped() -> bool:
+  """Offroad, or onroad at a standstill: when the queue gap may change."""
+  if ui_state.is_offroad():
+    return True
+  try:
+    return ui_state.sm['carState'].vEgo < 0.1
+  except (KeyError, AttributeError):
+    return False
+
+
 def stop_distance_label(ft: int) -> str:
   """StopSignDistance is whole feet; shown in meters on metric."""
   return format_stop_distance(ft, ui_state.is_metric)
@@ -83,8 +93,11 @@ class CruiseLayoutMici(NavScroller):
                                      switch=Switch("StopSignAssist", False, tr("off")),
                                      description=tr("Full stops instead of rolling through, this far back from the line.\n" +
                                                     "0 stops at it, 5 ft stops short, -3 ft creeps 3 ft past.\n" +
-                                                    "Remembers the stop after the sign leaves view.\n" +
-                                                    "In slow queues, stops closer behind the car ahead."))
+                                                    "Remembers the stop after the sign leaves view."))
+    self._queue_gap = BigParamControlSP(tr("queue gap"), "StopSignQueueGap",
+                                        depends_on=lambda: ui_state.params.get_bool("StopSignAssist"),
+                                        description=tr("In slow stop-sign queues, stops closer behind the car ahead.\n" +
+                                                       "Changes only while the car is stopped."))
     self._custom_acc_btn = BigButtonSP(tr("custom increments"))
     self._speed_limit_btn = BigButtonSP(tr("speed limit"))
 
@@ -94,7 +107,7 @@ class CruiseLayoutMici(NavScroller):
     self._scroller.add_widgets([
       *self._alpha_long.items,
       self._scc_v_toggle, self._scc_m_toggle, self._curve_speed,
-      self._stop_sign,
+      self._stop_sign, self._queue_gap,
       self._speed_limit_btn, self._custom_acc_btn,
     ])
 
@@ -151,6 +164,8 @@ class CruiseLayoutMici(NavScroller):
       toggle.set_superseded(not (has_long or has_icbm))
     # needs openpilot longitudinal: ICBM can't hold the car at a stop
     self._stop_sign.set_enabled(has_long)
+    self._queue_gap.refresh()
+    self._queue_gap.set_enabled(has_long and car_stopped())
     # nothing reads it with both curve features off
     self._curve_speed.set_superseded(not (has_long or has_icbm) or not (self._scc_v_toggle._checked or self._scc_m_toggle._checked))
     # has_long and has_icbm are False until CP is ready, so CP is not read before then

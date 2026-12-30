@@ -82,10 +82,10 @@ sections:
     widget: toggle
     title: Full Stop at Stop Signs
     description: Come to a full stop at stop signs instead of the driving model's rolling stop. The stop is remembered after
-      the sign leaves view. Behind a car at a sign, it waits, then pulls up to the line once that car has gone. In slow queues
-      (under 9 mph) it also stops closer behind the car ahead, about 8 ft (2.5 m) instead of 13 ft (4 m). Red lights get the
-      same stop position and soft finish, and are let go the moment the light changes. Holds for 2 seconds, then drives on.
-      Below 49 mph (79 km/h). Requires zoompilot longitudinal control. Always be ready to brake.
+      the sign leaves view. Behind a car at a sign, it waits, then pulls up to the line once that car has gone. Red lights
+      get the same stop position and soft finish, and are let go the moment the light changes. After a full stop it drives
+      on once the model pulls away, or after 2 seconds. Below 49 mph (79 km/h). Requires zoompilot longitudinal control.
+      Always be ready to brake.
     enablement:
     - $ref: '#/macros/longitudinal'
   - key: StopSignDistance
@@ -97,6 +97,16 @@ sections:
     max: 5
     step: 1
     unit: ft
+    enablement:
+    - $ref: '#/macros/longitudinal'
+    - type: param
+      key: StopSignAssist
+      equals: true
+  - key: StopSignQueueGap
+    widget: toggle
+    title: Queue Gap
+    description: In slow stop-sign queues (under 9 mph), stop closer behind the car ahead, about 8 ft (2.5 m) instead of
+      13 ft (4 m). A change made while driving applies the next time the car is stopped.
     enablement:
     - $ref: '#/macros/longitudinal'
     - type: param
