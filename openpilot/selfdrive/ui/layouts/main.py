@@ -40,6 +40,8 @@ class MainLayout(Widget):
     self._camera_fps = gui_app.target_fps
     self._last_touch = time.monotonic()
     onroad_layout = AugmentedRoadView()
+    if (wheel_menu := getattr(onroad_layout, "wheel_menu", None)) is not None:
+      wheel_menu.set_bookmark_callback(self._on_bookmark_clicked)
     gui_app.set_target_fps(MENU_FPS)
 
     self._sidebar = Sidebar()

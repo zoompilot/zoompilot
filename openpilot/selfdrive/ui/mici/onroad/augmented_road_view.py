@@ -16,6 +16,7 @@ from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall
 from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
 from openpilot.system.ui.lib.application import FontWeight, gui_app, MousePos, MouseEvent, TextAlignment, TextAlignmentVertical
 from openpilot.system.ui.widgets.label import UnifiedLabel
+from openpilot.selfdrive.ui.sunnypilot.onroad.wheel_menu import WheelMenuOverlay
 from openpilot.system.ui.widgets import Widget
 from openpilot.common.filter_simple import BounceFilter, FirstOrderFilter
 from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, view_frame_from_device_frame
@@ -179,6 +180,8 @@ class AugmentedRoadView(CameraView):
 
     # Bookmark icon with swipe gesture
     self._bookmark_icon = BookmarkIcon(bookmark_callback)
+    # zoompilot: the wheel menu, over the camera view
+    self._wheel_menu = WheelMenuOverlay(bookmark_callback)
 
     self._navigation = NavigationPanel()
     self._model_renderer = ModelRenderer()
@@ -283,6 +286,7 @@ class AugmentedRoadView(CameraView):
 
     self._confidence_ball.set_hidden(show_navigation or (alert_to_render is not None and not not_animating_out))
     self._confidence_ball.render(self._content_rect)
+    self._wheel_menu.render(self._content_rect)
 
     # Draw fake rounded border
     rl.draw_rectangle_rounded_lines_ex(self._content_rect, 0.2 * 1.02, 10, 50, rl.BLACK)

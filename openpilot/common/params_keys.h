@@ -306,6 +306,17 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SmartCruiseControlMap", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"SmartCruiseControlVision", {PERSISTENT | BACKUP, BOOL, "0"}},
 
+    // Steering wheel menu
+    {"WheelMenu", {PERSISTENT | BACKUP, BOOL, "0"}},  // hold the distance button for a menu over the camera view
+    {"WheelMenuFavorite1", {PERSISTENT | BACKUP, INT, "1"}},  // wheel_menu_catalog id
+    {"WheelMenuFavorite2", {PERSISTENT | BACKUP, INT, "2"}},  // wheel_menu_catalog id
+    {"WheelMenuFavorite3", {PERSISTENT | BACKUP, INT, "3"}},  // wheel_menu_catalog id
+    {"WheelMenuFavorite4", {PERSISTENT | BACKUP, INT, "4"}},  // wheel_menu_catalog id
+    {"WheelMenuFavorite5", {PERSISTENT | BACKUP, INT, "0"}},  // wheel_menu_catalog id, 0: None
+    {"WheelMenuFavorite6", {PERSISTENT | BACKUP, INT, "0"}},  // wheel_menu_catalog id, 0: None
+    {"WheelMenuFavorite7", {PERSISTENT | BACKUP, INT, "0"}},  // wheel_menu_catalog id, 0: None
+    {"WheelMenuFavorite8", {PERSISTENT | BACKUP, INT, "0"}},  // wheel_menu_catalog id, 0: None
+
     // Torque lateral control custom params
     {"CustomTorqueParams", {PERSISTENT | BACKUP , BOOL}},
     {"EnforceTorqueControl", {PERSISTENT | BACKUP, BOOL}},

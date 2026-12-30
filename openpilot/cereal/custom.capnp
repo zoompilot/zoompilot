@@ -885,6 +885,19 @@ struct CarStateZP @0xc879af11c43cb400 {
   # The car has reported key-off (Mazda: 0x9E left the run state). Nothing raised from then until the device is
   # offroad is a fault: selfdrived drops it.
   keyOff @12 :Bool;
+  # zoompilot wheel menu (sunnypilot/selfdrive/car/wheel_menu.py): open over the camera view while the distance
+  # button picks through it. Display only for the UI; card has already kept its presses out of the cruise speed.
+  wheelMenu @13 :WheelMenu;
+
+  struct WheelMenu {
+    open @0 :Bool;
+    index @1 :UInt8;    # the highlighted row
+    picked @2 :Int8;    # the row last picked, -1 none: the UI shows its new state for a moment
+    pickedFrames @3 :UInt16;  # card frames (100 Hz) since it was picked
+    favorites @4 :List(UInt8);  # the rows: wheel_menu_catalog ids, in order
+    adjusting @5 :Bool;         # the highlighted favorite's value is being stepped
+    pending @6 :Float32;        # that value, not yet saved
+  }
 
   struct CoastModel {
     # a known gear: the line below means something

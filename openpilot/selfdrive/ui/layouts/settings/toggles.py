@@ -35,6 +35,12 @@ DESCRIPTIONS = {
   "AlwaysOnDM": tr_noop("Enable driver monitoring even when sunnypilot is not engaged."),
   'RecordFront': tr_noop("Upload data from the driver facing camera and help improve the driver monitoring algorithm."),
   "IsMetric": tr_noop("Display speed in km/h instead of mph."),
+  # zoompilot (sunnypilot/selfdrive/car/wheel_menu.py)
+  "WheelMenu": tr_noop("Hold the distance button for a menu over the camera view with four favorites: up and down " +
+                       "move through it, the distance button picks. Choose the favorites in sunnylink, from the " +
+                       "settings you can change while driving. A favorite with a range opens when picked: up and down " +
+                       "change it, the distance button saves it. It closes after 4 seconds without a press. Needs " +
+                       "openpilot longitudinal control."),
   "RecordAudio": tr_noop("Record and store microphone audio while driving. The audio will be included in the dashcam video in comma connect."),
 }
 
@@ -86,6 +92,12 @@ class TogglesLayout(Widget):
         lambda: tr("Use Metric System"),
         DESCRIPTIONS["IsMetric"],
         "metric.png",
+        False,
+      ),
+      "WheelMenu": (
+        lambda: tr("Steering Wheel Menu"),
+        DESCRIPTIONS["WheelMenu"],
+        "menu.png",
         False,
       ),
     }
