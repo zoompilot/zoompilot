@@ -14,9 +14,6 @@ def engagement_status(ss, ss_sp, onroad_evt) -> str:
   state = ss.state
   mads = ss_sp.mads
   mads_state = mads.state
-  # zoompilot: held by the car's own lane keep (mads.py update_stock_lkas), reads as lateral off
-  lat_held = ss_sp.zoompilot.madsLateralHeld
-  mads_enabled = mads.enabled and not lat_held
 
   if state == OpenpilotState.preEnabled:
     return "override"
@@ -28,20 +25,24 @@ def engagement_status(ss, ss_sp, onroad_evt) -> str:
     if any(e.overrideLongitudinal for e in onroad_evt):
       return "override"
 
-  if mads_state in (MADSState.paused, MADSState.overriding) and not lat_held:
+  # zoompilot: held by the car's own lane keep (mads.py update_stock_lkas), reads as lateral off
+  if ss_sp.zoompilot.madsLateralHeld:
+    return "long_only" if ss.enabled else "disengaged"
+
+  if mads_state in (MADSState.paused, MADSState.overriding):
     return "override"
 
   # MADS specific statuses
   if not mads.available:
     return "engaged" if ss.enabled else "disengaged"
 
-  if not mads_enabled and not ss.enabled:
+  if not mads.enabled and not ss.enabled:
     return "disengaged"
 
-  if mads_enabled and ss.enabled:
+  if mads.enabled and ss.enabled:
     return "engaged"
 
-  if mads_enabled:
+  if mads.enabled:
     return "lat_only"
 
   if ss.enabled:

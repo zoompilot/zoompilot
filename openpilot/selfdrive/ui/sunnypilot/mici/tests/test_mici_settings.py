@@ -524,6 +524,8 @@ class TestMadsLimitedCallSignature:
     # State-only tests do not cover widget overrides that depend on upstream drawing internals.
 
 LAYOUT_TARGETS = [
+  ("bluetooth", "BluetoothLayoutMici"),
+  ("bluetooth", "ConnectedPhonesMici"),
   ("cruise", "CruiseLayoutMici"),
   ("developer", "DeveloperLayoutMiciSP"),
   ("display", "DisplayLayoutMici"),
@@ -535,12 +537,6 @@ LAYOUT_TARGETS = [
   ("trips", "TripsLayoutMici"),
   ("vehicle", "VehicleLayoutMici"),
   ("visuals", "VisualsLayoutMici"),
-]
-
-# sunnypilot's own pages, whose rows carry no descriptions: drawn only
-SP_LAYOUT_TARGETS = [
-  ("bluetooth", "BluetoothLayoutMici"),
-  ("bluetooth", "ConnectedPhonesMici"),
 ]
 
 
@@ -718,7 +714,7 @@ class TestUpdateAlert:
 class TestLayoutsSurviveRender:
   """Post-sync guard. A layout that imports and updates cleanly can still crash on draw."""
 
-  @pytest.mark.parametrize(("module", "cls"), LAYOUT_TARGETS + SP_LAYOUT_TARGETS)
+  @pytest.mark.parametrize(("module", "cls"), LAYOUT_TARGETS)
   def test_layout_renders(self, params, module, cls):
     import importlib
 
@@ -727,7 +723,7 @@ class TestLayoutsSurviveRender:
     render(layout)
     render(layout)  # second frame: first one only populates the scroller's visible set
 
-  @pytest.mark.parametrize(("module", "cls"), LAYOUT_TARGETS + SP_LAYOUT_TARGETS)
+  @pytest.mark.parametrize(("module", "cls"), LAYOUT_TARGETS)
   def test_every_scroller_item_renders(self, params, module, cls):
     # The scroller culls anything off screen, so rendering the layout alone only proves the
     # top of the list draws. Draw every item so a break further down cannot hide behind a
@@ -852,8 +848,8 @@ class TestLayoutsSurviveRender:
 class TestRowDescriptions:
   """A long press opens a row's description; a row without one only shakes."""
 
-  # toggles, developer and software keep upstream's rows; trips rows are read-only stats
-  @pytest.mark.parametrize(("module", "cls"), [t for t in LAYOUT_TARGETS if t[0] not in ("developer", "software", "toggles", "trips", "vehicle")])
+  # bluetooth, toggles, developer and software keep upstream's rows; trips rows are read-only stats
+  @pytest.mark.parametrize(("module", "cls"), [t for t in LAYOUT_TARGETS if t[0] not in ("bluetooth", "developer", "software", "toggles", "trips", "vehicle")])
   def test_every_setting_has_a_description(self, params, module, cls):
     import importlib
     from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsBigButton
