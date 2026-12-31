@@ -19,6 +19,9 @@ openpilot/sunnypilot/selfdrive/assets/images/logo_wordmark.png -filter binary
 openpilot/sunnypilot/selfdrive/assets/images/car_top.png -filter binary
 openpilot/sunnypilot/selfdrive/assets/offroad/icon_cloud.png -filter binary
 openpilot/sunnypilot/selfdrive/assets/icons_mici/cloud.png -filter binary
+# the boot logo (system/boot_logo/render.py makes ours, splash_stock is comma's)
+openpilot/sunnypilot/system/boot_logo/*.png -filter binary
+openpilot/sunnypilot/system/boot_logo/*.xz binary
 # the EPS flash RAM driver we wrote (eps_flash/drivers, allow-listed by sha256 in vbf.DRIVER_ALLOW)
 openpilot/sunnypilot/system/eps_flash/drivers/*.bin -filter binary
 

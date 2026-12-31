@@ -3,6 +3,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import time
 from functools import cached_property, lru_cache
 from pathlib import Path
@@ -17,6 +18,7 @@ from openpilot.common.hardware.comma.pins import GPIO
 from openpilot.common.hardware.comma.amplifier import Amplifier
 
 MODEM_STATE_PATH = "/dev/shm/modem"
+BOOT_LOGO = str(Path(__file__).resolve().parents[3] / "sunnypilot/system/boot_logo/install.py")
 
 NetworkType = log.DeviceState.NetworkType
 NetworkStrength = log.DeviceState.NetworkStrength
@@ -109,6 +111,8 @@ class HardwareComma(HardwareBase):
     subprocess.check_output(["sudo", "reboot"])
 
   def uninstall(self):
+    # zoompilot: comma's boot logo back, while there is still something to do it with. timeout runs as root, so it can end it
+    subprocess.run(["sudo", "-n", "timeout", "30", sys.executable, "-IB", BOOT_LOGO, "restore"], check=False)
     Path("/data/__system_reset__").touch()
     os.sync()
     self.reboot()
