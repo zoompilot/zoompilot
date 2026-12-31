@@ -296,6 +296,10 @@ class TestRaceReadWording:
       alert = EVENTS_ZP[EventNameZP.stockEcuInitializing][ET.PERMANENT](structs.CarParams(), structs.CarState(), {'carStateSP': CS_SP}, False, 0, None)
       assert {alert.alert_text_1, alert.alert_text_2} == expected
 
+  def test_no_banner_while_only_the_pandas_first_word_is_missing(self):
+    # a drive with a stored read, 12-30: "Calibrating Radar" for up to a second on 22 of 35 starts, with nothing to wait for
+    assert not _update(_car_events(), "starting", standstill=True, race_read="linking").zp.has(EventNameZP.stockEcuInitializing)
+
   def test_one_line_when_the_measurement_lands(self):
     car_events = _car_events()
     _update(car_events, "starting", standstill=True, race_read="waiting")

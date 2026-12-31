@@ -8,6 +8,7 @@ import pytest
 
 from openpilot.cereal import custom, log, messaging
 from opendbc.car import structs
+from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
 from openpilot.selfdrive.selfdrived.events import EventName, Events
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeParams
 from openpilot.sunnypilot.selfdrive.controls.lib.relc import RoadEdgeMode
@@ -397,3 +398,38 @@ class TestKeyOff:
     msg.zoompilot.keyOff = True
     sd.zp.update(car_state(), msg, sd.events, sd.events_sp, sd.icbm, sd.personality)
     assert EventName.commIssue not in sd.events.names
+
+
+class TestShownOnce:
+  """An alert raised for one frame, through the real AlertManager with a startup banner over it."""
+
+  READY, BANNER, SWITCHED = "bigModelReady/permanent", "stockEcuInitializing/permanent", "speedAssistSwitched/warning"
+
+  @staticmethod
+  def _screen(banner: range, ready: tuple = (), switched: tuple = ()) -> list[str]:
+    """What is on screen, one entry per change, from the frames each event is raised on."""
+    sm = {'carStateSP': cs_sp(stock_ecu="starting"), 'modelDataV2SP': messaging.new_message('modelDataV2SP').modelDataV2SP}
+    AM, zp, seen = AlertManager(), Selfdrived().zp, [""]
+    for frame in range(600):
+      events_sp = EventsSP()
+      if frame in ready:
+        events_sp.add(EventNameSP.bigModelReady)
+      if frame in switched:
+        events_sp.zp.add(EventNameZP.speedAssistSwitched)
+      if frame in banner:
+        events_sp.zp.add(EventNameZP.stockEcuInitializing)
+      AM.add_many(frame, events_sp.create_alerts([ET.PERMANENT, ET.WARNING], [None, car_state(), sm, False, 0, None]))
+      AM.process_alerts(frame, set())
+      zp.end_covered_alert(AM)
+      if AM.current_alert.alert_type != seen[-1]:
+        seen.append(AM.current_alert.alert_type)
+    return seen[1:]
+
+  def test_covered_it_does_not_come_back_until_raised_again(self):
+    assert self._screen(range(80, 130), ready=(0, 300)) == [self.READY, self.BANNER, "", self.READY, ""]
+
+  def test_raised_under_the_banner_it_shows_after(self):
+    assert self._screen(range(100), ready=(50,)) == [self.BANNER, self.READY, ""]
+
+  def test_any_other_alert_comes_back(self):
+    assert self._screen(range(50, 80), switched=(0,)) == [self.SWITCHED, self.BANNER, self.SWITCHED, ""]

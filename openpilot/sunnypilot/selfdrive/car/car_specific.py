@@ -282,11 +282,12 @@ class CarSpecificEventsSP:
     # Unprompted only where waiting changes the outcome: stopped with the takeover still
     # starting (route 0000021b pulled away 5 s short of it). Rolling, the press alert carries
     # "stop to engage"; a standing banner would nag a whole drive. One line on the ready edge.
-    if stock_ecu == StockEcuState.starting and CS.standstill:
+    # Not for the second the radar race takes to hear from the panda on a drive with a stored read.
+    race_read = CS_SP.zoompilot.raceRead
+    if stock_ecu == StockEcuState.starting and CS.standstill and race_read != RaceRead.linking:
       events_sp.zp.add(EventNameZP.stockEcuInitializing)
     # The radar race waiting for the panda to measure the PCM's read uses the same states (the alerts word
     # it from raceRead), and ends in notNeeded, not ready: its own line when the measurement lands.
-    race_read = CS_SP.zoompilot.raceRead
     if race_read == RaceRead.measured and self.race_read_prev == RaceRead.waiting:
       events_sp.zp.add(EventNameZP.raceReadReady)
     self.race_read_prev = race_read
