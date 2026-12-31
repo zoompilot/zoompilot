@@ -27,12 +27,11 @@ GROW, HALF_GAP = 1.3, .13
 COLORS = ((224, 48, 74), (194, 171, 134), (127, 147, 157))   # in the order the dashes set off: soul red, zircon sand, polymetal
 
 CRUISE = 1.4            # dashes a second
-LAUNCH = 1.75, .35      # dashes sent ahead of that at the start, and how soon that fades, in s. It fills the lane in 1 s
+EASE_IN = .5            # s it takes them to get up to that from standing still
 SURGE = .10             # dashes a second faster for each percent the bar still has to catch up
 MAX_STEP = .3           # dashes a frame: on starved frames they slow down rather than flicker
 CATCH_UP = .45          # s
-# when each part comes in and how long it takes, in s, in the order a z is written
-TOP_BAR, BOTTOM_BAR, BELOW = (0.0, .40), (.40, .40), (1.0, .30)
+BELOW = .30, .30        # when what stands below the logo comes in, and how long it takes, in s
 
 
 def _ease(age: float, start: float, duration: float) -> float:
@@ -46,8 +45,9 @@ def _lane(u: float) -> float:
 
 
 class BootLogo:
-  """The z while the device starts. It is written on once, then lane dashes run toward you down it for as long as the
-  wait lasts. They cruise, and speed up while the build moves on. Any frame after the first second is the logo."""
+  """The z while the device starts. Its first frame is the logo at rest, which the screens before it show in the same
+  place (system/boot_logo). Then lane dashes run toward you down it for as long as the wait lasts. They cruise, and speed
+  up while the build moves on. Every frame is the logo."""
 
   def __init__(self, height: int):
     self._k = height / Z_H
@@ -55,7 +55,7 @@ class BootLogo:
     self._art = gui_app.texture(Z_ASSET, 2 * self.width, height, keep_aspect_ratio=False)
     self._start: float | None = None
     self._last = 0.0
-    self._gone = 0.0       # dashes that have set off
+    self._gone = 3.0       # dashes that have set off: at rest, the three in the lane
     self._target = 0.0
     self.progress = 0.0    # percent, gliding to the last one set
     self.below_alpha = 0.0  # how far what stands below the logo has faded in
@@ -65,18 +65,16 @@ class BootLogo:
     if percent < self.progress:   # another build attempt
       self.progress = percent
 
-  def _advance(self) -> float:
+  def _advance(self) -> None:
     now = rl.get_time()
     if self._start is None:
       self._start = self._last = now
-    dt, was, age = now - self._last, self._last - self._start, now - self._start
+    dt, age = now - self._last, now - self._start
     self._last = now
     behind = self._target - self.progress
-    step = (CRUISE + SURGE * behind) * dt + LAUNCH[0] * (math.exp(-was / LAUNCH[1]) - math.exp(-age / LAUNCH[1]))
-    self._gone += step if self._gone < 3 else min(step, MAX_STEP)
+    self._gone += min((CRUISE + SURGE * behind) * (1 - math.exp(-age / EASE_IN)) * dt, MAX_STEP)
     self.progress += behind * (1 - math.exp(-dt / CATCH_UP))
     self.below_alpha = _ease(age, *BELOW)
-    return age
 
   def _draw_part(self, tile: int, x: int, y: int, top: float, w: float, h: float, tint: rl.Color) -> None:
     s = self._art.height / self.height   # 1 but in a scaled window
@@ -87,7 +85,7 @@ class BootLogo:
     # The dashes' ends are level, so each is some rows of the diagonal. Its first and last row are faded by how much
     # of them it covers, or it would jump from row to row
     newest = math.floor(self._gone)
-    for i in range(max(0, newest - 3), newest + 1):
+    for i in range(newest - 3, newest + 1):
       far, near = max(self._gone - 1 - i + HALF_GAP, HALF_GAP), min(self._gone - i - HALF_GAP, 3 - HALF_GAP)
       if near <= far:
         continue
@@ -100,13 +98,9 @@ class BootLogo:
           self._draw_part(1, x, y, row, self.width, 1, rl.Color(*color, round(255 * cover)))
 
   def draw(self, center: rl.Vector2) -> None:
-    age = self._advance()
+    self._advance()
     x, y = round(center.x - self.width / 2), round(center.y - self.height / 2)
-    half = self.height // 2
-    for top, timing in ((0, TOP_BAR), (half, BOTTOM_BAR)):
-      w = self.width * _ease(age, *timing)
-      if w > 0:
-        self._draw_part(0, x, y, top, w, self.height - half, rl.WHITE)
+    self._draw_part(0, x, y, 0, self.width, self.height, rl.WHITE)
     self._draw_dashes(x, y)
 
 

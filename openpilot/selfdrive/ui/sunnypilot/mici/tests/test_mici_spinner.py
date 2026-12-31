@@ -35,7 +35,7 @@ def frame(gui, monkeypatch):
 
 @pytest.fixture
 def draw(frame):
-  """a spinner showing a message, once the logo has been written on, and its screen"""
+  """a spinner showing a message, once it is all there, and its screen"""
   from openpilot.system.ui.spinner import Spinner
 
   def _draw(text: str) -> tuple[Spinner, np.ndarray]:
@@ -75,7 +75,7 @@ def test_a_message_too_long_for_the_screen_says_so(draw):
   assert draw(TOO_LONG)[0]._wrapped_lines[-1].endswith("...")
 
 
-def test_any_frame_after_the_first_second_is_the_logo(frame):
+def test_every_frame_is_the_logo(frame):
   # the build ends the spinner whenever it is done, and starves it of frames until then
   from openpilot.system.ui.spinner import Spinner
   spinner = Spinner()
@@ -85,8 +85,6 @@ def test_any_frame_after_the_first_second_is_the_logo(frame):
     now += rng.choice([.016, .05, .25, 1.5])
     spinner.set_text(str(min(i, 100)))
     shown = frame(spinner, now)
-    if now < 1:
-      continue
     z = shown[:len(shown) * 3 // 4]
     rows = np.flatnonzero(bars(z) > .15)
     top, bottom = rows[0], rows[-1]
