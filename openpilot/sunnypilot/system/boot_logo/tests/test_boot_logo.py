@@ -5,6 +5,8 @@ This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import hashlib
+import io
+import json
 import lzma
 import os
 import subprocess
@@ -15,19 +17,22 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from openpilot.common.basedir import BASEDIR
 from openpilot.common.hardware.comma import hardware
 from openpilot.sunnypilot.system.boot_logo import install as logo
 
-STOCK, OURS = (lzma.decompress((logo.HERE / name).read_bytes()) for name in ("splash_stock.bmp.xz", "splash.bmp.xz"))
-PARTITION = 34226176   # all-partitions.json
+STOCK, OURS = logo.bitmap("splash_stock"), logo.bitmap("splash")
+with open(os.path.join(BASEDIR, "openpilot/common/hardware/comma/all-partitions.json")) as f:
+  PARTITION = next(p for p in json.load(f) if p["name"] == "splash")
+render = logo.HERE / "render.py"   # not imported: the UI picks its size then
 
 
 @pytest.fixture
 def splash(tmp_path):
   """comma's splash partition, byte for byte"""
   image = b"DDPH\1".ljust(logo.SPLASH_AT, b"\0") + STOCK
-  image += bytes(PARTITION - len(image))
-  assert hashlib.sha256(image).hexdigest() == "5c61260048f22ede6e6343fabb27f6ff73f9271f4751a01aaf7abf097afc1f08"
+  image += bytes(PARTITION["size"] - len(image))
+  assert hashlib.sha256(image).hexdigest() == PARTITION["hash_raw"], "comma has a new splash: splash_stock is not it"
   device = tmp_path / "splash"
   device.write_bytes(image)
   return device
@@ -49,7 +54,7 @@ def test_splash_there_and_back(splash):
   end = logo.SPLASH_AT + len(OURS)
   assert ours[logo.SPLASH_AT:end] == OURS
   # the display driver's header and the bitmap's are as they were, and so is the size
-  assert ours[:logo.SPLASH_AT + 54] == stock[:logo.SPLASH_AT + 54] and len(ours) == PARTITION
+  assert ours[:logo.SPLASH_AT + 54] == stock[:logo.SPLASH_AT + 54] and len(ours) == len(stock)
   assert not any(ours[end + len(logo.MARK):])
 
   assert logo.set_splash(True, splash) == "already there" and splash.read_bytes() == ours
@@ -154,40 +159,30 @@ def test_what_each_device_gets(monkeypatch, tmp_path, model, steps):
 
 def test_it_runs_on_its_own():
   # root runs it without our packages. Not a device, so it ends at the model
-  ran = subprocess.run([sys.executable, "-IB", hardware.BOOT_LOGO, "restore"], capture_output=True, text=True, cwd="/")
-  assert "device-tree" in ran.stderr or "devicetree" in ran.stderr or ran.returncode == 0, ran.stderr
+  ran = subprocess.run([sys.executable, "-IB", logo.HERE / "install.py", "restore"], capture_output=True, text=True, cwd="/")
+  assert str(logo.MODEL) in ran.stderr, ran.stderr
 
 
 def test_uninstall_puts_commas_back_first(monkeypatch):
   done = []
-  monkeypatch.setattr(hardware.subprocess, "run", lambda cmd, check: done.append(cmd[-2:]))
-  monkeypatch.setattr(hardware.Path, "touch", lambda path: done.append(str(path)))
+  monkeypatch.setattr(logo.subprocess, "run", lambda cmd, check: done.append(cmd[-2:]))
+  monkeypatch.setattr(hardware, "Path", lambda path: SimpleNamespace(touch=lambda: done.append(path)))
   monkeypatch.setattr(hardware.HardwareComma, "reboot", lambda _: done.append("reboot"))
   hardware.HardwareComma().uninstall()
-  assert done == [[hardware.BOOT_LOGO, "restore"], "/data/__system_reset__", "reboot"]
+  assert done == [[str(logo.HERE / "install.py"), "restore"], "/data/__system_reset__", "reboot"]
 
 
-RENDER = """
-import sys
-import numpy as np
-import raylib_nb as rl
-rl.set_config_flags(rl.FLAG_WINDOW_HIDDEN)
-from openpilot.system.ui.lib.application import gui_app
-from openpilot.sunnypilot.system.boot_logo.render import background, first_frame
-gui_app.init_window("boot logo")
-np.save(sys.argv[1], background(first_frame()))
-"""
-
-
-@pytest.mark.parametrize(("big", "name"), [("0", "mici"), ("1", "tizi")])
-def test_the_images_are_the_spinners_first_frame(tmp_path, big, name):
+def test_the_images_are_the_spinners_first_frame(tmp_path):
   # if this fails, the logo or the spinner's layout changed: run render.py
-  out = tmp_path / "frame.npy"
-  subprocess.run([sys.executable, "-c", RENDER, out], env=os.environ | {"BIG": big, "SCALE": "1"}, check=True, capture_output=True)
-  frame = np.load(out).astype(int)
-  image = np.asarray(Image.open(logo.HERE / f"background_{name}.png").convert("RGB")).astype(int)
-  np.testing.assert_allclose(image, frame, atol=1)
-  assert logo.MARK in (logo.HERE / f"background_{name}.png").read_bytes()
-  if big == "1":
-    pixels = np.frombuffer(OURS, np.uint8, offset=54).reshape(2160, 1080, 3)[::-1, :, ::-1]
-    np.testing.assert_array_equal(np.rot90(pixels), image)   # turned back, the splash is the same picture
+  env = {k: v for k, v in os.environ.items() if k != "BIG"}
+  subprocess.run([sys.executable, render, tmp_path], env=env, check=True, capture_output=True)
+
+  def pixels(path):
+    data = path.read_bytes()
+    return np.asarray(Image.open(io.BytesIO(lzma.decompress(data) if path.suffix == ".xz" else data)).convert("RGB")).astype(int)
+
+  made = sorted(path.name for path in tmp_path.iterdir())
+  assert made == ["background_mici.png", "background_tizi.png", "splash.bmp.xz"]
+  for name in made:
+    np.testing.assert_allclose(pixels(logo.HERE / name), pixels(tmp_path / name), atol=1)
+  assert all(logo.MARK in logo.background_art(big).read_bytes() for big in (True, False))

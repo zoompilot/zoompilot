@@ -31,12 +31,7 @@ EASE_IN = .5            # s it takes them to get up to that from standing still
 SURGE = .10             # dashes a second faster for each percent the bar still has to catch up
 MAX_STEP = .3           # dashes a frame: on starved frames they slow down rather than flicker
 CATCH_UP = .45          # s
-BELOW = .30, .30        # when what stands below the logo comes in, and how long it takes, in s
-
-
-def _ease(age: float, start: float, duration: float) -> float:
-  t = min(max((age - start) / duration, 0.0), 1.0)
-  return 1 - (1 - t) ** 3
+BELOW = .30             # s until what stands below the logo comes in, and as long again until it is all there
 
 
 def _lane(u: float) -> float:
@@ -74,12 +69,12 @@ class BootLogo:
     behind = self._target - self.progress
     self._gone += min((CRUISE + SURGE * behind) * (1 - math.exp(-age / EASE_IN)) * dt, MAX_STEP)
     self.progress += behind * (1 - math.exp(-dt / CATCH_UP))
-    self.below_alpha = _ease(age, *BELOW)
+    self.below_alpha = 1 - (1 - min(max(age / BELOW - 1, 0.0), 1.0)) ** 3
 
-  def _draw_part(self, tile: int, x: int, y: int, top: float, w: float, h: float, tint: rl.Color) -> None:
+  def _draw_part(self, tile: int, x: int, y: int, top: float, h: float, tint: rl.Color) -> None:
     s = self._art.height / self.height   # 1 but in a scaled window
-    src = rl.Rectangle(tile * self.width * s, top * s, w * s, h * s)
-    rl.draw_texture_pro(self._art, src, rl.Rectangle(x, y + top, w, h), rl.Vector2(0, 0), 0.0, tint)
+    src = rl.Rectangle(tile * self.width * s, top * s, self.width * s, h * s)
+    rl.draw_texture_pro(self._art, src, rl.Rectangle(x, y + top, self.width, h), rl.Vector2(0, 0), 0.0, tint)
 
   def _draw_dashes(self, x: int, y: int) -> None:
     # The dashes' ends are level, so each is some rows of the diagonal. Its first and last row are faded by how much
@@ -92,15 +87,15 @@ class BootLogo:
       top, bottom, color = _lane(far) * self._k, _lane(near) * self._k, COLORS[i % 3]
       first, last = math.ceil(top), math.floor(bottom)
       if last > first:
-        self._draw_part(1, x, y, first, self.width, last - first, rl.Color(*color, 255))
+        self._draw_part(1, x, y, first, last - first, rl.Color(*color, 255))
       for row, cover in ((first - 1, first - top), (last, bottom - last)) if last >= first else ((last, bottom - top),):
         if cover > .01:
-          self._draw_part(1, x, y, row, self.width, 1, rl.Color(*color, round(255 * cover)))
+          self._draw_part(1, x, y, row, 1, rl.Color(*color, round(255 * cover)))
 
   def draw(self, center: rl.Vector2) -> None:
     self._advance()
     x, y = round(center.x - self.width / 2), round(center.y - self.height / 2)
-    self._draw_part(0, x, y, 0, self.width, self.height, rl.WHITE)
+    self._draw_part(0, x, y, 0, self.height, rl.WHITE)
     self._draw_dashes(x, y)
 
 

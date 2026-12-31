@@ -32,19 +32,31 @@ SPLASH_AT = 0x4000     # the splash is a bitmap this far into its partition, aft
 BLOCK = 4096
 
 
-def splash_partition() -> str | None:
+def background_art(big: bool) -> Path:
+  return HERE / f"background_{'tizi' if big else 'mici'}.png"
+
+
+def bitmap(name: str) -> bytes:
+  return lzma.decompress((HERE / f"{name}.bmp.xz").read_bytes())
+
+
+def splash_partition() -> str:
+  # it is the one partition we need that AGNOS makes no /dev/disk/by-partlabel link for
   for uevent in glob.glob("/sys/class/block/*/uevent"):
     if "PARTNAME=splash" in Path(uevent).read_text().splitlines():
       return f"/dev/{Path(uevent).parent.name}"
-  return None
+  raise FileNotFoundError("no splash partition")
 
 
 def set_splash(install: bool, device: str) -> str:
-  stock, ours = (lzma.decompress((HERE / name).read_bytes()) for name in ("splash_stock.bmp.xz", "splash.bmp.xz"))
-  mark_at = SPLASH_AT + len(stock)
+  ours = bitmap("splash")
+  mark_at = SPLASH_AT + len(ours)
   fd = os.open(device, os.O_RDWR)
   try:
-    shown, marked = os.pread(fd, len(stock), SPLASH_AT), os.pread(fd, len(MARK), mark_at) == MARK
+    shown, marked = os.pread(fd, len(ours), SPLASH_AT), os.pread(fd, len(MARK), mark_at) == MARK
+    if install and marked and shown == ours:   # every launch but the first
+      return "already there"
+    stock = bitmap("splash_stock")
     if not marked and shown != stock:
       return "not comma's, left alone"
 
@@ -69,7 +81,8 @@ def set_background(install: bool, art: Path, target: Path = BACKGROUND) -> str:
   stock = target.with_name(target.name + ".stock")   # comma's, kept beside ours: AGNOS updates replace both
   shown, want = target.read_bytes(), art.read_bytes()
   ours = MARK in shown
-  if shown == want if install else not ours:
+  needed = shown != want if install else ours
+  if not needed:
     return "already there"
   if not ours and hashlib.sha256(shown).hexdigest() not in STOCK_BACKGROUNDS:
     return "not comma's, left alone"
@@ -83,17 +96,23 @@ def set_background(install: bool, art: Path, target: Path = BACKGROUND) -> str:
         stock.unlink(missing_ok=True)
         os.link(target, stock)
       staged = target.with_name(target.name + ".new")
-      staged.write_bytes(want)
+      with open(staged, "wb") as f:
+        f.write(want)
+        f.flush()
+        os.fsync(f.fileno())
       staged.chmod(0o644)
-      os.sync()
       staged.replace(target)
     else:
       stock.replace(target)
-    os.sync()
   finally:
     if read_only:
       subprocess.run(["mount", "-o", "remount,ro", "/"], check=True)
   return "written"
+
+
+def restore() -> None:
+  """for the uninstall, which is not root. timeout is, so it can end this if it hangs"""
+  subprocess.run(["sudo", "-n", "timeout", "30", sys.executable, "-IB", str(HERE / "install.py"), "restore"], check=False)
 
 
 def main(action: str) -> int:
@@ -104,9 +123,9 @@ def main(action: str) -> int:
     print(f"boot logo: nothing for {device}")
     return 0
 
-  steps = {"background": lambda: set_background(install, HERE / f"background_{'tizi' if big else 'mici'}.png")}
+  steps = {"background": lambda: set_background(install, background_art(big))}
   if big:
-    steps["splash"] = lambda: set_splash(install, splash_partition() or "no splash partition")
+    steps["splash"] = lambda: set_splash(install, splash_partition())
   failed = 0
   for name, step in steps.items():
     try:
