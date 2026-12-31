@@ -8,7 +8,7 @@ import time
 
 from openpilot.system.ui.lib.wifi_manager import WifiManager
 
-SYNC_TIMEOUT = 1.0  # seconds
+ANSWER_TIMEOUT = 1.0  # seconds
 
 
 class BleWifi(WifiManager):
@@ -16,24 +16,16 @@ class BleWifi(WifiManager):
   def __init__(self):
     super().__init__()
     self._active = False  # only the hotspot is used here: no network scans
-    self._answered = False
-
-  def _update(self, state):
-    self._answered = True
-    super()._update(state)
-
-  def sync(self):
-    """Wait for networkd's current state. It answers every request, so repeat the harmless one"""
-    self.set_active(False)
-    self._answered = False
-    deadline = time.monotonic() + SYNC_TIMEOUT
-    while True:
-      self.process_callbacks()
-      if self._answered or time.monotonic() >= deadline:
-        return
-      time.sleep(0.01)
 
   def is_tethering_active(self) -> bool:
-    # the request alone already sets "hotspot"; "connected" comes once a phone can join, and with it the password
-    self.sync()
-    return self._answered and self._state["hotspot"] and self._state["connected"]
+    """Up, so a phone can join and there is a password. The request alone already sets networkd's "hotspot"."""
+    self.process_callbacks()
+    # networkd reports each step as the hotspot comes up, so rpc.py's poll never waits here: the phone's link runs on
+    # this thread too. Otherwise what we hold may be old. networkd answers every request, so repeat the harmless one
+    if self.connecting_to_ssid != self.tethering_ssid:
+      self._request("active", False, seen=0)
+      deadline = time.monotonic() + ANSWER_TIMEOUT
+      while self._sock is not None and self._state["seen"] != self._sent and time.monotonic() < deadline:
+        time.sleep(0.01)
+        self.process_callbacks()
+    return self._state["seen"] == self._sent and self.connected_ssid == self.tethering_ssid
