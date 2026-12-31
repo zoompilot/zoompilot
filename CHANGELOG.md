@@ -1,3 +1,23 @@
+zoompilot v2026.12.30
+=====================
+* Synced with sunnypilot of 2026-12-30; updating installs a new AGNOS, so it takes longer.
+* New
+  * Bluetooth: connect your phone with the sunnylink app (on by default, turn it off in Bluetooth settings).
+  * comma three works again (sunnypilot). Mazdas on it are vision only, with no radar AEB. I haven't tested one, so tell me how it goes.
+  * jetlink: works with the new Windows app (experimental), and model downloads resume after the network drops.
+  * Driving personality is now in Cruise settings.
+  * New logo on the boot and home screens.
+* Mazda
+  * i-stop: pulls away by itself after the engine stops at a light.
+  * Installing or updating EPS firmware V6 turns on Steer by Angle.
+  * No more "Cruise Is Off" alert when you turn cruise off with the main button.
+  * "Calibrating Radar" only shows on drives that calibrate.
+* Fixed
+  * Updating only switches Mazdas to Smoked Cheddar; other cars keep the model you picked.
+  * Lane Center Assist: less jitter in curves.
+  * "Big Model Active" and speed limit alerts chime once, not again after another alert.
+  * Acura RDX 2021: more cars recognized.
+
 zoompilot 1.0
 =============
 * openpilot 1.0 for Mazda
@@ -19,7 +39,6 @@ zoompilot 1.0
   * zoompilot now reports your version, comma's IDs, car fingerprint and drive stats to me (no VIN, video or location).
 * Fixed
   * Mazda: camera malfunction from the TJA button, and steering faults at startup.
-  * Mazda with i-stop: pulls away by itself after the engine stops at a light.
   * Lane change starting on its own when you engage while pushing the wheel.
   * Video freezing for a whole drive, and the screen staying black after a crash.
 * Everything else: zoompilot.ai/wiki/releases/changelog
