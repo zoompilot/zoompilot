@@ -22,9 +22,9 @@ SPEED_ASSIST = "ExperimentalModeSetSpeed"
 # The personality for each of the stock cruise's distance bars, closest first: the dash has four
 # settings and openpilot three, so the two middle ones share standard
 STOCK_GAP_PERSONALITY = (0, 1, 1, 2)
-# Alerts raised for one frame that end once another alert covers them. AlertManager keeps such an alert for its whole
+# Alerts raised for a moment that end once another alert covers them. AlertManager keeps such an alert for its whole
 # duration and shows it again after, chime included: "Big Model Active" chimed twice on 10 of 35 starts (12-30)
-SHOWN_ONCE = frozenset({"bigModelReady/permanent"})
+SHOWN_ONCE = frozenset({"bigModelReady/permanent", "speedLimitActive/warning", "speedLimitChanged/warning"})
 
 
 class SelfdrivedZP:

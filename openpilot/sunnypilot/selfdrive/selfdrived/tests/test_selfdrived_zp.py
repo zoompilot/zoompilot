@@ -406,19 +406,22 @@ class TestShownOnce:
   READY, BANNER, SWITCHED = "bigModelReady/permanent", "stockEcuInitializing/permanent", "speedAssistSwitched/warning"
 
   @staticmethod
-  def _screen(banner: range, ready: tuple = (), switched: tuple = ()) -> list[str]:
+  def _screen(banner: range, ready: tuple = (), switched: tuple = (), limit: tuple = ("", ())) -> list[str]:
     """What is on screen, one entry per change, from the frames each event is raised on."""
-    sm = {'carStateSP': cs_sp(stock_ecu="starting"), 'modelDataV2SP': messaging.new_message('modelDataV2SP').modelDataV2SP}
+    sm = {s: getattr(messaging.new_message(s), s) for s in ('modelDataV2SP', 'longitudinalPlanSP', 'controlsState')}
+    sm['carStateSP'] = cs_sp(stock_ecu="starting")
     AM, zp, seen = AlertManager(), Selfdrived().zp, [""]
     for frame in range(600):
       events_sp = EventsSP()
       if frame in ready:
         events_sp.add(EventNameSP.bigModelReady)
+      if frame in limit[1]:   # the plan's message, seen for five of selfdrived's frames
+        events_sp.add(getattr(EventNameSP, limit[0]))
       if frame in switched:
         events_sp.zp.add(EventNameZP.speedAssistSwitched)
       if frame in banner:
         events_sp.zp.add(EventNameZP.stockEcuInitializing)
-      AM.add_many(frame, events_sp.create_alerts([ET.PERMANENT, ET.WARNING], [None, car_state(), sm, False, 0, None]))
+      AM.add_many(frame, events_sp.create_alerts([ET.PERMANENT, ET.WARNING], [structs.CarParams(), car_state(), sm, False, 0, None]))
       AM.process_alerts(frame, set())
       zp.end_covered_alert(AM)
       if AM.current_alert.alert_type != seen[-1]:
@@ -430,6 +433,10 @@ class TestShownOnce:
 
   def test_raised_under_the_banner_it_shows_after(self):
     assert self._screen(range(100), ready=(50,)) == [self.BANNER, self.READY, ""]
+
+  @pytest.mark.parametrize("name", ["speedLimitActive", "speedLimitChanged"])
+  def test_covered_adjusting_to_does_not_come_back(self, name):
+    assert self._screen(range(80, 130), limit=(name, range(5))) == [f"{name}/warning", self.BANNER, ""]
 
   def test_any_other_alert_comes_back(self):
     assert self._screen(range(50, 80), switched=(0,)) == [self.SWITCHED, self.BANNER, self.SWITCHED, ""]
