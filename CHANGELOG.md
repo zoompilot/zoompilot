@@ -19,6 +19,7 @@ zoompilot 1.0
   * zoompilot now reports your version, comma's IDs, car fingerprint and drive stats to me (no VIN, video or location).
 * Fixed
   * Mazda: camera malfunction from the TJA button, and steering faults at startup.
+  * Mazda with i-stop: pulls away by itself after the engine stops at a light.
   * Lane change starting on its own when you engage while pushing the wheel.
   * Video freezing for a whole drive, and the screen staying black after a crash.
 * Everything else: zoompilot.ai/wiki/releases/changelog

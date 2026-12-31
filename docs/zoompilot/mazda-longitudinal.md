@@ -580,7 +580,8 @@ RESUME_UNLATCHING at the release comes in two families (33-pulse census over the
 release grammar scan of 2026-08-27):
 
 - a body-latched hold pulses 6 to 11 wire frames (0.12 to 0.20 s, mode 9) while the command
-  ramps off the relaxed -0.001; nothing stock ever pulsed longer than 0.20 s
+  ramps off the relaxed -0.001; with the engine running nothing stock ever pulsed longer than 0.20 s
+  on a CX-5 (i-stop, below)
 - a never-latched stop only blips 1 to 6 wire frames (mostly 2 to 3), starting about 3 wire
   frames after the stop bits drop, once the command has relax-jumped into its release band
 
@@ -592,7 +593,7 @@ rather than on the fault.
 
 Stock never puts STOPPING and RESUME_UNLATCHING on the wire together: its stop bits are already
 dropped when the pulse fires, every release. A re-hold while a pulse is still playing therefore
-waits the pulse out, and a pulse is never restarted while one is playing (stock pulses exactly
+waits the pulse out (except with the engine off, i-stop below), and a pulse is never restarted while one is playing (stock pulses exactly
 once per release).
 
 ### The pulse is immediate
@@ -612,6 +613,31 @@ pulse gets exactly one more, the same tuple as the first (stop bits down, comman
 unlatch set), the only shape stock has for a latched release. Stock itself never pulses twice, so
 a second retry has no attested shape behind it. The window restarts from zero whenever the body
 lets go, so it counts only an unbroken run of the body ignoring us.
+
+### i-stop
+
+On a car with i-stop the engine goes off about half a second after the body takes the hold, and a CX-5's
+body then ignores the pulse until the engine runs. Our 0.18 s pulse and its retry were spent on a car
+that stayed stopped until the driver used the gas: five held stops with the plan asking to go for 0.6 to
+2.2 s, four under the radar teardown (55b9 routes 00000233 and 00000234) and one under the race (e352 route
+000000bd).
+
+The PCM reports i-stop in GEAR_RELATED.I_STOP_STATE (0x130 byte 3, high nibble): 10 ready, 5 asked to
+stop, 6 stopping, 7 stopped, 9 restarting, until the car has moved off. A car without i-stop never leaves
+1 to 3 (about 850 routes sampled), so `CS.i_stopped` (6, 7 or 9 with the engine under 500 rpm) is never true there.
+
+Stock's launch from it (55b9 route 00000260, CX-5; route 29, CX-9): the PCM restarts the engine 50 to 80 ms
+after the first RES press, or on the driver's gas, and the radar raises RESUME_UNLATCHING 20 to 30 ms
+later, command still at raw -1. It keeps the pulse up until the body has let go: on the CX-5 10 to 20 ms
+after the engine passes 500 rpm, about 0.4 s after the press, on the CX-9 60 ms into the pulse with the
+engine still off. So a latched release with the engine off presses RES and holds the pulse until the
+engine runs (`StandstillHold.restarting_engine`), then lets the pulse play its usual length. The PCM moves
+to 9 before the radar's pulse is on the bus, so it takes the press itself; RES with the radar silenced
+has not been driven yet.
+
+It gives up after `ENGINE_RESTART_FRAMES` (2.0 s) and the body keeps the car; the plan stopping and asking
+again starts over, and an engine that comes back by itself gets the one retry pulse. A plan that stops during the restart takes the
+pulse down at once.
 
 ### Release debounce
 
@@ -910,7 +936,8 @@ needs the release, and re-arm the PCM's 3 s window after one.
 Under openpilot longitudinal the hold is released in-protocol (stop bits drop, RESUME_UNLATCHING
 pulses, the command ramps positive), which is what the car's own MRCC does: across 23 stock
 body-latched-hold releases with cruise engaged, 0 put a RES press on the bus and all 23 pulsed
-RESUME_UNLATCHING (`tools/mazda_long/scan_stock_release.py`). Toyota, Honda and Hyundai gate
+RESUME_UNLATCHING (`tools/mazda_long/scan_stock_release.py`). The one exception is an engine i-stop has
+turned off, which RES restarts (i-stop, above); ICBM is held off CRZ_BTNS for it. Toyota, Honda and Hyundai gate
 their resume button off `openpilotLongitudinalControl` the same way. Pressing it under op-long
 would also put a second writer on CRZ_BTNS at the release, which ICBM owns.
 
@@ -1046,6 +1073,7 @@ the dash lane indicators, so those two stay zeroed.
 | `MAZDA_MAIN_OFF_DEBOUNCE` | 10 PEDALS samples | `MAIN_OFF_DEBOUNCE_SAMPLES` | derived |
 | `RESUME_UNLATCH_LATCHED_FRAMES` | 0.18 s (9 wire frames) | latched pulses 6 to 11 wire frames, mode 9 | 33-pulse census |
 | `RESUME_REPULSE_FRAMES` | 1.0 s | body answered all 10 pulses in 30 to 51 ms | 103, 115, 118, 11d, 12c, 132, 139, fe |
+| `ENGINE_RESTART_FRAMES` | 2.0 s | the engine ran about 0.4 s after RES in all three restarts logged | 00000260, 9a93 00000018 |
 | `RELEASE_DEBOUNCE_FRAMES` | 0.2 s | lead opening >= +0.31 m/s at all 23 stock latched pulses | corpus |
 | `RELEASE_FIRM_ACCEL`, `RELEASE_FIRM_FRAMES` | 0.3 m/s2, 0.05 s | standstill blips peak <= 0.25 (25 of 26) | 683 alpha-long segments |
 | `ACCEL_HOLD_LATCHED` | raw -1 (-1/1024 m/s2) | stock relaxes 0 to 40 ms after HOLD_STATE goes HOLDING, 43 of 43 | 43 stock holds |
