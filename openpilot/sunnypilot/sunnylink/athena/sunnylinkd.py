@@ -36,8 +36,7 @@ from openpilot.selfdrive.modeld.helpers import chestnut_present
 from openpilot.sunnypilot.models.model_name import DEFAULT_MODEL
 from openpilot.sunnypilot.selfdrive.car.sync_sunnylink_params import update_car_list_param
 from openpilot.sunnypilot.sunnylink.api import SunnylinkApi
-from openpilot.sunnypilot.sunnylink.athena.params_guard import ONROAD_CYCLE_PARAMS, REDIRECTED_PARAMS, is_local_param, \
-  remote_write_refusal, request_onroad_cycle
+from openpilot.sunnypilot.sunnylink.athena.params_guard import is_local_param, remote_write
 from openpilot.sunnypilot.sunnylink.utils import sunnylink_need_register, sunnylink_ready, get_param_as_byte, save_param_from_base64_encoded_string
 from openpilot.sunnypilot.sunnylink.capabilities import generate_capabilities, CAPABILITY_LABELS, CAR_CAPABILITY_FIELDS
 from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import generate_schema
@@ -242,17 +241,13 @@ def getParams(params_keys: list[str], compression: bool = False) -> str | dict[s
 def saveParams(params_to_update: dict[str, str], compression: bool = False) -> None:
   params = Params()
   for key, value in params_to_update.items():
-    key = REDIRECTED_PARAMS.get(key, key)
-    if (refusal := remote_write_refusal(params, key)) is not None:
-      cloudlog.warning(f"sunnylinkd.saveParams.blocked: {key} {refusal}")
-      continue
     if key in PLAIN_TEXT_PARAMS:
       value = base64.b64encode(value.encode()).decode()
 
     try:
-      before = params.get(key) if key in ONROAD_CYCLE_PARAMS else None
-      save_param_from_base64_encoded_string(key, value, compression)
-      request_onroad_cycle(params, key, before)
+      refusal = remote_write(params, key, lambda k, v=value: save_param_from_base64_encoded_string(k, v, compression))
+      if refusal is not None:
+        cloudlog.warning(f"sunnylinkd.saveParams.blocked: {key} {refusal}")
     except Exception as e:
       cloudlog.error(f"sunnylinkd.saveParams.exception {e}")
 

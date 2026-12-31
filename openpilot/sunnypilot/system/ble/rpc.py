@@ -14,8 +14,7 @@ from openpilot.common.params import ParamKeyType
 from openpilot.common.version import get_version
 from openpilot.selfdrive.modeld.helpers import chestnut_present
 from openpilot.sunnypilot import jetlink_adapter
-from openpilot.sunnypilot.sunnylink.athena.params_guard import ONROAD_CYCLE_PARAMS, REDIRECTED_PARAMS, is_local_param, \
-  remote_write_refusal, request_onroad_cycle
+from openpilot.sunnypilot.sunnylink.athena.params_guard import is_local_param, remote_write, remote_write_refusal
 from openpilot.sunnypilot.models.model_name import DEFAULT_MODEL
 from openpilot.sunnypilot.sunnylink.capabilities import CAPABILITY_LABELS, CAR_CAPABILITY_FIELDS, generate_capabilities
 from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import generate_schema
@@ -235,7 +234,6 @@ class Rpc:
     values = args.get("values")
     if not isinstance(values, dict):
       raise _refused("values must be an object")
-    values = {REDIRECTED_PARAMS.get(key, key): value for key, value in values.items()}
     self._check_keys(list(values))
     self._check_known(list(values))
     for key, value in values.items():
@@ -244,10 +242,9 @@ class Rpc:
       except (TypeError, ValueError) as e:
         raise _refused(f"bad value for {key}") from e
     for key, value in values.items():
-      before = self._params.get(key) if key in ONROAD_CYCLE_PARAMS else None
-      self._params.put(key, value, block=True)
-      request_onroad_cycle(self._params, key, before)
-    return {"ok": list(args["values"])}
+      if (refusal := remote_write(self._params, key, lambda k, v=value: self._params.put(k, v, block=True))) is not None:
+        raise _refused(f"{key} {refusal}")  # it was still allowed above
+    return {"ok": list(values)}
 
   def _params_metadata(self) -> dict:
     try:

@@ -86,6 +86,11 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
       for k in ("IsEngaged", "IsOffroad", "AlphaLongitudinalEnabled", "OnroadCycleRequested"):
         p.remove(k)
 
+  def test_onroad_cycle_params_come_from_the_settings_schema(self):
+    from openpilot.sunnypilot.sunnylink.athena.params_guard import onroad_cycle_params
+    assert {"AlphaLongitudinalEnabled", "MazdaStockCruise", "ToyotaEnhancedBsm"} <= onroad_cycle_params()
+    assert "IsMetric" not in onroad_cycle_params()
+
   def test_saveParams_blocked_eps_flash_and_test_modes(self):
     on = base64.b64encode(b"1").decode()
     keys = ("EpsFlashCommand", "EpsFlashLock", "EpsFlashPage", "EpsFlashSession", "EpsFlashStatus",

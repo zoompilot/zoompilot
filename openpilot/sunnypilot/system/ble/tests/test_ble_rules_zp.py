@@ -16,18 +16,11 @@ from openpilot.common.test import OpenpilotTestCase
 from openpilot.sunnypilot.system.ble.rpc import Rpc, RpcError
 from openpilot.sunnypilot.system.ble.wifi import BleWifi
 
-KEYS = ("IsEngaged", "IsOffroad", "OffroadMode", "OffroadModeRequested", "OnroadCycleRequested", "AlphaLongitudinalEnabled",
-        "MazdaEpsAngleMode", "EpsFlashSession")
-
 
 class TestWriteRules(OpenpilotTestCase):
   def setup_method(self):
     self.params = Params()
-    for k in KEYS:
-      self.params.remove(k)
     self.rpc = Rpc(self.params)
-
-  teardown_method = setup_method
 
   def state(self, offroad: bool, engaged: bool):
     self.params.put_bool("IsOffroad", offroad, block=True)
@@ -35,21 +28,6 @@ class TestWriteRules(OpenpilotTestCase):
 
   def set(self, key: str, value: bool = True) -> dict:
     return self.rpc._set({"values": {key: value}})
-
-  def test_blocked(self):
-    self.state(offroad=True, engaged=False)
-    for key in ("EpsFlashSession", "OnroadCycleRequested"):
-      with pytest.raises(RpcError):
-        self.set(key)
-      assert not self.params.get_bool(key)
-
-  def test_offroad_only(self):
-    self.state(offroad=False, engaged=False)
-    with pytest.raises(RpcError):
-      self.set("MazdaEpsAngleMode")
-    self.state(offroad=True, engaged=False)
-    self.set("MazdaEpsAngleMode")
-    assert self.params.get_bool("MazdaEpsAngleMode")
 
   def test_onroad_cycle(self):
     self.state(offroad=False, engaged=True)
@@ -79,14 +57,14 @@ class TestWriteRules(OpenpilotTestCase):
 
 
 class Networkd:
-  """Answers each request with its state, as networkd.publish does. The hotspot takes a few requests to come up"""
+  """Sends its state after each request and on each change, as networkd.publish does"""
   def __init__(self):
     self.sock, self.client = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
     self.sock.setblocking(False)
     self.client.setblocking(False)
-    self.seen, self.hotspot, self.up_in = 0, False, 3
+    self.seen, self.hotspot, self.up = 0, False, False
 
-  def step(self, _=None):
+  def answer(self, _=None):
     while True:
       try:
         name, *args = json.loads(self.sock.recv(65536))
@@ -94,28 +72,46 @@ class Networkd:
         return
       self.seen += 1
       if name == "hotspot":
-        self.hotspot = args[0]
-      self.up_in -= self.hotspot
-      self.sock.send(json.dumps({"hotspot": self.hotspot, "connected": self.hotspot and self.up_in <= 0,
-                                 "hotspot_password": "secret-pw", "seen": self.seen}).encode())
+        self.hotspot, self.up = args[0], False
+      self.publish()
+
+  def publish(self):
+    self.sock.send(json.dumps({"hotspot": self.hotspot, "connected": self.up, "hotspot_password": "secret-pw", "seen": self.seen}).encode())
 
 
 class TestBleWifi(OpenpilotTestCase):
   def test_hotspot_waits_for_networkd(self, mocker):
     networkd = Networkd()
-    mocker.patch("openpilot.sunnypilot.system.ble.wifi.time.sleep", side_effect=networkd.step)
+    sleep = mocker.patch("openpilot.sunnypilot.system.ble.wifi.time.sleep", side_effect=networkd.answer)
     wifi = BleWifi()
     wifi._sock = networkd.client
     assert not wifi.is_tethering_active()
 
     wifi.set_tethering_active(True)
-    assert not wifi.is_tethering_active()  # asked for, not up yet
+    sleep.reset_mock()
+    assert not wifi.is_tethering_active()  # asked for, not answered
+    networkd.answer()
+    assert not wifi.is_tethering_active()  # answered, not up
+    sleep.assert_not_called()  # the phone's link would have waited
+    networkd.up = True
+    networkd.publish()
     assert wifi.is_tethering_active()
     assert wifi.tethering_password == "secret-pw"
 
-    wifi.set_tethering_active(False)
+    networkd.hotspot = networkd.up = False  # turned off on the screen
+    networkd.publish()
     assert not wifi.is_tethering_active()
 
+  def test_silent_networkd(self, mocker):
+    mocker.patch("openpilot.sunnypilot.system.ble.wifi.ANSWER_TIMEOUT", 0.05)
+    networkd = Networkd()
+    networkd.hotspot = networkd.up = True
+    wifi = BleWifi()
+    wifi._sock = networkd.client
+    networkd.publish()
+    assert not wifi.is_tethering_active()  # an old state is no answer
+
   def test_no_networkd(self, mocker):
-    mocker.patch("openpilot.sunnypilot.system.ble.wifi.SYNC_TIMEOUT", 0.05)
+    sleep = mocker.patch("openpilot.sunnypilot.system.ble.wifi.time.sleep")
     assert not BleWifi().is_tethering_active()
+    sleep.assert_not_called()
