@@ -609,6 +609,7 @@ class SelfdriveD:
 
     self.AM.add_many(self.sm.frame, alerts + alerts_sp)
     self.AM.process_alerts(self.sm.frame, clear_event_types)
+    self.selfdrived_zp.end_covered_alert(self.AM)
 
   def publish_selfdriveState(self, CS):
     # selfdriveState
