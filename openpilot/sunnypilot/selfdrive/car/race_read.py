@@ -169,7 +169,9 @@ class RaceRead:
   @property
   def state(self) -> str:
     """CarStateZP.raceRead: the driver's view."""
-    return "waiting" if self.needed else "measured" if self.ready else "none"
+    if not self.needed:
+      return "measured" if self.ready else "none"
+    return "linking" if self.trusted and not self.heard else "waiting"
 
   def update(self, CC_SP) -> None:
     """Once per control frame, on the CarControlSP the controller is about to get."""

@@ -84,6 +84,7 @@ def test_a_first_drive_waits_until_the_panda_has_measured(reports):
   link = Link()
   assert SEED_KEY not in link.params.values
   assert link.step() == (True, True)                    # before the panda's first word
+  assert link.read.state == "waiting"
   assert link.step(telemetry(NEEDED), telemetry(SWEEP)) == (True, True)
   assert link.read.state == "waiting"
   assert link.step(telemetry(**MEASURED_TEL)) == (False, False)
@@ -95,6 +96,15 @@ def test_a_first_drive_waits_until_the_panda_has_measured(reports):
   # stored and reported once
   link.step(telemetry(**MEASURED_TEL))
   assert len(reports) == 1
+
+
+def test_with_a_stored_read_only_the_pandas_first_word_is_waited_for():
+  link = Link(**{STORE_KEY: KEPT})
+  assert link.step() == (True, True)   # longitudinal waits; the driver is not told to
+  assert link.read.state == "linking"
+  # the panda came up without the seed: this drive has to measure after all
+  assert link.step(telemetry(NEEDED)) == (True, True)
+  assert link.read.state == "waiting"
 
 
 def test_a_read_that_has_stayed_put_is_raced_on_and_measured_without_waiting(reports):
@@ -251,8 +261,9 @@ def test_a_pcm_that_reads_anew_at_every_power_up_waits_every_drive(reports):
   stored = {**RECORD, "pcm": "SHBT-188K2-F", "phase": 6710, "lo": 6506, "width": 409, "drives": 2}
   link = Link(pcm=b"SHBT-188K2-F", **{STORE_KEY: stored})
   assert SEED_KEY not in link.params.values
-  assert link.step(telemetry(NEEDED)) == (True, True)
+  assert link.step() == (True, True)
   assert link.read.state == "waiting"
+  assert link.step(telemetry(NEEDED)) == (True, True)
   assert link.step(telemetry(DONE, MEASURED, TIMED, phase=13837, lo=13705, width=264, seen=1)) == (False, False)
   assert link.read.state == "measured"
   assert link.params.get(STORE_KEY)["phase"] == 13837   # still kept and reported, for what the last drive found

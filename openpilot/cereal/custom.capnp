@@ -871,6 +871,7 @@ struct CarStateZP @0xc879af11c43cb400 {
   # The radar race's wait for the panda to measure where the PCM reads the radar's frame (race_read.py):
   # waiting on a car with no earlier drive's read to race on, measured from the frame that wait ends by
   # measuring. While waiting, stockEcu carries what the driver has to do; this says why, for the wording.
+  # linking: an earlier drive's read is there and only the panda's first word is not, which takes up to a second.
   raceRead @8 :RaceRead;
   # Why the radar race's monitor (Mazda carstate update_race) says the race is lost, while it does: the PCM's
   # radar-cruise inhibit, its echo showing the radar's command, or a frozen echo. none otherwise and on other cars.
@@ -913,6 +914,7 @@ struct CarStateZP @0xc879af11c43cb400 {
     none @0;
     waiting @1;
     measured @2;
+    linking @3;
   }
 
   enum RaceLost {
