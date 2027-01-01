@@ -35,6 +35,9 @@ from openpilot.system.ui.sunnypilot.widgets.tree_dialog import TreeOptionDialog,
 if gui_app.sunnypilot_ui():
   from openpilot.system.ui.sunnypilot.widgets.list_view import button_item_sp as button_item
 
+# the Big Model row's name; otherwise it is green while it drives and grey while it doesn't
+BIG_STATE_COLORS = {'failed': rl.RED, 'loading': rl.GOLD}
+
 
 class ModelsLayout(Widget):
   def __init__(self):
@@ -79,7 +82,7 @@ class ModelsLayout(Widget):
       buttons=[lambda m=m: tr(LINK_MODE_TITLES[m]) for m in PANEL_MODES],
       param=KEYS.link, button_width=300, inline=False)
 
-    self.download_item = download_status_item(lambda: tr("Download") if self._downloading else tr("Model Status"))
+    self.download_item = download_status_item(tr("Download"))
 
     self.refresh_item = button_item(tr("Refresh Model List"),
                                     lambda: tr("FETCHING...") if self._refreshing else tr("REFRESH"), "",
@@ -182,7 +185,7 @@ class ModelsLayout(Widget):
     self.cancel_download_item.set_visible(False)
     self._downloading = False
     self._verifying = False
-    self.download_item.set_visible(True)
+    self.download_item.set_visible(False)
 
     self._clearing = ui_state.params.get_bool("ModelManager_ClearCache")
     if self._clearing:
@@ -196,9 +199,11 @@ class ModelsLayout(Widget):
     progresses = [model.artifact.downloadProgress for model in bundle.models if model.artifact.fileName] if bundle else []
     if bundle is None or not progresses or bundle.status not in (custom.ModelManagerSP.DownloadStatus.downloading,
                                                                  custom.ModelManagerSP.DownloadStatus.failed):
-      self.download_item.action_item.update(name="", segments=self._slot_segments())
+      self.download_item.action_item.update(name="")  # the next download's bar starts from its own progress
       return
 
+    # a failed download stays on the row until the next request
+    self.download_item.set_visible(True)
     self.cancel_download_item.set_visible(ui_state.params.get("ModelManager_DownloadRef") is not None)
     if bundle.status == custom.ModelManagerSP.DownloadStatus.downloading:
       device._reset_interactive_timeout()
@@ -210,29 +215,6 @@ class ModelsLayout(Widget):
     self._downloading = self.download_item.action_item.downloading
     ds = custom.ModelManagerSP.DownloadStatus
     self._verifying = any(getattr(p.status, 'raw', p.status) == ds.verifying for p in progresses)
-
-  def _slot_segments(self):
-    """small and big slots side by side; green marks the slot whose pick is actually
-    driving (runner-matched, so a failed Default big greens neither slot), an empty
-    slot shows its default."""
-    big_state = big_model_state()
-    carry_source, carry_internal, _ = carrying_model()
-    segments = []
-    for source, label in (("qcom", tr("small")), ("chestnut", tr("big"))):
-      if segments:
-        segments.append(("|", rl.GRAY, None, None))
-      bundle = get_selected_bundle(ui_state.params, source)
-      name = bundle.internalName if bundle else default_model_name(source)
-      color = ON_COLOR if (source == carry_source and name == carry_internal) else rl.LIGHTGRAY
-      name = "● " + name
-      if source == "chestnut":
-        if big_state == 'failed':
-          color = rl.RED
-        elif big_state == 'loading':
-          color = rl.GOLD
-      segments.append((label, rl.GRAY, None, None))
-      segments.append((name, color, None, None))
-    return segments
 
   @staticmethod
   def _set_item_note(item, text):
@@ -246,7 +228,7 @@ class ModelsLayout(Widget):
       item.set_description("")
 
   def _status_note(self) -> str:
-    """The failover story for the Model Status row. A chestnut's is one-way big ->
+    """The failover story, the Big Model row's description. A chestnut's is one-way big ->
     small and runner-matched: a Default big can only fall back to the Default
     small (stock modeld), a custom big has no automatic fallback yet.
     Jetlink's goes both ways, all drive."""
@@ -401,17 +383,20 @@ class ModelsLayout(Widget):
     self.model_manager = ui_state.sm["modelManagerSP"]
     self._handle_bundle_download_progress()
 
+    # green marks the slot whose pick is driving: when a Default big can't, the Default small does, not the small slot's pick
     carry_source, _, carry_display = carrying_model()
     for item, item_source in ((self.small_model_item, "qcom"), (self.big_model_item, "chestnut")):
       bundle = get_selected_bundle(ui_state.params, item_source)
       name = bundle.displayName if bundle else default_model_name(item_source)
       color = ON_COLOR if (item_source == carry_source and name == carry_display) else style.ITEM_TEXT_VALUE_COLOR
+      if item_source == "chestnut":
+        color = BIG_STATE_COLORS.get(big_model_state(), color)
       item.action_item.set_value(name, color)
 
     note = self._status_note()
     if note != self._last_note:
       self._last_note = note
-      self._set_item_note(self.download_item, note)
+      self._set_item_note(self.big_model_item, note)
 
     offroad = ui_state.is_offroad()
     self.small_model_item.action_item.set_enabled(offroad)
