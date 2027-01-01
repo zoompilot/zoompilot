@@ -9,6 +9,7 @@ import tomllib
 from difflib import SequenceMatcher
 
 from opendbc.car import structs
+from opendbc.sunnypilot.car.lateral_tune import nnlc_model_valid
 from openpilot.common.basedir import BASEDIR
 
 TORQUE_NN_MODEL_PATH = os.path.join(BASEDIR, "openpilot", "sunnypilot", "neural_network_data", "neural_network_lateral_control")
@@ -60,7 +61,7 @@ def get_nn_model_path(CP: structs.CarParams) -> tuple[str, str, bool]:
 
       exact_match = False
 
-  if CP.steerControlType != structs.CarParams.SteerControlType.torque:
+  if CP.steerControlType != structs.CarParams.SteerControlType.torque or not nnlc_model_valid(CP):
     model_path = MOCK_MODEL_PATH
 
   model_name = os.path.splitext(os.path.basename(model_path))[0]

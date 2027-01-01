@@ -102,3 +102,15 @@ class TestNeuralNetworkLateralControl(OpenpilotTestCase):
       controller.extension.update_limits()
       _, _, lac_log = controller.update(True, CS, VM, params, False, 1, pose, False, 0.2)
     assert lac_log.saturated
+
+  def test_no_model_for_a_car_that_inverts_its_eps(self):
+    # CHEVROLET_VOLT.json was trained on the torque request, and the Volt's carcontroller takes the EPS's output
+    params = Params()
+    params.put_bool("NeuralNetworkLateralControl", True)
+    CarInterface = interfaces[GM.CHEVROLET_VOLT]
+    CP = CarInterface.get_non_essential_params(GM.CHEVROLET_VOLT)
+    CI = CarInterface(CP, CarInterface.get_non_essential_params_sp(CP, GM.CHEVROLET_VOLT))
+    sunnypilot_interfaces.setup_interfaces(CI, params)
+    assert CI.CP_SP.neuralNetworkLateralControl.model.name == "MOCK"
+    controller = LatControlTorque(CI.CP.as_reader(), convert_to_capnp(CI.CP_SP).as_reader(), CI, DT_CTRL)
+    assert not controller.extension.has_nn_model
