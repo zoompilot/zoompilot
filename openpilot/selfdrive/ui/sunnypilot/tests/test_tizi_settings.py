@@ -522,6 +522,25 @@ def test_the_model_rows_tell_what_jetlink_does(models_page, state, fields, big, 
   assert layout.big_model_item.description_visible
 
 
+@pytest.mark.parametrize(("fields", "big"), [
+  ({"ready": True}, "green"),
+  # the pick isn't built yet: the last model the Jetson built drives, which neither row names
+  ({"standin": "Firehose"}, "grey"),
+])
+def test_the_big_model_row_is_green_while_jetlink_drives_its_pick(models_page, fields, big):
+  from openpilot.selfdrive.ui.sunnypilot.tests.helpers import jetlink_status
+  from openpilot.system.ui.sunnypilot.lib.styles import style
+  from openpilot.system.ui.widgets.toggle import ON_COLOR
+
+  colors = {"green": ON_COLOR, "grey": style.ITEM_TEXT_VALUE_COLOR}
+  view = jetlink_status(enabled=True, present=True, model="Cinque Terre", default_model="Cinque Terre", **fields)
+  # the slot's default, and a pick under its dated catalog name
+  for picks in ({}, {"chestnut": "Cinque Terre (September 17, 2026)"}):
+    layout = models_page(state="ACTIVE", board=False, jetlink=view, picks=picks)
+    assert layout.big_model_item.action_item._value_color == colors[big]
+    assert layout.small_model_item.action_item._value_color == style.ITEM_TEXT_VALUE_COLOR
+
+
 def test_the_big_model_note_follows_the_state_and_reopens_with_the_page(models_page):
   layout = models_page(**CHESTNUT_READY)
   height = layout.big_model_item.rect.height

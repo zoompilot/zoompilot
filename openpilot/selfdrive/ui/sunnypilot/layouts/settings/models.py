@@ -385,11 +385,16 @@ class ModelsLayout(Widget):
 
     # green marks the slot whose pick is driving: when a Default big can't, the Default small does, not the small slot's pick
     carry_source, _, carry_display = carrying_model()
+    # Jetlink drives the Big Model row's pick once it is built, and a stand-in until then
+    jetlink = ui_state.jetlink
+    jetlink_drives_pick = carry_source == "accelerator" and jetlink is not None and jetlink.ready
     for item, item_source in ((self.small_model_item, "qcom"), (self.big_model_item, "chestnut")):
       bundle = get_selected_bundle(ui_state.params, item_source)
       name = bundle.displayName if bundle else default_model_name(item_source)
       color = ON_COLOR if (item_source == carry_source and name == carry_display) else style.ITEM_TEXT_VALUE_COLOR
       if item_source == "chestnut":
+        if jetlink_drives_pick:
+          color = ON_COLOR
         color = BIG_STATE_COLORS.get(big_model_state(), color)
       item.action_item.set_value(name, color)
 
