@@ -423,6 +423,169 @@ def test_lane_center_assist_is_off_on(params):
     assert params.get_bool("Blendful") is on
 
 
+@pytest.fixture
+def models_page(params, monkeypatch):
+  """Draw the Models page for a state of the big model and of the model manager."""
+  from types import SimpleNamespace
+
+  from openpilot.cereal import custom
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.models import ModelsLayout
+  from openpilot.selfdrive.ui.sunnypilot.tests.helpers import render
+  from openpilot.selfdrive.ui.ui_state import ChestnutState, ui_state
+
+  layout = ModelsLayout()
+
+  def draw(state="DISCONNECTED", board=True, active=None, loading=False, offroad=False, jetlink=None, picks=None, download=None, width=1600):
+    manager = custom.ModelManagerSP.new_message()
+    if download is not None:
+      bundle = manager.init("selectedBundle")
+      bundle.internalName, bundle.status = "Firehose", download.get("bundle", "downloading")
+      artifact = bundle.init("models", 1)[0].init("artifact")
+      artifact.fileName = "firehose.pkl"
+      artifact.downloadProgress.status, artifact.downloadProgress.progress = download["status"], download.get("progress", 0)
+    for key, value in {"chestnut_present": board, "chestnut_active": active, "chestnut_loading": loading, "jetlink": jetlink,
+                       "chestnut_state": ChestnutState[state], "is_offroad": lambda: offroad,
+                       "sm": {"modelManagerSP": manager, "lateralDelay": SimpleNamespace(lateralDelay=0.2)}}.items():
+      monkeypatch.setattr(ui_state, key, value)
+    bundles = {source: SimpleNamespace(internalName=name, displayName=name, ref=name) for source, name in (picks or {}).items()}
+    for module in ("layouts.settings.models", "model_info"):
+      monkeypatch.setattr(f"openpilot.selfdrive.ui.sunnypilot.{module}.get_selected_bundle", lambda _, source: bundles.get(source))
+    render(layout, width, 1000)
+    return layout
+
+  yield draw
+  params.remove("ModelManager_DownloadRef")
+
+
+CHESTNUT_READY = {"state": "READY", "offroad": True}
+CHESTNUT_ACTIVE = {"state": "ACTIVE", "active": True}
+CHESTNUT_LOADING = {"state": "LOADING", "loading": True}
+CHESTNUT_FAILED = {"state": "FAILED", "active": False}
+
+
+@pytest.mark.parametrize(("state", "small", "big", "note"), [
+  ({"board": False, "offroad": True}, "green", "grey", ""),
+  ({"board": False}, "green", "grey", ""),
+  (CHESTNUT_READY, "grey", "green", "{big} will drive. If it fails during a drive, {small} takes over until the next drive."),
+  (CHESTNUT_ACTIVE, "grey", "green", "{big} will drive. If it fails during a drive, {small} takes over until the next drive."),
+  (CHESTNUT_LOADING, "grey", "gold", "{small} drives until the big model is ready."),
+  (CHESTNUT_FAILED, "green", "red", "Big model unavailable, {small} is driving until the next drive."),
+  # the board is there and no big model is compiled for it
+  ({"state": "UNCOMPILED", "offroad": True}, "grey", "red", "Big model unavailable, {small} is driving until the next drive."),
+  # a custom big has no fallback, so nothing is green once it fails
+  ({**CHESTNUT_READY, "picks": {"chestnut": "Custom Big"}}, "grey", "green", "Custom Big will drive when the chestnut is ready."),
+  ({**CHESTNUT_LOADING, "picks": {"chestnut": "Custom Big"}}, "grey", "gold", "Getting the big model ready."),
+  ({**CHESTNUT_FAILED, "picks": {"chestnut": "Custom Big"}}, "grey", "red", "Big model unavailable until the next drive."),
+  # a Default big falls back to the Default small, which is not the small pick
+  ({**CHESTNUT_FAILED, "picks": {"qcom": "Custom Small"}}, "grey", "red", "Big model unavailable, {small} is driving until the next drive."),
+])
+def test_the_model_rows_tell_which_model_drives(models_page, state, small, big, note):
+  """There is no line of its own for this: the rows' colors and the Big Model row's description say it."""
+  import raylib_nb as rl
+
+  from openpilot.selfdrive.ui.sunnypilot.model_info import default_model_name
+  from openpilot.system.ui.sunnypilot.lib.styles import style
+  from openpilot.system.ui.widgets.toggle import ON_COLOR
+
+  colors = {"green": ON_COLOR, "grey": style.ITEM_TEXT_VALUE_COLOR, "gold": rl.GOLD, "red": rl.RED}
+  layout = models_page(**state)
+  assert layout.small_model_item.action_item._value_color == colors[small]
+  assert layout.big_model_item.action_item._value_color == colors[big]
+  note = note.format(big=default_model_name("chestnut"), small=default_model_name("qcom"))
+  assert layout.big_model_item.description == note
+  assert layout.big_model_item.description_visible == bool(note)
+  assert not layout.download_item.is_visible and not layout.cancel_download_item.is_visible
+
+
+@pytest.mark.parametrize(("state", "fields", "big", "note"), [
+  ("UNCOMPILED", {}, "red", "Big model unavailable, {small} is driving until the next drive."),
+  ("LOADING", {}, "gold", "{small} drives until the big model is ready."),
+  ("READY", {"ready": True}, "grey", "Cinque Terre will drive."),
+  ("WAITING", {"ready": True}, "grey", "Cinque Terre is ready. Disengage fully, then re-engage to switch."),
+  ("DISCONNECTED", {}, "grey", "Cinque Terre will drive when Jetlink is ready."),
+  ("DISCONNECTED", {"standin": "Firehose"}, "grey", "Firehose drives until Cinque Terre is ready."),
+  ("FAILED", {}, "red", "Big model unavailable, {small} is driving until the next drive."),
+])
+def test_the_model_rows_tell_what_jetlink_does(models_page, state, fields, big, note):
+  import raylib_nb as rl
+
+  from openpilot.selfdrive.ui.sunnypilot.model_info import default_model_name
+  from openpilot.selfdrive.ui.sunnypilot.tests.helpers import jetlink_status
+  from openpilot.system.ui.sunnypilot.lib.styles import style
+  from openpilot.system.ui.widgets.toggle import ON_COLOR
+
+  view = jetlink_status(enabled=True, present=True, model="Cinque Terre", **fields)
+  layout = models_page(state=state, board=False, jetlink=view)
+  assert layout.small_model_item.action_item._value_color == ON_COLOR
+  assert layout.big_model_item.action_item._value_color == {"grey": style.ITEM_TEXT_VALUE_COLOR, "gold": rl.GOLD, "red": rl.RED}[big]
+  assert layout.big_model_item.description == note.format(small=default_model_name("qcom"))
+  assert layout.big_model_item.description_visible
+
+
+def test_the_big_model_note_follows_the_state_and_reopens_with_the_page(models_page):
+  layout = models_page(**CHESTNUT_READY)
+  height = layout.big_model_item.rect.height
+  layout.big_model_item.show_description(False)
+  layout.show_event()
+  models_page(**CHESTNUT_READY)
+  assert layout.big_model_item.description_visible and layout.big_model_item.rect.height == height
+  # the board unplugged: no note, and its space is given back
+  models_page(board=False, offroad=True)
+  assert not layout.big_model_item.description_visible
+  assert layout.big_model_item.rect.height == layout.small_model_item.rect.height < height
+
+
+def test_the_download_row_shows_only_for_a_download(models_page, params):
+  params.put("ModelManager_DownloadRef", "firehose", block=True)
+  layout = models_page(download={"status": "downloading", "progress": 40})
+  row = layout.download_item
+  assert row.is_visible and row.title == "Download" and row.action_item.downloading
+  assert row.action_item.name == "Firehose" and row.action_item._progress.x == 40
+  assert layout.cancel_download_item.is_visible and layout.cancel_download_item.title == "Cancel Download"
+
+  models_page(download={"status": "verifying", "progress": 100})
+  assert row.is_visible and row.action_item.status_text == "verifying"
+  assert layout.cancel_download_item.is_visible and layout.cancel_download_item.title == "Cancel Verification"
+
+  layout.cancel_download_item.callback()
+  assert params.get("ModelManager_DownloadRef") is None
+  models_page()
+  assert not row.is_visible and not layout.cancel_download_item.is_visible
+
+  # the next download starts from its own progress, not from the last one's
+  models_page(download={"status": "downloading", "progress": 5})
+  assert row.action_item._progress.x == 5
+
+
+def test_a_failed_download_stays_on_its_row(models_page):
+  # the model manager keeps it until the next request
+  layout = models_page(download={"bundle": "failed", "status": "failed"})
+  assert layout.download_item.is_visible and not layout.cancel_download_item.is_visible
+  assert layout.download_item.action_item._idle_text == "Firehose - download failed"
+
+
+def test_nothing_scrolls_with_the_default_models(models_page, monkeypatch):
+  """A name that scrolls keeps the page drawing for as long as it is open."""
+  from openpilot.system.ui.widgets.label import UnifiedLabel
+
+  scrolling = set()
+  draw_label = UnifiedLabel._render
+
+  def watch(label, rect):
+    draw_label(label, rect)
+    if label._needs_scroll:
+      scrolling.add(label.text)
+  monkeypatch.setattr(UnifiedLabel, "_render", watch)
+  width = 1560  # what the settings panel leaves a page
+  for state in ({"board": False, "offroad": True}, CHESTNUT_READY, CHESTNUT_ACTIVE, CHESTNUT_LOADING, CHESTNUT_FAILED):
+    models_page(**state, width=width)
+    assert not scrolling, state
+  # a name too long for its row still does
+  name = "A very long custom model name " * 3
+  models_page(**CHESTNUT_READY, width=width, picks={"qcom": name})
+  assert scrolling == {name}
+
+
 class _SM(dict):
   """SubMaster stand-in: nothing newly updated."""
   updated = {"modelDataV2SP": False}
