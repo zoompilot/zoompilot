@@ -256,6 +256,44 @@ def test_the_bold_font_is_used_before_a_page_needs_it(gui, params, monkeypatch):
   assert min(sizes) <= 50 < 92 <= max(sizes)  # either side of half the size it is loaded at
 
 
+def test_a_touch_ends_the_wait_of_an_idle_menu(gui, layout, monkeypatch):
+  from openpilot.selfdrive.ui.layouts import main
+  from openpilot.selfdrive.ui.layouts.main import MainState
+  from openpilot.system.ui.sunnypilot.lib import menu_frames
+  monkeypatch.setattr(menu_frames, "COMMA_HARDWARE", True)
+  raylib_waits_for, waits, now = [], [], [100.]
+  monkeypatch.setattr(rl, "set_target_fps", raylib_waits_for.append)
+  monkeypatch.setattr(menu_frames.time, "monotonic", lambda: now[0])
+  monkeypatch.setattr(gui._mouse.touched, "wait", waits.append)
+
+  def wait():
+    """for the frame after one that took 8 ms"""
+    gui._wait_for_touch()
+    now[0] += 0.008
+    waits.clear()
+    gui._wait_for_touch()
+    return sum(waits)
+
+  layout._last_touch = now[0]
+  layout._update_fps()
+  assert wait() == 0  # not idle: the vblank is the wait
+  layout._last_touch = now[0] - main.MENU_IDLE - 1
+  layout._update_fps()
+  assert gui.target_fps == CAMERA_FPS and raylib_waits_for[-1] == 0
+  assert wait() == pytest.approx(1 / CAMERA_FPS - 0.008), "not sooner: the screensaver runs at stock's rate too"
+  layout._set_current_layout(MainState.ONROAD)
+  assert raylib_waits_for[-1] == CAMERA_FPS  # the driving view keeps raylib's wait
+  assert wait() == 0
+
+
+def test_the_touch_thread_wakes_the_menu(gui, monkeypatch):
+  gui._mouse.touched.clear()
+  gui._mouse._prev_mouse_event = [None] * len(gui._mouse._prev_mouse_event)
+  gui._mouse._handle_mouse_event()
+  assert gui._mouse.touched.is_set()
+  gui._mouse.get_events()
+
+
 @pytest.fixture
 def branches(gui, params):
   """The branch picker's dialog, its folder of 100 branches open."""

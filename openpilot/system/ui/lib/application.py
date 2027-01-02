@@ -141,6 +141,7 @@ class MouseState:
     self._rk = Ratekeeper(MOUSE_THREAD_RATE, print_delay_threshold=None)
     self._lock = threading.Lock()
     self._exit_event = threading.Event()
+    self.touched = threading.Event()  # zoompilot: ends the wait between an idle menu's frames
     self._thread = None
 
   def get_events(self) -> list[MouseEvent]:
@@ -188,6 +189,7 @@ class MouseState:
       if prev is None or ev[:-1] != prev[:-1]:
         with self._lock:
           self._events.append(ev)
+        self.touched.set()
         self._prev_mouse_event[slot] = ev
 
 
@@ -586,6 +588,7 @@ class GuiApplication(GuiApplicationExt):
         self._render_profiler.enable()
 
       while not (self._window_close_requested or rl.window_should_close()):
+        self._wait_for_touch()
         frame_start = time.monotonic()
 
         if PC:
