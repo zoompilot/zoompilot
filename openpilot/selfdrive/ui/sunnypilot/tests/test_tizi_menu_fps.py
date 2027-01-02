@@ -150,6 +150,39 @@ def test_no_faster_than_stock_with_the_screen_off(gui, monkeypatch):
   assert naps == [pytest.approx(1 / 20)]
 
 
+@pytest.mark.parametrize("rest, refresh, returns, waits", [
+  (0.0168, 0.0047, 0.0047, 1),  # ready 0.3 ms before the refresh: missed it
+  (0.0168, 0.0047, 0.0080, 1),  # and end_drawing() returned late, as on a busy core
+  (0.0168, 0.0070, 0.0070, 0),
+  (0.0168, 0.0160, 0.0160, 0),
+  (0.0500, 0.0160, 0.0160, 0),  # a frame at 20 fps
+  (0.0650, 0.0160, 0.0160, 1),  # the display was turning off
+  (0.5000, 0.0070, 0.0070, 1),  # it was off, and takes longer to start
+  (0.5000, 0.0090, 0.0090, 0),
+])
+def test_a_frame_too_late_for_the_refresh_is_not_drawn_over(gui, monkeypatch, tmp_path, rest, refresh, returns, waits):
+  """times in s: since the last frame, and from the call of rl.end_drawing() to the refresh and to its return"""
+  from types import SimpleNamespace
+  from openpilot.system.ui.sunnypilot.lib import application
+  clock, naps, end_drawing = [100.0], [], rl.end_drawing
+  vsync = tmp_path / "vsync_event"
+  vsync.write_text("VSYNC=0\n")
+
+  def hand_over():
+    end_drawing()
+    vsync.write_text(f"VSYNC={round(1e9 * (clock[0] + refresh))}\n")
+    clock[0] += returns
+  monkeypatch.setattr(application, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=naps.append))
+  monkeypatch.setattr(rl, "end_drawing", hand_over)
+  monkeypatch.setattr(gui, "_should_render", True)
+  monkeypatch.setattr(gui, "_vblank", clock[0] - rest)
+  with open(vsync) as f:
+    monkeypatch.setattr(gui, "_refresh_file", f.fileno())
+    frames = gui.render()
+    next(frames), next(frames)
+  assert naps == [pytest.approx(1 / 60)] * waits
+
+
 def _frame_over(gui, layout, color):
   """A frame drawn over a screen filled with color, as over the last frame in a buffer."""
   rl.begin_drawing()

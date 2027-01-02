@@ -655,7 +655,7 @@ class GuiApplication(GuiApplicationExt):
         if self._grid_size > 0:
           self._draw_grid()
 
-        rl.end_drawing()
+        self._show_frame()  # zoompilot: rl.end_drawing(), without tearing
 
         self._frame += 1
 
