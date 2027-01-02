@@ -24,7 +24,7 @@ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.toggles import TogglesLa
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.trips import TripsLayout
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle import VehicleLayout
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.visuals import VisualsLayout
-from openpilot.system.ui.lib.application import gui_app, MousePos
+from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos
 from openpilot.system.ui.lib.multilang import tr_noop
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.lib.wifi_manager import WifiManager
@@ -132,6 +132,9 @@ class SettingsLayoutSP(OP.SettingsLayout):
       PanelType.VEHICLE: PanelInfo(tr_noop("Vehicle"), VehicleLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_vehicle.png"),
       PanelType.DEVELOPER: PanelInfo(tr_noop("Developer"), DeveloperLayoutSP(), icon="icons/shell.png"),
     }
+
+    # Trips and the title of every dialog, all opened with a tap, are the first to use it
+    gui_app.warm_font(gui_app.font(FontWeight.BOLD))
 
     # built here, not on the first draw: their icons take several frames to load
     for panel_type, panel_info in self._panels.items():

@@ -246,6 +246,16 @@ def test_settings_are_drawn_without_a_clear(gui, layout, monkeypatch):
   assert not clears
 
 
+def test_the_bold_font_is_used_before_a_page_needs_it(gui, params, monkeypatch):
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.settings import SettingsLayoutSP
+  from openpilot.system.ui.lib.application import FontWeight
+  bold = gui.font(FontWeight.BOLD).texture.id
+  sizes = []
+  monkeypatch.setattr(rl, "draw_text_ex", lambda font, text, pos, size, *args: sizes.append(size) if font.texture.id == bold else None)
+  SettingsLayoutSP()
+  assert min(sizes) <= 50 < 92 <= max(sizes)  # either side of half the size it is loaded at
+
+
 @pytest.fixture
 def branches(gui, params):
   """The branch picker's dialog, its folder of 100 branches open."""
