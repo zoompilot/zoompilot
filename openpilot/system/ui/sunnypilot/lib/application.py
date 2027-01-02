@@ -30,7 +30,7 @@ REFRESH_TIME = "/sys/class/drm/card0/sde-crtc-0/vsync_event"  # of the last one:
 ROTATION = 0.0044  # s from rl.end_drawing() to a rotated frame, always the same
 IN_TIME = 0.0016  # s that it has to be ready before the refresh, with some margin
 # the display turns off 66 ms after a frame. one that comes meanwhile can take most of a refresh longer, a later one 2.4 ms
-TURNING_OFF, OFF, WAKE = 0.055, 0.1, 0.0024  # s since the last frame, and s
+TURNING_OFF, OFF, WAKE = 0.055, 0.1, 0.0024  # s since the last frame was shown, and s
 
 
 class GuiApplicationExt:
@@ -41,7 +41,7 @@ class GuiApplicationExt:
 
   def __init__(self):
     self._show_mouse_coords = SHOW_MOUSE_COORDS
-    self._vblank = 0.0
+    self._shown = 0.0
     self._refresh_file = os.open(REFRESH_TIME, os.O_RDONLY) if TWO_BUFFERS and os.path.exists(REFRESH_TIME) else None
 
   @staticmethod
@@ -85,12 +85,13 @@ class GuiApplicationExt:
   def _show_frame(self) -> None:
     """rl.end_drawing(). A frame that came too late for the refresh is waited for, so that the next one doesn't tear it."""
     start = time.monotonic()
-    rest = start - self._vblank
+    rest = start - self._shown
     rl.end_drawing()
-    self._vblank = time.monotonic()
     if self._refresh_file is not None:
-      in_time = self._last_refresh() - (start + ROTATION) >= IN_TIME + (WAKE if rest > OFF else 0)
-      if not in_time or TURNING_OFF < rest <= OFF:
+      early = self._last_refresh() - (start + ROTATION)
+      # at the first refresh it was ready for. end_drawing() can return long after: the first one after a start takes 70 ms
+      self._shown = start + ROTATION + early % (1 / PANEL_FPS)
+      if early < IN_TIME + (WAKE if rest > OFF else 0) or TURNING_OFF < rest <= OFF:
         time.sleep(1 / PANEL_FPS)
 
   def grayscale_texture(self, asset_path: str, width: int, height: int) -> rl.Texture:
