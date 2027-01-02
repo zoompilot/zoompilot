@@ -289,3 +289,14 @@ def test_a_tap_after_scrolling_picks_the_row_under_it(gui, branches, monkeypatch
   for _ in range(3):
     next(frames)
   assert branches.selection_ref == "branch-51"
+
+
+@pytest.mark.parametrize("panel", ["TOGGLES", "DEVELOPER"])
+def test_opening_a_page_leaves_the_params_pass_to_its_thread(gui, layout, monkeypatch, panel):
+  from openpilot.selfdrive.ui.layouts.settings.settings import PanelType
+  from openpilot.selfdrive.ui.ui_state import ui_state
+  layout.open_settings(PanelType.DEVICE)
+  passes = []
+  monkeypatch.setattr(ui_state, "update_params", lambda: passes.append(1))
+  layout.open_settings(PanelType[panel])
+  assert not passes
