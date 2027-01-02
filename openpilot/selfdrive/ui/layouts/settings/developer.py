@@ -117,7 +117,7 @@ class DeveloperLayout(Widget):
     self._update_toggles()
 
   def _update_toggles(self):
-    ui_state.update_params()
+    ui_state.update_long_offer()
 
     # Hide non-release toggles on release builds
     # TODO: we can do an onroad cycle, but alpha long toggle requires a deinit function to re-enable radar and not fault

@@ -159,7 +159,7 @@ class TogglesLayout(Widget):
     self._update_toggles()
 
   def _update_toggles(self):
-    ui_state.update_params()
+    ui_state.update_long_offer()
     self._initial_cruise_speed.action_item.refresh()
 
     if ui_state.CP is not None:

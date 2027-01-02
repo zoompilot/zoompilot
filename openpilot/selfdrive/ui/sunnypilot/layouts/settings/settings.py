@@ -24,7 +24,7 @@ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.toggles import TogglesLa
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.trips import TripsLayout
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle import VehicleLayout
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.visuals import VisualsLayout
-from openpilot.system.ui.lib.application import gui_app, MousePos
+from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos
 from openpilot.system.ui.lib.multilang import tr_noop
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.lib.wifi_manager import WifiManager
@@ -69,6 +69,7 @@ class NavButton(Widget):
     self.parent = parent
     self.panel_type = p_type
     self.panel_info = p_info
+    self._icon = gui_app.texture(p_info.icon, ICON_SIZE, ICON_SIZE, keep_aspect_ratio=True) if p_info.icon else None
 
   def _render(self, rect):
     is_selected = self.panel_type == self.parent._current_panel
@@ -83,8 +84,7 @@ class NavButton(Widget):
       )
       rl.draw_rectangle_rounded(self.container_rect, 0.2, 5, OP.CLOSE_BTN_COLOR)
 
-    if self.panel_info.icon:
-      icon_texture = gui_app.texture(self.panel_info.icon, ICON_SIZE, ICON_SIZE, keep_aspect_ratio=True)
+    if (icon_texture := self._icon) is not None:
       rl.draw_texture_ex(icon_texture, rl.Vector2(content_x, rect.y + (OP.NAV_BTN_HEIGHT - icon_texture.height) / 2), 0.0, 1.0, rl.WHITE)
       content_x += ICON_SIZE + 20
 
@@ -133,6 +133,20 @@ class SettingsLayoutSP(OP.SettingsLayout):
       PanelType.DEVELOPER: PanelInfo(tr_noop("Developer"), DeveloperLayoutSP(), icon="icons/shell.png"),
     }
 
+    panel = rl.Rectangle(OP.SIDEBAR_WIDTH, 0, gui_app.width - OP.SIDEBAR_WIDTH, gui_app.height)
+    gui_app.keep_background("settings panel", panel.x, lambda: self._draw_panel_background(panel))
+
+    # Trips and the title of every dialog, all opened with a tap, are the first to use it
+    gui_app.warm_font(gui_app.font(FontWeight.BOLD))
+
+    # built here, not on the first draw: their icons take several frames to load
+    for panel_type, panel_info in self._panels.items():
+      nav_button = NavButton(self, panel_type, panel_info)
+      nav_button.rect.width = OP.SIDEBAR_WIDTH - 100
+      nav_button.rect.height = OP.NAV_BTN_HEIGHT
+      self._nav_items.append(nav_button)
+      self._sidebar_scroller.add_widget(nav_button)
+
   def set_current_panel(self, panel_type):
     # zoompilot: Firehose is a page inside Cloud; the home screen's Firehose prompt still opens it
     if panel_type == PanelType.FIREHOSE:
@@ -142,9 +156,15 @@ class SettingsLayoutSP(OP.SettingsLayout):
     super().set_current_panel(panel_type)
 
   def _draw_current_panel(self, rect: rl.Rectangle):
+    gui_app.paste_background("settings panel")
+    content_rect = rl.Rectangle(rect.x + OP.PANEL_MARGIN, rect.y + 25, rect.width - (OP.PANEL_MARGIN * 2), rect.height - 50)
+    self._panels[self._current_panel].instance.render(content_rect)
+
+  @staticmethod
+  def _draw_panel_background(rect: rl.Rectangle):
     # only the edges, as the panel covers the rest (MainLayout does not clear the screen for settings)
     rl.draw_rectangle_lines_ex(rect, PANEL_FRAME, rl.BLACK)
-    super()._draw_current_panel(rect)
+    rl.draw_rectangle_rounded(rl.Rectangle(rect.x + 10, rect.y + 10, rect.width - 20, rect.height - 20), 0.04, 30, OP.PANEL_COLOR)
 
   def _draw_sidebar(self, rect: rl.Rectangle):
     rl.draw_rectangle_rec(rect, OP.SIDEBAR_COLOR)
@@ -178,15 +198,6 @@ class SettingsLayoutSP(OP.SettingsLayout):
     # Store close button rect for click detection
     self._close_btn_rect = close_btn_rect
 
-    # Navigation buttons with scroller
-    if not self._nav_items:
-      for panel_type, panel_info in self._panels.items():
-        nav_button = NavButton(self, panel_type, panel_info)
-        nav_button.rect.width = rect.width - 100  # Full width minus padding
-        nav_button.rect.height = OP.NAV_BTN_HEIGHT
-        self._nav_items.append(nav_button)
-        self._sidebar_scroller.add_widget(nav_button)
-
     # Draw navigation section with scroller
     nav_rect = rl.Rectangle(
       rect.x,
@@ -197,6 +208,7 @@ class SettingsLayoutSP(OP.SettingsLayout):
 
     if self._nav_items:
       self._sidebar_scroller.render(nav_rect)
+      gui_app.part_done()  # a page that scrolls leaves the sidebar as it is
       return
 
   def _handle_mouse_release(self, mouse_pos: MousePos) -> None:

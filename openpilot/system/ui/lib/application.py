@@ -21,7 +21,7 @@ from openpilot.common.hardware import HARDWARE, PC
 from openpilot.system.ui.lib.multilang import FONT_FALLBACK_LANGUAGES, TRANSLATIONS_DIR, multilang
 from openpilot.common.realtime import Ratekeeper
 
-from openpilot.system.ui.sunnypilot.lib.application import GuiApplicationExt
+from openpilot.system.ui.sunnypilot.lib.menu_frames import MenuFrames as GuiApplicationExt
 if TYPE_CHECKING:
   from openpilot.system.ui.widgets import Widget
 
@@ -141,6 +141,7 @@ class MouseState:
     self._rk = Ratekeeper(MOUSE_THREAD_RATE, print_delay_threshold=None)
     self._lock = threading.Lock()
     self._exit_event = threading.Event()
+    self.touched = threading.Event()  # zoompilot: ends the wait between an idle menu's frames
     self._thread = None
 
   def get_events(self) -> list[MouseEvent]:
@@ -188,6 +189,7 @@ class MouseState:
       if prev is None or ev[:-1] != prev[:-1]:
         with self._lock:
           self._events.append(ev)
+        self.touched.set()
         self._prev_mouse_event[slot] = ev
 
 
@@ -586,6 +588,7 @@ class GuiApplication(GuiApplicationExt):
         self._render_profiler.enable()
 
       while not (self._window_close_requested or rl.window_should_close()):
+        self._wait_for_touch()
         frame_start = time.monotonic()
 
         if PC:
@@ -603,11 +606,11 @@ class GuiApplication(GuiApplicationExt):
         if not self._should_render:
           if PC:
             rl.poll_input_events()
-          time.sleep(1 / min(self._target_fps, _DEFAULT_FPS))  # zoompilot: no faster than stock with the screen off
+          self._screen_off_wait(1 / min(self._target_fps, _DEFAULT_FPS))  # zoompilot: no faster than stock with the screen off
           yield False, 0.0, 0.0
           continue
 
-        rl.begin_drawing()
+        self._begin_frame()
 
         if self._scale != 1.0:
           rl.rl_push_matrix()
@@ -622,7 +625,7 @@ class GuiApplication(GuiApplicationExt):
         if widgets and widgets[-1].covers_screen:
           widgets = widgets[-1:]
         if not (widgets and widgets[0].paints_background):
-          rl.clear_background(rl.BLACK)
+          self.clear_screen()
         for widget in widgets:
           widget.render(rl.Rectangle(0, 0, self.width, self.height))
 
@@ -655,7 +658,7 @@ class GuiApplication(GuiApplicationExt):
         if self._grid_size > 0:
           self._draw_grid()
 
-        rl.end_drawing()
+        self._show_frame()  # zoompilot: rl.end_drawing(), without tearing
 
         self._frame += 1
 
