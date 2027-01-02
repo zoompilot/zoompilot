@@ -36,8 +36,8 @@ VALUES: dict[type, Callable | None] = {
   int: None, float: None, str: None, bool: None,
 }
 
-NOTED = {n for n in dir(rl) if n.startswith("draw_")} - {"draw_fps"} | \
-        {"clear_background", "begin_scissor_mode", "end_scissor_mode", "rl_push_matrix", "rl_pop_matrix", "rl_scalef", "rl_translatef"}
+STATE = {"begin_scissor_mode", "end_scissor_mode", "rl_push_matrix", "rl_pop_matrix", "rl_scalef", "rl_translatef"}  # for what follows
+NOTED = {n for n in dir(rl) if n.startswith("draw_")} - {"draw_fps"} | {"clear_background"} | STATE
 # these change pixels, or a texture, in a way their arguments don't tell
 OTHERS = {"draw_fps", "begin_shader_mode", "begin_texture_mode", "update_texture", "unload_texture", "unload_font"}
 CPU_OTHERS = {"blit", "nv12", "polygon", "rect", "screen", "target", "target_raylib", "triangles"}
@@ -89,6 +89,15 @@ class SamePicture:
     self._noted = []
     self._known = bool(self._real)
     self._noting = self._known and self._last is not None and self._last[:1] == self._calls and now - self._last_t < MAX_AGE
+
+  def part_done(self, alone: bool) -> None:
+    """What was drawn so far fills a part of the screen that the rest of the frame stays out of: if it is the same as in the
+    last frame, it is left as it is even when the rest differs. alone: nothing is drawn over the whole screen either."""
+    call = (self.part_done, alone)
+    if self._noting and alone and self._last is not None and self._last[len(self._calls):len(self._calls) + 1] == [call]:
+      state = [self._real[n] for n in STATE]
+      self._noted = [noted for noted in self._noted if noted[0] in state]
+    self._calls.append(call)
 
   def finish(self) -> bool:
     """Whether the frame shows the same picture as the last, and nothing was drawn for it."""

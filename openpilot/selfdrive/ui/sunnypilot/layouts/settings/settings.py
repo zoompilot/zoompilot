@@ -208,6 +208,7 @@ class SettingsLayoutSP(OP.SettingsLayout):
 
     if self._nav_items:
       self._sidebar_scroller.render(nav_rect)
+      gui_app.part_done()  # a page that scrolls leaves the sidebar as it is
       return
 
   def _handle_mouse_release(self, mouse_pos: MousePos) -> None:

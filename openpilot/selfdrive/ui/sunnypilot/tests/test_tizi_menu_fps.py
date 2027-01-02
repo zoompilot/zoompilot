@@ -445,6 +445,70 @@ def test_animations_go_on_at_their_speed_after_frames_left_out(gui, frame, monke
   assert seen[1:] == pytest.approx([0.05, 0.016, same_picture.MAX_FRAME_TIME])
 
 
+def test_a_part_that_stays_the_same_is_left_as_it_is(gui, frame, monkeypatch):
+  drawn = []
+  circle = rl.draw_circle
+  monkeypatch.setattr(rl, "draw_circle", lambda x, *args: (drawn.append(x), circle(x, *args)))
+
+  def parts(left=rl.RED, right=rl.BLUE, alone=True):
+    def draw():
+      rl.rl_push_matrix()
+      rl.rl_scalef(0.5, 0.5, 1.0)  # still counts for the part that follows
+      rl.draw_rectangle(0, 0, 400, 800, rl.BLACK)
+      rl.draw_circle(200, 400, 90, left)
+      gui._same_picture.part_done(alone)
+      rl.draw_rectangle(400, 0, 400, 800, rl.BLACK)
+      rl.draw_circle(600, 400, 90, right)
+      rl.rl_pop_matrix()
+    return draw
+
+  def draws(draw):
+    """the circles drawn, once it is known that the screen is as if all of it had been"""
+    drawn.clear()
+    _, got = frame(draw)
+    made = list(drawn)
+    gui._same_picture.forget()
+    _, want = frame(draw)
+    assert (got == want).all()
+    return made
+  frame(parts())
+  assert draws(parts(right=rl.GREEN)) == [600]
+  assert draws(parts(left=rl.GREEN, right=rl.GREEN)) == [200, 600]
+  assert draws(parts(right=rl.RED, alone=False)) == [200, 600]  # something is drawn over both
+  assert draws(parts()) == [200, 600]  # and was in the last frame
+
+
+def test_a_scrolling_page_leaves_the_sidebar(gui, layout, monkeypatch):
+  from openpilot.selfdrive.ui.layouts.settings.settings import PanelType, SIDEBAR_WIDTH
+  from openpilot.system.ui.widgets import Widget
+  layout.open_settings(PanelType.TOGGLES)
+  widths = []
+  real = rl.draw_rectangle_rec
+  monkeypatch.setattr(rl, "draw_rectangle_rec", lambda rect, color: (widths.append(rect.width), real(rect, color)))
+  frames = gui.render()
+  for _ in range(4):
+    next(frames)
+  panel = layout._settings_layout._panels[PanelType.TOGGLES].instance._scroller.scroll_panel
+
+  class Dialog(Widget):
+    def _render(self, rect):
+      rl.draw_circle(300, 300, 50, rl.RED)
+
+  def scrolled(offset):
+    widths.clear()
+    panel.set_offset(offset)
+    next(frames)
+    next(frames)  # returns once the one before has ended
+    return SIDEBAR_WIDTH in widths
+  assert not scrolled(-50)
+  gui.push_widget(Dialog())
+  monkeypatch.setattr(gui, "_nav_stack_widgets_to_render", 2)  # drawn over the settings
+  assert scrolled(-100)
+  gui.pop_widget()
+  assert scrolled(-150)
+  assert not scrolled(-200)
+
+
 def test_raylib_is_its_own_for_the_camera_views(gui, layout):
   from openpilot.selfdrive.ui.layouts.main import MainState
   real = gui._same_picture._real.get("draw_circle", rl.draw_circle)
