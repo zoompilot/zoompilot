@@ -368,6 +368,24 @@ def test_confidence_ball_is_a_visuals_toggle(params):
   assert params.get_bool("ConfidenceBall") is False  # off by default
 
 
+def test_visuals_writes_the_chevron_setting_once_without_long(params, monkeypatch):
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.visuals import VisualsLayout
+  from openpilot.selfdrive.ui.sunnypilot.tests.helpers import render, wait_until
+  from openpilot.selfdrive.ui.ui_state import ui_state
+  params.put("ChevronInfo", 4, block=True)
+  ui_state.update_params()
+  monkeypatch.setattr(ui_state, "has_longitudinal_control", False)
+  visuals = VisualsLayout()
+  render(visuals)
+  wait_until(lambda: params.get("ChevronInfo") == 0)
+  ui_state.chevron_metrics = params.get("ChevronInfo")  # as the params thread does
+  writes = []
+  monkeypatch.setattr(ui_state.params, "put", lambda *args, **kwargs: writes.append(args))
+  for _ in range(3):
+    render(visuals)
+  assert not writes
+
+
 def test_multi_button_follows_its_param(params):
   """The buttons read their param at construction: a change made elsewhere (the ICBM
   migration, the availability check, sunnylink) must show, or the next tap on the row writes
