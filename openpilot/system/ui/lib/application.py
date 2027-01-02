@@ -625,7 +625,7 @@ class GuiApplication(GuiApplicationExt):
         if widgets and widgets[-1].covers_screen:
           widgets = widgets[-1:]
         if not (widgets and widgets[0].paints_background):
-          rl.clear_background(rl.BLACK)
+          self.clear_screen()
         for widget in widgets:
           widget.render(rl.Rectangle(0, 0, self.width, self.height))
 

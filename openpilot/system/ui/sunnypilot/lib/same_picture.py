@@ -14,6 +14,7 @@ that changes on the screen is drawn, whatever changed it, and no widget has to k
 import time
 from collections.abc import Callable
 
+import numpy as np
 import raylib_nb as rl
 
 from openpilot.system.ui.lib.multilang import multilang
@@ -41,10 +42,15 @@ NOTED = {n for n in dir(rl) if n.startswith("draw_")} - {"draw_fps"} | \
 OTHERS = {"draw_fps", "begin_shader_mode", "begin_texture_mode", "update_texture", "unload_texture", "unload_font"}
 CPU_OTHERS = {"blit", "nv12", "polygon", "rect", "screen", "target", "target_raylib", "triangles"}
 
+screen = rl.cpu.screen  # raylib's own
+BLACK = int(np.array([0, 0, 0, 255], np.uint8).view(np.uint32)[0])
 
 
 class SamePicture:
   def __init__(self):
+    self._pixels: dict[str, np.ndarray] = {}
+    self.paste = self._note(self._paste)  # by name, in less time than it takes to fill a large area
+    self.clear = self._note(self._clear)
     self._real: dict[str, Callable] = {}
     self._real_cpu: dict[str, Callable] = {}
     self._last: list[tuple] | None = None  # the calls behind the picture on the screen. None: unknown
@@ -92,6 +98,25 @@ class SamePicture:
     self._draw_noted()
     self._last, self._last_t = (self._calls if self._known else None), time.monotonic()
     return False
+
+  def keep(self, name: str, left: float, draw: Callable[[], None]) -> None:
+    """What draw() draws on the part of the screen right of left, from 0 to 1, for paste(). Not during a frame."""
+    x = round(left * screen().shape[1])
+    before = screen()[:, x:].copy()
+    draw()
+    pixels = screen()[:, x:]
+    self._pixels[name] = pixels.copy()
+    np.copyto(pixels, before)
+
+  def _paste(self, name: str) -> None:
+    pixels = self._pixels[name]
+    np.copyto(screen()[:, -pixels.shape[1]:], pixels)
+
+  @staticmethod
+  def _clear() -> None:
+    """rl.clear_background(rl.BLACK), in a quarter of the time"""
+    pixels = screen()
+    np.frombuffer(memoryview(pixels).cast("B"), np.uint32).fill(BLACK)
 
   def _draw_noted(self) -> None:
     if self._noting:

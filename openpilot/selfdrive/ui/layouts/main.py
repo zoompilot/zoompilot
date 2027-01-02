@@ -86,7 +86,7 @@ class MainLayout(Widget):
     # zoompilot: settings paint the whole screen themselves; clearing it first is a third of their drawing.
     # decided here, as the transition above can change the layout
     if not self._layouts[self._current_mode].paints_background:
-      rl.clear_background(rl.BLACK)
+      gui_app.clear_screen()
     self._render_main_content()
 
   def _setup_callbacks(self):

@@ -248,14 +248,60 @@ def test_nothing_of_the_last_frame_shows(gui, layout):
 def test_settings_are_drawn_without_a_clear(gui, layout, monkeypatch):
   from openpilot.selfdrive.ui.layouts.settings.settings import PanelType
   clears = []
-  real = rl.clear_background
-  monkeypatch.setattr(rl, "clear_background", lambda color: (clears.append(color), real(color)))
+  real = gui.clear_screen
+  monkeypatch.setattr(gui, "clear_screen", lambda: (clears.append(1), real()))
   next(gui.render())
   assert clears, "home is cleared"
   layout.open_settings(PanelType.DEVICE)
   clears.clear()
   next(gui.render())
   assert not clears
+
+
+def test_the_panel_behind_a_page_is_copied(gui, layout, monkeypatch):
+  from openpilot.selfdrive.ui.layouts.settings.settings import PanelType, SettingsLayout
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings import settings
+  layout.open_settings(PanelType.TRIPS)
+  rects = []
+  real = rl.draw_rectangle_rounded
+  monkeypatch.setattr(rl, "draw_rectangle_rounded", lambda rect, *args: (rects.append(rect.width), real(rect, *args))[1])
+  panel_width = gui.width - settings.OP.SIDEBAR_WIDTH - 20
+  copied = _frame_over(gui, layout, rl.MAGENTA)
+  assert panel_width not in rects
+
+  def as_upstream(self, rect):
+    rl.draw_rectangle_lines_ex(rect, settings.PANEL_FRAME, rl.BLACK)
+    SettingsLayout._draw_current_panel(self, rect)
+  monkeypatch.setattr(settings.SettingsLayoutSP, "_draw_current_panel", as_upstream)
+  assert (_frame_over(gui, layout, rl.MAGENTA) == copied).all()
+  assert panel_width in rects
+
+
+def test_keeping_a_background_leaves_the_screen_as_it_was(gui):
+  before = rl.cpu.screen().copy()
+  gui.keep_background("test", 500, lambda: rl.draw_rectangle(500, 0, 9999, 9999, rl.MAGENTA))
+  assert (rl.cpu.screen() == before).all()
+  gui.paste_background("test")
+  x = round(500 / gui.width * before.shape[1])
+  after = rl.cpu.screen()
+  assert (after[:, :x] == before[:, :x]).all() and (after[:, x:, :3] == (255, 0, 255)).all()
+  gui._same_picture._pixels.pop("test")
+
+
+def test_clear_screen_is_raylibs_clear(gui, monkeypatch):
+  raylibs = []
+  clear = rl.clear_background
+  monkeypatch.setattr(rl, "clear_background", lambda color: (raylibs.append(1), clear(color)))
+  screens = []
+  rl.begin_drawing()
+  for menu in (False, True):
+    clear(rl.MAGENTA)
+    gui.skip_same_picture(menu)
+    gui.clear_screen()
+    screens.append(rl.cpu.screen().copy())
+  rl.end_drawing()
+  assert (screens[0] == screens[1]).all() and (screens[0][..., :3] == 0).all()
+  assert len(raylibs) == 1  # where there are no menus: the camera views and the comma four
 
 
 def test_the_bold_font_is_used_before_a_page_needs_it(gui, params, monkeypatch):

@@ -5,6 +5,7 @@ This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import raylib_nb as rl
@@ -44,11 +45,29 @@ class MenuFrames(GuiApplicationExt):
     """Whether frames that show the same as the last one are left out, from the next frame on."""
     self._skip_same = skip
 
+  def clear_screen(self) -> None:
+    """to black. The menus' own, faster one is not for the camera views or the comma four."""
+    if self._skip_same:
+      self._same_picture.clear()
+    else:
+      rl.clear_background(rl.BLACK)
+
   def warm_font(self, font: rl.Font) -> None:
     """Draw with a font before the first frame. Its first use takes 50 ms on a comma 3X: raylib goes through its whole
     picture of every character, and again for small sizes."""
     for size in (92, 50):
       rl.draw_text_ex(font, "0", rl.Vector2(0, 0), size, 0, rl.WHITE)
+
+  def keep_background(self, name: str, x: float, draw: Callable[[], None]) -> None:
+    """Before the first frame: a still background, from x to the right edge of the screen, for paste_background()."""
+    rl.begin_drawing()  # never ended, as nothing is to be shown. on a Mac the pixels' scale is only set here
+    rl.rl_push_matrix()
+    rl.rl_scalef(self._scale, self._scale, 1.0)
+    self._same_picture.keep(name, x / self._width, draw)
+    rl.rl_pop_matrix()
+
+  def paste_background(self, name: str) -> None:
+    self._same_picture.paste(name)
 
   def _wait_for_touch(self) -> None:
     """The wait for the next frame, where the panel's vblank doesn't make it: after one that was left out, and in an idle

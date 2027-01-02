@@ -133,6 +133,9 @@ class SettingsLayoutSP(OP.SettingsLayout):
       PanelType.DEVELOPER: PanelInfo(tr_noop("Developer"), DeveloperLayoutSP(), icon="icons/shell.png"),
     }
 
+    panel = rl.Rectangle(OP.SIDEBAR_WIDTH, 0, gui_app.width - OP.SIDEBAR_WIDTH, gui_app.height)
+    gui_app.keep_background("settings panel", panel.x, lambda: self._draw_panel_background(panel))
+
     # Trips and the title of every dialog, all opened with a tap, are the first to use it
     gui_app.warm_font(gui_app.font(FontWeight.BOLD))
 
@@ -153,9 +156,15 @@ class SettingsLayoutSP(OP.SettingsLayout):
     super().set_current_panel(panel_type)
 
   def _draw_current_panel(self, rect: rl.Rectangle):
+    gui_app.paste_background("settings panel")
+    content_rect = rl.Rectangle(rect.x + OP.PANEL_MARGIN, rect.y + 25, rect.width - (OP.PANEL_MARGIN * 2), rect.height - 50)
+    self._panels[self._current_panel].instance.render(content_rect)
+
+  @staticmethod
+  def _draw_panel_background(rect: rl.Rectangle):
     # only the edges, as the panel covers the rest (MainLayout does not clear the screen for settings)
     rl.draw_rectangle_lines_ex(rect, PANEL_FRAME, rl.BLACK)
-    super()._draw_current_panel(rect)
+    rl.draw_rectangle_rounded(rl.Rectangle(rect.x + 10, rect.y + 10, rect.width - 20, rect.height - 20), 0.04, 30, OP.PANEL_COLOR)
 
   def _draw_sidebar(self, rect: rl.Rectangle):
     rl.draw_rectangle_rec(rect, OP.SIDEBAR_COLOR)
