@@ -258,6 +258,46 @@ def test_settings_are_drawn_without_a_clear(gui, layout, monkeypatch):
   assert not clears
 
 
+def test_a_touch_turns_a_dark_screen_on_at_once(gui, monkeypatch):
+  from openpilot.system.ui.lib.application import MouseEvent, MousePos
+  touch = MouseEvent(MousePos(5, 5), 0, True, False, True, 0.)
+  gui.skip_same_picture(True)
+  gui.set_target_fps(5)
+  monkeypatch.setattr(gui, "_should_render", False)
+  monkeypatch.setattr(gui._mouse, "_handle_mouse_event", lambda: None)
+  gui._mouse.get_events()
+  monkeypatch.setattr(gui, "_mouse_events", [])  # no touch left over for the next test
+  waits = []
+
+  def wait(seconds):
+    waits.append(seconds)
+    gui._mouse._events.append(touch)  # comes in the middle of it, and ends it
+  monkeypatch.setattr(gui._mouse.touched, "wait", wait)
+  frames = gui.render()
+  next(frames)
+  assert waits == [pytest.approx(1 / 5)]
+  next(frames)
+  assert gui.mouse_events == [touch]
+  assert len(waits) == 1, "nothing more to wait for before it is seen to"
+
+
+def test_the_first_picture_after_a_dark_screen_does_not_wait(gui, monkeypatch):
+  from openpilot.system.ui.sunnypilot.lib import menu_frames
+  monkeypatch.setattr(menu_frames, "COMMA_HARDWARE", True)
+  monkeypatch.setattr(rl, "set_target_fps", lambda fps: None)
+  waits = []
+  monkeypatch.setattr(gui._mouse.touched, "wait", waits.append)
+  gui.set_target_fps(CAMERA_FPS, wake_on_touch=True)
+  monkeypatch.setattr(gui, "_should_render", False)
+  gui._wait_for_touch()
+  assert not waits
+  monkeypatch.setattr(gui, "_should_render", True)
+  gui._wait_for_touch()
+  assert waits == [0.0]
+  gui._wait_for_touch()  # as ever from the next one on
+  assert waits[1] > 0.03
+
+
 def test_the_panel_behind_a_page_is_copied(gui, layout, monkeypatch):
   from openpilot.selfdrive.ui.layouts.settings.settings import PanelType, SettingsLayout
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings import settings

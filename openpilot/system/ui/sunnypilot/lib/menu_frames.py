@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 class MenuFrames(GuiApplicationExt):
   """The big UI's menus: frames that show nothing new are left out, and a touch ends the wait for the next one."""
   _mouse: "MouseState"
+  _mouse_events: list
   _nav_stack: list
   _should_render: bool
   _show_fps: bool
@@ -78,6 +79,13 @@ class MenuFrames(GuiApplicationExt):
     """To call when what was drawn so far is a part of the screen that nothing else draws on: see SamePicture."""
     over = self._show_fps or self._show_touches or self._show_mouse_coords or self._grid_size or self._dim_color.a
     self._same_picture.part_done(alone=len(self._nav_stack) == 1 and not over)
+
+  def _screen_off_wait(self, seconds: float) -> None:
+    """until the next look at whether the screen is to come on. a touch turns it on at once, if it was the menus that went dark"""
+    if not self._skip_same:
+      time.sleep(seconds)
+    elif not self._mouse_events:  # what they do is only seen to after this
+      self._mouse.touched.wait(seconds)
 
   def _wait_for_touch(self) -> None:
     """The wait for the next frame, where the panel's vblank doesn't make it: after one that was left out, and in an idle
