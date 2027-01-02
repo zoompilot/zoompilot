@@ -83,7 +83,7 @@ class MainLayout(Widget):
 
   def _render(self, _):
     self._handle_onroad_transition()
-    # zoompilot: settings paint the whole screen themselves; clearing it first is a third of their drawing.
+    # zoompilot: settings paint the whole screen themselves: clearing it first would be for nothing.
     # decided here, as the transition above can change the layout
     if not self._layouts[self._current_mode].paints_background:
       gui_app.clear_screen()
