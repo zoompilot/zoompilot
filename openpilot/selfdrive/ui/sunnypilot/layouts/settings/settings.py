@@ -69,6 +69,7 @@ class NavButton(Widget):
     self.parent = parent
     self.panel_type = p_type
     self.panel_info = p_info
+    self._icon = gui_app.texture(p_info.icon, ICON_SIZE, ICON_SIZE, keep_aspect_ratio=True) if p_info.icon else None
 
   def _render(self, rect):
     is_selected = self.panel_type == self.parent._current_panel
@@ -83,8 +84,7 @@ class NavButton(Widget):
       )
       rl.draw_rectangle_rounded(self.container_rect, 0.2, 5, OP.CLOSE_BTN_COLOR)
 
-    if self.panel_info.icon:
-      icon_texture = gui_app.texture(self.panel_info.icon, ICON_SIZE, ICON_SIZE, keep_aspect_ratio=True)
+    if (icon_texture := self._icon) is not None:
       rl.draw_texture_ex(icon_texture, rl.Vector2(content_x, rect.y + (OP.NAV_BTN_HEIGHT - icon_texture.height) / 2), 0.0, 1.0, rl.WHITE)
       content_x += ICON_SIZE + 20
 
@@ -133,6 +133,14 @@ class SettingsLayoutSP(OP.SettingsLayout):
       PanelType.DEVELOPER: PanelInfo(tr_noop("Developer"), DeveloperLayoutSP(), icon="icons/shell.png"),
     }
 
+    # built here, not on the first draw: their icons take several frames to load
+    for panel_type, panel_info in self._panels.items():
+      nav_button = NavButton(self, panel_type, panel_info)
+      nav_button.rect.width = OP.SIDEBAR_WIDTH - 100
+      nav_button.rect.height = OP.NAV_BTN_HEIGHT
+      self._nav_items.append(nav_button)
+      self._sidebar_scroller.add_widget(nav_button)
+
   def set_current_panel(self, panel_type):
     # zoompilot: Firehose is a page inside Cloud; the home screen's Firehose prompt still opens it
     if panel_type == PanelType.FIREHOSE:
@@ -177,15 +185,6 @@ class SettingsLayoutSP(OP.SettingsLayout):
 
     # Store close button rect for click detection
     self._close_btn_rect = close_btn_rect
-
-    # Navigation buttons with scroller
-    if not self._nav_items:
-      for panel_type, panel_info in self._panels.items():
-        nav_button = NavButton(self, panel_type, panel_info)
-        nav_button.rect.width = rect.width - 100  # Full width minus padding
-        nav_button.rect.height = OP.NAV_BTN_HEIGHT
-        self._nav_items.append(nav_button)
-        self._sidebar_scroller.add_widget(nav_button)
 
     # Draw navigation section with scroller
     nav_rect = rl.Rectangle(

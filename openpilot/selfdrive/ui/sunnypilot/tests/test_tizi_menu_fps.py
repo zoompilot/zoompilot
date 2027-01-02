@@ -291,6 +291,21 @@ def test_a_tap_after_scrolling_picks_the_row_under_it(gui, branches, monkeypatch
   assert branches.selection_ref == "branch-51"
 
 
+def test_sidebar_icons_load_with_the_ui(gui, params, monkeypatch):
+  # a dozen icons decoded in one frame is several frames lost the first time settings open
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.settings import SettingsLayoutSP
+  monkeypatch.setattr(gui, "_textures", {})  # none left over from another test
+  settings = SettingsLayoutSP()
+  icons = {info.icon.split("/")[-1] for info in settings._panels.values()}
+  loads = []
+  real = gui._load_image_from_path
+  monkeypatch.setattr(gui, "_load_image_from_path", lambda path, *args, **kwargs: (loads.append(path.split("/")[-1]), real(path, *args, **kwargs))[1])
+  rl.begin_drawing()
+  settings.render(rl.Rectangle(0, 0, gui.width, gui.height))
+  rl.end_drawing()
+  assert not icons.intersection(loads)
+
+
 @pytest.mark.parametrize("panel", ["TOGGLES", "DEVELOPER"])
 def test_opening_a_page_leaves_the_params_pass_to_its_thread(gui, layout, monkeypatch, panel):
   from openpilot.selfdrive.ui.layouts.settings.settings import PanelType
