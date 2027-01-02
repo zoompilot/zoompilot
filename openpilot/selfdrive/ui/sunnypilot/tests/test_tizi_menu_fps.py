@@ -150,6 +150,67 @@ def test_no_faster_than_stock_with_the_screen_off(gui, monkeypatch):
   assert naps == [pytest.approx(1 / 20)]
 
 
+@pytest.fixture
+def end_frame(gui, monkeypatch, tmp_path):
+  """end_frame(rest, refresh, returns) -> waits. Times in s: since the last frame's rl.end_drawing() returned, and from the call of
+  this one's to the refresh that ends it and to its return"""
+  from types import SimpleNamespace
+  from openpilot.system.ui.sunnypilot.lib import application
+  clock, naps, now, end_drawing = [100.0], [], {}, rl.end_drawing
+  vsync = tmp_path / "vsync_event"
+  vsync.write_text("VSYNC=0\n")
+
+  def hand_over():
+    end_drawing()
+    vsync.write_text(f"VSYNC={round(1e9 * (clock[0] + now['refresh']))}\n")
+    clock[0] += now["returns"]
+  monkeypatch.setattr(application, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=naps.append))
+  monkeypatch.setattr(rl, "end_drawing", hand_over)
+  monkeypatch.setattr(gui, "_shown", 0.0)
+
+  def frame(rest, refresh, returns=None):
+    clock[0] += rest
+    now.update(refresh=refresh, returns=refresh if returns is None else returns)
+    naps.clear()
+    gui._show_frame()
+    assert naps in ([], [pytest.approx(1 / 60)])
+    return len(naps)
+  with open(vsync) as f:
+    monkeypatch.setattr(gui, "_refresh_file", f.fileno())
+    yield frame
+
+
+@pytest.mark.parametrize("rest, refresh, returns, waits", [
+  (0.0168, 0.0047, 0.0047, 1),  # ready 0.3 ms before the refresh: missed it
+  (0.0168, 0.0047, 0.0080, 1),  # and end_drawing() returned late, as on a busy core
+  (0.0168, 0.0070, 0.0070, 0),
+  (0.0168, 0.0160, 0.0160, 0),
+  (0.0500, 0.0160, 0.0160, 0),  # a frame at 20 fps
+  (0.0650, 0.0160, 0.0160, 1),  # the display was turning off
+  (0.5000, 0.0070, 0.0070, 1),  # it was off, and takes longer to start
+  (0.5000, 0.0090, 0.0090, 0),
+])
+def test_a_frame_too_late_for_the_refresh_is_not_drawn_over(end_frame, rest, refresh, returns, waits):
+  end_frame(0.5, 0.0120)  # one in time
+  assert end_frame(rest, refresh, returns) == waits
+
+
+def test_the_rest_counts_from_when_a_frame_was_shown(end_frame):
+  # the first rl.end_drawing() after a start, as on a 3X: shown 14 ms after its call, but it only returned after 71 ms. 10 ms later
+  # the display is turning off
+  assert end_frame(0.5, 0.0638, 0.0710) == 0
+  assert end_frame(0.0105, 0.0152) == 1
+
+
+def test_the_render_loop_shows_frames_without_tearing(gui, monkeypatch):
+  shown = []
+  monkeypatch.setattr(gui, "_should_render", True)
+  monkeypatch.setattr(gui, "_show_frame", lambda: (shown.append(1), rl.end_drawing()))
+  frames = gui.render()
+  next(frames), next(frames)
+  assert shown == [1]
+
+
 def _frame_over(gui, layout, color):
   """A frame drawn over a screen filled with color, as over the last frame in a buffer."""
   rl.begin_drawing()
