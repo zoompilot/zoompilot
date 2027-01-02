@@ -610,7 +610,7 @@ class GuiApplication(GuiApplicationExt):
           yield False, 0.0, 0.0
           continue
 
-        rl.begin_drawing()
+        self._begin_frame()
 
         if self._scale != 1.0:
           rl.rl_push_matrix()

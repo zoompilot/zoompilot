@@ -79,6 +79,7 @@ class MainLayout(Widget):
       self._last_touch = time.monotonic()
     idle = time.monotonic() - self._last_touch > MENU_IDLE
     gui_app.set_target_fps(self._camera_fps if camera or idle else MENU_FPS, wake_on_touch=not camera and idle)
+    gui_app.skip_same_picture(not camera)
 
   def _render(self, _):
     self._handle_onroad_transition()

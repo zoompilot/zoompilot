@@ -22,6 +22,18 @@ os.environ.setdefault("SCALE", "0.5")  # a full-size 2160x1080 hidden window abo
 CAMERA_FPS = 20
 
 
+@pytest.fixture(autouse=True)
+def own_raylib(gui):
+  """raylib's functions back in place after a test, once monkeypatch has put back those it replaced."""
+  before = dict(vars(rl)), dict(vars(rl.cpu))
+  yield
+  gui.skip_same_picture(False)
+  gui._skipped = False
+  gui._same_picture.set_enabled(False)
+  vars(rl).update(before[0])
+  vars(rl.cpu).update(before[1])
+
+
 @pytest.fixture
 def layout(gui, params):
   from openpilot.common.version import terms_version, terms_version_sp, sunnylink_consent_version, training_version, training_version_sp
@@ -292,6 +304,130 @@ def test_the_touch_thread_wakes_the_menu(gui, monkeypatch):
   gui._mouse._handle_mouse_event()
   assert gui._mouse.touched.is_set()
   gui._mouse.get_events()
+
+
+@pytest.fixture
+def frame(gui):
+  """frame(draw) is one frame of draw(): whether it was left out, and the screen after it."""
+  screen = rl.cpu.screen  # raylib's own
+  gui._same_picture.forget()
+  gui.skip_same_picture(True)
+
+  def run(draw):
+    gui._begin_frame()
+    draw()
+    gui._show_frame()
+    return gui._skipped, screen().copy()
+  return run
+
+
+def _shapes(x=100., color=rl.RED, text="one", last=True):
+  rl.clear_background(rl.BLACK)
+  rl.begin_scissor_mode(0, 0, 900, 400)
+  rl.draw_rectangle_rec(rl.Rectangle(x, 100, 200, 100), color)
+  rl.end_scissor_mode()
+  from openpilot.system.ui.lib.application import gui_app
+  rl.draw_text_ex(gui_app.font(), text, rl.Vector2(100, 250), 60, 0, rl.WHITE)
+  if last:
+    rl.draw_circle(500, 150, 40, rl.GREEN)
+
+
+@pytest.mark.parametrize("change", [{"x": 101.}, {"color": rl.BLUE}, {"text": "two"}, {"last": False}])
+def test_only_a_frame_with_the_same_picture_is_left_out(gui, frame, change):
+  skipped, first = frame(_shapes)
+  assert not skipped
+  skipped, same = frame(_shapes)
+  assert skipped and (same == first).all()
+  skipped, changed = frame(lambda: _shapes(**change))
+  assert not skipped and (changed != first).any()
+  # as it looks when drawn with nothing left out
+  gui._same_picture.forget()
+  skipped, whole = frame(lambda: _shapes(**change))
+  assert not skipped and (changed == whole).all()
+  skipped, back = frame(_shapes)
+  assert not skipped and (back == first).all()
+
+
+def test_a_rect_changed_after_it_is_drawn_with(frame):
+  def moving(to):
+    rl.clear_background(rl.BLACK)
+    rect = rl.Rectangle(100, 100, 200, 100)
+    rl.draw_rectangle_rec(rect, rl.RED)
+    rect.x = 400
+    rl.draw_rectangle_rec(rect, rl.BLUE)
+    rl.draw_circle(to, 300, 20, rl.GREEN)
+  _, want = frame(lambda: moving(60))
+  frame(lambda: moving(50))
+  skipped, got = frame(lambda: moving(60))  # the two rects are noted first, and drawn when the circle differs
+  assert not skipped and (got == want).all()
+
+
+def test_what_the_calls_do_not_tell_is_always_drawn(gui, frame, monkeypatch):
+  frame(_shapes)
+  assert frame(_shapes)[0]
+  for other in (lambda: rl.draw_fps(10, 10), lambda: rl.cpu.screen()):
+    def draw(other=other):
+      _shapes()
+      other()
+    assert [frame(draw)[0] for _ in range(3)] == [False] * 3
+    assert [frame(_shapes)[0] for _ in range(2)] == [False, True]
+
+
+def test_the_same_picture_is_sent_again_now_and_then(gui, frame, monkeypatch):
+  from openpilot.system.ui.sunnypilot.lib import same_picture
+  now = [100.]
+  monkeypatch.setattr(same_picture.time, "monotonic", lambda: now[0])
+  frame(_shapes)
+  assert frame(_shapes)[0]
+  now[0] += same_picture.MAX_AGE
+  assert not frame(_shapes)[0]
+  assert frame(_shapes)[0]
+
+
+def test_animations_go_on_at_their_speed_after_frames_left_out(gui, frame, monkeypatch):
+  from openpilot.system.ui.sunnypilot.lib import same_picture
+  now = [100.]
+  monkeypatch.setattr(same_picture.time, "monotonic", lambda: now[0])
+  seen = []
+
+  def after(seconds):
+    now[0] += seconds
+    skipped, _ = frame(lambda: (_shapes(), seen.append(rl.get_frame_time())))
+    return skipped
+  after(0.05)
+  assert after(0.05) and after(0.016) and after(0.3)
+  assert seen[1:] == pytest.approx([0.05, 0.016, same_picture.MAX_FRAME_TIME])
+
+
+def test_raylib_is_its_own_for_the_camera_views(gui, layout):
+  from openpilot.selfdrive.ui.layouts.main import MainState
+  real = gui._same_picture._real.get("draw_circle", rl.draw_circle)
+  frames = gui.render()
+  next(frames)
+  next(frames)
+  assert rl.draw_circle is not real
+  layout._set_current_layout(MainState.ONROAD)
+  gui._begin_frame()
+  assert rl.draw_circle is real
+  layout._set_current_layout(MainState.HOME)
+
+
+def test_a_still_page_is_left_out_and_paced(gui, layout, monkeypatch):
+  from openpilot.system.ui.sunnypilot.lib import application
+  from openpilot.selfdrive.ui.layouts.settings.settings import PanelType
+  layout.open_settings(PanelType.TRIPS)
+  waits = []
+  monkeypatch.setattr(gui._mouse.touched, "wait", waits.append)
+  monkeypatch.setattr(gui, "_vblank", 0.0)
+  frames = gui.render()
+  for _ in range(5):
+    next(frames)
+  assert gui._skipped and gui._vblank
+  assert waits and 0 < waits[-1] <= 1 / MENU_FPS
+  now = [gui._vblank + 0.31]
+  monkeypatch.setattr(application.time, "monotonic", lambda: now[0])
+  gui._wait_for_touch()
+  assert (now[0] + waits[-1] - gui._vblank) * MENU_FPS == pytest.approx(19)  # in step with the panel
 
 
 @pytest.fixture
